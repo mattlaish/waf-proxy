@@ -1,0 +1,51 @@
+{
+  "format": "waf-e002-run-evidence-v1",
+  "status": "NOT_RUN",
+  "run_id": null,
+  "approval_sha256": null,
+  "approval_reference": null,
+  "source_artifact_sha256": null,
+  "source_manifest_sha256": null,
+  "binary_sha256": null,
+  "wafbench_binary_sha256": null,
+  "wafqualify_binary_sha256": null,
+  "go_version_observed": null,
+  "go_module_manifest_sha256": null,
+  "coraza_version_observed": null,
+  "crs_effective_manifest_sha256": null,
+  "vectorscan_native_version": null,
+  "environment": {
+    "waf_host": null,
+    "generator_host": null,
+    "backend_host": null,
+    "os_kernel_arch": null,
+    "cpu_model_cores_numa": null,
+    "memory_bytes": null,
+    "cgroup_limits": null,
+    "network_tls_http_topology": null,
+    "clock_and_time_sync": null,
+    "background_load": null
+  },
+  "inputs": {
+    "corpus_sha256": null,
+    "reviewed_labels_sha256": null,
+    "matrix_sha256": null,
+    "target_sha256": null,
+    "effective_config_sha256_by_role": null,
+    "backend_fixture_sha256": null,
+    "scenario_source_sha256": null
+  },
+  "runs": [],
+  "case_results": [],
+  "artifact_sha256_map": {},
+  "measurements": null,
+  "false_positive_false_negative_summary": null,
+  "fault_recovery_summary": null,
+  "evidence_status": "NOT_RUN",
+  "target_status": "NOT_RUN",
+  "formal_accepted": false,
+  "release_eligible": false,
+  "warnings": [
+    "Template only; no run, measurement, PASS or authorization."
+  ]
+}

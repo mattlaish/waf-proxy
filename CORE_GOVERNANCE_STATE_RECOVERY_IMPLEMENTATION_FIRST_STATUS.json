@@ -1,0 +1,24 @@
+{
+  "schema": "waf.convergence.a.v1",
+  "parent_sha256": "bf83154c52e2fd700dbb7fbc3c61c9436a1ebc661b7a8281f46fa479cd01db10",
+  "work_package": "A",
+  "status": "PARTIAL",
+  "delivery": "IMPLEMENTED_UNTESTED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "formal_tests": "NOT_RUN",
+  "authored_go_methods": 4,
+  "authored_python_methods": 2,
+  "other_work_packages": "NOT_STARTED",
+  "e04_2": "PLANNED",
+  "numbered_ancestor": "R33",
+  "ledger": {
+    "partial": 36,
+    "planned": 1,
+    "accepted": 0
+  },
+  "remaining": "See CORE_GOVERNANCE_STATE_RECOVERY_IMPLEMENTATION_FIRST.md; all original obligations retained."
+}

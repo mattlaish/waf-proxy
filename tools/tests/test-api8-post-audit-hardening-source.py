@@ -21,7 +21,7 @@ req('expires_at must be RFC3339' in cidr,'CIDR invalid expiry fails validation')
 req('sort.SliceStable' in cidr,'CIDR priority ordering retained')
 
 # L7 TLS-handshake control is real and bounded.
-for t in ('TLSHandshakePerWindow','tlsShards','allowTLSHandshakeAt','windowDuration','l7AbuseMaxEntriesPerShard','tlsfront.FrontendEnabled'):
+for t in ('TLSHandshakePerWindow','tlsScopes','allowTLSHandshakeAt','windowDuration','l7AbuseMaxEntriesPerShard','tlsfront.FrontendEnabled'):
     req(t in l7,'L7 TLS implementation contains '+t)
 req('requires tls_acceleration.mode=go' in l7,'external TLS frontend fails closed when handshake limit requested')
 req('rt.l7Abuse.allowTLSHandshakeAt' in listeners,'ClientHello path invokes TLS handshake limiter')

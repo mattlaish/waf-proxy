@@ -1,0 +1,10 @@
+component,source_declared_identity,source_reference,support_status,qualification_status,approved_support_end_utc,approval_ref,remaining
+Go,1.26.0 directive / go1.26.9 toolchain,go.mod; .github/workflows/ci.yml,CANDIDATE_NOT_APPROVED,NOT_RUN,,,actual toolchain/build and upstream status
+Coraza,v3.8.1,go.mod,CANDIDATE_NOT_APPROVED,NOT_RUN,,,actual build/module and vulnerabilities
+Go dependency closure,exact go.mod + go.sum,go.mod; go.sum,CANDIDATE_NOT_APPROVED,NOT_RUN,,,complete dependency inventory/SCA
+OWASP CRS,UNPINNED_SITE_ARTIFACT,packaging/deb/CRS-PROVISIONING.md; packaging/rpm/CRS-PROVISIONING.md,CANDIDATE_NOT_APPROVED,NOT_RUN,,,exact version/tree digest/CRS review and replay
+VectorScan/libhs,OPTIONAL_RUNTIME_VERSION_UNOBSERVED,build.sh; E07.1_IMPLEMENTATION_FIRST.md,CANDIDATE_NOT_APPROVED,NOT_RUN,,,native closure and differential qualification
+PKCS#11/HSM,OPTIONAL_PROVIDER_VERSION_UNOBSERVED,build.sh; E07.1_IMPLEMENTATION_FIRST.md,CANDIDATE_NOT_APPROVED,NOT_RUN,,,provider/runtime dlopen and separate native coverage
+Systemd/kernel/libc/OS dependencies,TARGET_SPECIFIC_UNOBSERVED,packaging/cleanhost/README.md,CANDIDATE_NOT_APPROVED,NOT_RUN,,,native identity and lifecycle
+Release signing/verifier,ORGANIZATION_TRUST_UNAPPROVED,E07.1_IMPLEMENTATION_FIRST.md; tools/release_admission.py,CANDIDATE_NOT_APPROVED,NOT_RUN,,,current trust policy/pin/key rotation/revocation and executable identity
+Companion executables / DEB / RPM payloads,EXACT_ARTIFACT_UNAVAILABLE,E07.1_IMPLEMENTATION_FIRST.md; E07.2_IMPLEMENTATION_FIRST.md,CANDIDATE_NOT_APPROVED,NOT_RUN,,,whole-artifact coverage and native lifecycle

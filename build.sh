@@ -36,6 +36,10 @@ python3 ./tools/tests/test-code-duplication-review-source.py
 python3 ./tools/tests/test-build-startup-blocker-fix-source.py
 python3 ./tools/tests/test-tls-session-resumption-observability-source.py
 python3 ./tools/tests/test-markdown-review-source.py
+if [[ "$(uname -s)" == Linux ]]; then
+  python3 -B ./tools/tests/test-e072-offline-maintenance.py
+  python3 -B ./tools/tests/test-e072-package-admission.py
+fi
 
 VERSION="${VERSION:-$(date -u +%Y.%m.%d)}"
 COMMIT="${COMMIT:-unknown}"
@@ -95,6 +99,9 @@ fi
 BUILD_CGO=0
 if [ -n "$BUILD_TAGS" ]; then BUILD_CGO=1; fi
 
+SOURCE_MANIFEST_BEFORE=$(python3 -B tools/source_manifest.py --root . --digest-only)
+BUILD_STARTED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+
 echo "==> go mod tidy -diff (dependency files must already be canonical)"
 go mod tidy -diff
 
@@ -152,9 +159,11 @@ CGO_ENABLED=0 go build -trimpath \
 echo
 printf 'built:\n'
 ls -lh waf-proxy waf-tlsfront wafctl
-python3 - "$VERSION" "$COMMIT" "$BUILD_VARIANT" "$GO_VERSION" "$VECTORSCAN_VERSION" "${HSM_TAGS:+enabled}" <<'PY2'
+SOURCE_MANIFEST_AFTER=$(python3 -B tools/source_manifest.py --root . --digest-only)
+[[ "$SOURCE_MANIFEST_BEFORE" == "$SOURCE_MANIFEST_AFTER" ]] || { echo "ERROR: source changed during build" >&2; exit 1; }
+python3 - "$VERSION" "$COMMIT" "$BUILD_VARIANT" "$GO_VERSION" "$VECTORSCAN_VERSION" "${HSM_TAGS:+enabled}" "$SOURCE_MANIFEST_BEFORE" "$SOURCE_MANIFEST_AFTER" "$BUILD_STARTED_AT" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" <<'PY2'
 import hashlib,json,pathlib,sys
-version,commit,variant,gov,vs,hsm=sys.argv[1:]
+version,commit,variant,gov,vs,hsm,before,after,started,finished=sys.argv[1:]
 files=[]
 for name in ("waf-proxy","waf-tlsfront","wafctl"):
  p=pathlib.Path(name); h=hashlib.sha256(p.read_bytes()).hexdigest(); files.append({"name":name,"sha256":h,"size":p.stat().st_size})
@@ -163,7 +172,7 @@ links=[]
 if "vectorscan" in variant: links.append("DYNAMIC_LIBHS_REQUIRED_AT_RUNTIME")
 else: links.append("NO_LIBHS_LINK")
 if hsm == "enabled": links.append("PKCS11_DLOPEN_RUNTIME_WHEN_CONFIGURED")
-obj={"schema_version":2,"version":version,"commit":commit,"artifact_type":artifact_type,"build_variant":variant,"go_version":gov,"coraza_version":"v3.8.1","vectorscan_version":vs,"hsm_pkcs11_enabled":hsm=="enabled","linkage_expectation":";".join(links),"binaries":files}
+obj={"schema_version":2,"version":version,"commit":commit,"artifact_type":artifact_type,"build_variant":variant,"go_version":gov,"coraza_version":"v3.8.1","vectorscan_version":vs,"hsm_pkcs11_enabled":hsm=="enabled","linkage_expectation":";".join(links),"binaries":files,"source_manifest_sha256":before,"source_manifest_after_sha256":after,"started_at":started,"finished_at":finished}
 pathlib.Path("BUILD_PROVENANCE.json").write_text(json.dumps(obj,indent=2,sort_keys=True)+"\n",encoding="utf-8")
 pathlib.Path("BUILD_SHA256SUMS.txt").write_text("".join(f"{x['sha256']}  {x['name']}\n" for x in files),encoding="utf-8")
 PY2

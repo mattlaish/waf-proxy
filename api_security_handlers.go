@@ -2,7 +2,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -23,24 +23,31 @@ func (a *adminServer) handleAPIOperationIgnore(w http.ResponseWriter, r *http.Re
 	var req struct {
 		Ignored *bool `json:"ignored"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" || !validSequenceOperationID(id) {
+		http.Error(w, "invalid operation selector", 400)
 		return
 	}
-	ignored := true
-	if req.Ignored != nil {
-		ignored = *req.Ignored
-	}
-	op, err := a.srv.apiOps.ignore(id, ignored)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	if !reviewJSON(w, r, &req, 1<<16) {
 		return
 	}
-	if err := a.srv.apiOps.save(a.srv.configPath); err != nil {
-		http.Error(w, "operation persistence failed: "+err.Error(), http.StatusInternalServerError)
+	// The admitted operation restores observation only. Missing/true must
+	// never become an implicit request to suppress learning.
+	if req.Ignored == nil || *req.Ignored {
+		http.Error(w, "only explicit restoration of learning is currently supported", 403)
 		return
 	}
-	writeJSON(w, op)
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		return a.srv.apiOps.commitManagement(a.srv.configPath, "ignore", id, actor, nil, func(cp *apiOperationStore) (apiOperation, error) {
+			prior, exists := cp.get(id)
+			if !exists || !prior.Ignored {
+				return apiOperation{}, errInvestigationConflict
+			}
+			return cp.ignore(id, false)
+		}, audit, authorize)
+	})
+	if ok {
+		writeJSON(w, result)
+	}
 }
 
 func (a *adminServer) handleAPIOperationReclassify(w http.ResponseWriter, r *http.Request) {
@@ -49,65 +56,74 @@ func (a *adminServer) handleAPIOperationReclassify(w http.ResponseWriter, r *htt
 		NormalizedPath string `json:"normalized_path"`
 		Classification string `json:"classification"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" {
+		http.Error(w, "invalid query", 400)
 		return
 	}
-	op, err := a.srv.apiOps.reclassify(strings.TrimSpace(req.ID), req.NormalizedPath, req.Classification)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	if !reviewJSON(w, r, &req, 1<<16) {
 		return
 	}
-	if err := a.srv.apiOps.save(a.srv.configPath); err != nil {
-		http.Error(w, "operation persistence failed: "+err.Error(), http.StatusInternalServerError)
+	id := strings.TrimSpace(req.ID)
+	if !validSequenceOperationID(id) {
+		http.Error(w, "invalid operation selector", 400)
 		return
 	}
-	writeJSON(w, op)
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		return a.srv.apiOps.commitManagement(a.srv.configPath, "reclassify", id, actor, func() (func(), bool) { return a.holdOperationReferences(id) }, func(cp *apiOperationStore) (apiOperation, error) {
+			return cp.reclassify(id, req.NormalizedPath, req.Classification)
+		}, audit, authorize)
+	})
+	if ok {
+		writeJSON(w, result)
+	}
 }
 
 func (a *adminServer) handleSchemaReview(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
+	oidcHeaders(w)
+	if a.srv == nil || a.srv.schema == nil || !a.apiGovernanceIdentity(r, roleReviewer) {
+		http.Error(w, "named global OIDC MFA reviewer required", 403)
+		return
+	}
 	var req struct {
-		Decision string `json:"decision"` // approve | return_to_candidate
-		Reason   string `json:"reason"`
+		Decision string `json:"decision"`
+		Revision string `json:"review_revision"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if !reviewJSON(w, r, &req, 4096) {
 		return
 	}
-	status := "REVIEWED"
-	recommendation := "approved"
-	if strings.EqualFold(req.Decision, "return_to_candidate") {
-		status = "CANDIDATE"
-		recommendation = "returned_to_candidate"
-	} else if req.Decision != "" && !strings.EqualFold(req.Decision, "approve") {
-		http.Error(w, "decision must be approve or return_to_candidate", http.StatusBadRequest)
+	if r.URL.RawQuery != "" || !scopeDigest(req.Revision) || (req.Decision != "approve" && req.Decision != "return_to_candidate") {
+		http.Error(w, "exact revision and decision required", 400)
 		return
 	}
-	current, ok := a.srv.schema.get(id)
-	if !ok {
-		http.NotFound(w, r)
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	if !a.apiGovernanceIdentity(r, roleReviewer) {
+		http.Error(w, "forbidden", 403)
 		return
 	}
-	if status == "REVIEWED" && current.Status != "CANDIDATE" && current.Status != "REVIEWED" {
-		http.Error(w, "schema candidate is still learning", http.StatusConflict)
+	if !a.coreReviewStoreReady() {
+		http.Error(w, "schema review unavailable", 503)
 		return
 	}
-	if status == "CANDIDATE" && current.Status == "LEARNING" {
-		http.Error(w, "learning candidate cannot be promoted manually", http.StatusConflict)
+	actor := policyReviewActor(who(r))
+	row, err := a.srv.schema.commitExactSchemaReview(a.srv.configPath, r.PathValue("id"), req.Revision, req.Decision, actor, func(action, detail, reservedID string) auditEntry {
+		if r.Context().Err() != nil || !a.apiGovernanceIdentity(r, roleReviewer) || a.audit == nil {
+			return auditEntry{}
+		}
+		if reservedID != "" {
+			return a.audit.addReservedEntry(actor, action, detail, reservedID, nil)
+		}
+		return a.audit.addEntry(actor, action, detail)
+	}, func() bool { return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleReviewer) })
+	if errors.Is(err, errInvestigationConflict) {
+		http.Error(w, "candidate or revision changed; refresh", 409)
 		return
 	}
-	review := SchemaReviewRecommendation{Recommendation: recommendation, Confidence: 100, Reason: strings.TrimSpace(req.Reason), ReviewedAt: time.Now().UTC(), Source: "operator"}
-	candidate, ok := a.srv.schema.setReview(id, status, review)
-	if !ok {
-		http.NotFound(w, r)
+	if err != nil {
+		http.Error(w, "schema review unavailable or uncertain; do not retry automatically", 503)
 		return
 	}
-	if err := a.srv.schema.save(a.srv.configPath); err != nil {
-		http.Error(w, "schema review persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, candidate)
+	writeJSON(w, row)
 }
 
 func (a *adminServer) handleSchemaAIReview(w http.ResponseWriter, r *http.Request) {

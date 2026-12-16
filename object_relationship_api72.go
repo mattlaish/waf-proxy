@@ -5,11 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -74,6 +71,9 @@ type objectRelationshipObservation struct {
 	TenantFingerprint       string
 	ClientFingerprint       string
 	DirectLocatorID         string
+	DirectLocatorFirstSeen  time.Time
+	DirectSchemaType        string
+	DirectSemanticName      string
 	DirectLocation          string
 	DirectField             string
 	DirectObjectFingerprint string
@@ -95,9 +95,11 @@ type ObjectRelationshipStatus struct {
 }
 
 type objectRelationshipStore struct {
+	saveMu        sync.Mutex // serializes capture through publication of the existing snapshot
 	mu            sync.RWMutex
 	keyMu         sync.RWMutex
 	key           []byte
+	keyBound      bool
 	relationships map[string]*IdentityObjectRelationship
 	locators      *objectLocatorStore
 	detector      *bolaDetectionStore
@@ -275,6 +277,9 @@ func (s *objectRelationshipStore) enqueueKeyed(ev objectRelationshipObservation,
 	}
 	ev.OperationID = locator.OperationID
 	ev.DirectLocatorID = locator.ID
+	ev.DirectLocatorFirstSeen = locator.FirstSeen
+	ev.DirectSchemaType = locator.SchemaType
+	ev.DirectSemanticName = locator.SemanticName
 	ev.DirectLocation = locator.Location
 	ev.DirectField = locator.Field
 	ev.DirectObjectFingerprint = objectFingerprint
@@ -290,13 +295,26 @@ func (s *objectRelationshipStore) process(ev objectRelationshipObservation) {
 	if s == nil || s.locators == nil || ev.OperationID == "" || ev.IdentityFingerprint == "" || ev.At.IsZero() {
 		return
 	}
+	// Keep the existing locator save/publication boundary through downstream
+	// recording. Both normal and direct observations go through this worker.
+	// A managed override checks retained references while owning this same
+	// lock, so a resolved locator cannot slip into a downstream record in
+	// the interval between its reference check and durable publication.
+	// Do not add this storage lock to the request admission path.
+	s.locators.saveMu.Lock()
+	defer s.locators.saveMu.Unlock()
 	if ev.DirectLocatorID != "" && ev.DirectObjectFingerprint != "" {
 		locator, ok := s.locators.activeLocator(ev.OperationID, ev.DirectLocation, ev.DirectField)
-		if ok && locator.ID == ev.DirectLocatorID {
+		// A queued keyed value must still refer to the observed locator
+		// incarnation and selector meaning. Never reassign it to a changed
+		// or recreated selector merely because the deterministic ID matches.
+		if ok && locator.ID == ev.DirectLocatorID && !ev.DirectLocatorFirstSeen.IsZero() && locator.FirstSeen.Equal(ev.DirectLocatorFirstSeen) && locator.SchemaType == ev.DirectSchemaType && locator.SemanticName == ev.DirectSemanticName {
 			if s.detector != nil {
 				s.detector.observe(ev, locator, ev.DirectObjectFingerprint, s)
 			}
 			s.mergeWithSource(ev, locator, ev.DirectObjectFingerprint, ev.DirectSource)
+		} else {
+			s.dropped.Add(1)
 		}
 		s.processed.Add(1)
 		return
@@ -474,78 +492,30 @@ func (s *objectRelationshipStore) status() ObjectRelationshipStatus {
 	return status
 }
 
-func (s *objectRelationshipStore) ensureKey(configPath string) error {
-	path := apiSecurityStatePath(configPath, "api-object-relationship.key")
-	info, err := os.Lstat(path)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return errors.New("api-object-relationship.key must be a regular file")
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if len(b) != 32 {
-			return errors.New("api-object-relationship.key must contain exactly 32 bytes")
-		}
-		s.keyMu.Lock()
-		s.key = append(s.key[:0], b...)
-		s.keyMu.Unlock()
-		return nil
-	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	s.keyMu.RLock()
-	key := append([]byte(nil), s.key...)
-	s.keyMu.RUnlock()
-	f, err := os.CreateTemp(filepath.Dir(path), ".api-object-relationship.key.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	ok := false
-	defer func() {
-		_ = f.Close()
-		if !ok {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := f.Write(key); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+func (s *objectRelationshipStore) ensureKey(configPath string, startup bool) error {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	return bindAPIStateKey(configPath, "api-object-relationship.key", "api-object-relationships.json", &s.key, &s.keyBound, startup)
 }
 
 func (s *objectRelationshipStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureKey(configPath); err != nil {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if err := s.ensureKey(configPath, false); err != nil {
 		return err
 	}
 	state := objectRelationshipStateFile{Version: objectRelationshipStateVersion, Saved: time.Now().UTC(), Relationships: s.snapshot()}
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-object-relationships.json"), state)
+	return atomicWriteJSONMode(apiSecurityStatePath(configPath, "api-object-relationships.json"), state, true, packageAPIStateMax)
 }
 
 func (s *objectRelationshipStore) load(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureKey(configPath); err != nil {
+	if err := s.ensureKey(configPath, true); err != nil {
 		return err
 	}
 	var state objectRelationshipStateFile
@@ -555,18 +525,49 @@ func (s *objectRelationshipStore) load(configPath string) error {
 	if state.Version != 0 && state.Version != objectRelationshipStateVersion {
 		return fmt.Errorf("unsupported object relationship state version %d", state.Version)
 	}
+	// Expiry is the existing retention boundary. Invalid live rows or
+	// capacity conflicts must not silently become a partial restored image.
+	if !uniqueCapturedKeys(state.Relationships, func(v IdentityObjectRelationship) string { return v.ID }) {
+		return fmt.Errorf("duplicate retained relationships identity")
+	}
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	staged := make(map[string]*IdentityObjectRelationship, len(s.relationships))
+	type objectKey struct{ locator, fingerprint string }
+	identityCounts := make(map[string]int)
+	objectCounts := make(map[objectKey]int)
+	for id, v := range s.relationships {
+		if v == nil {
+			return fmt.Errorf("invalid existing relationships row")
+		}
+		staged[id] = v
+		identityCounts[v.IdentityFingerprint]++
+		objectCounts[objectKey{v.LocatorID, v.ObjectFingerprint}]++
+	}
 	for _, v := range state.Relationships {
-		if len(s.relationships) >= objectRelationshipMaxRelations || !validObjectRelationship(v, now) ||
-			s.countIdentityLocked(v.IdentityFingerprint) >= objectRelationshipMaxPerIdentity ||
-			s.countObjectLocked(v.LocatorID, v.ObjectFingerprint) >= objectRelationshipMaxPerObject {
+		if !v.ExpiresAt.IsZero() && !v.ExpiresAt.After(now) {
 			continue
 		}
+		if !validObjectRelationship(v, now) {
+			return fmt.Errorf("invalid live retained relationships row")
+		}
+		if _, exists := staged[v.ID]; exists {
+			return fmt.Errorf("retained relationships identity already present")
+		}
+		if len(staged) >= objectRelationshipMaxRelations {
+			return fmt.Errorf("retained relationships capacity exceeded")
+		}
+		key := objectKey{v.LocatorID, v.ObjectFingerprint}
+		if identityCounts[v.IdentityFingerprint] >= objectRelationshipMaxPerIdentity || objectCounts[key] >= objectRelationshipMaxPerObject {
+			return fmt.Errorf("retained relationships group capacity exceeded")
+		}
+		identityCounts[v.IdentityFingerprint]++
+		objectCounts[key]++
 		cp := cloneObjectRelationship(v)
-		s.relationships[v.ID] = &cp
+		staged[v.ID] = &cp
 	}
+	s.relationships = staged
 	return nil
 }
 

@@ -1,0 +1,55 @@
+{
+  "schema": "waf.e071.implementation-first.v1",
+  "input_worktree_sha256": "226abcdb8cef9bb6c864b93cd6040557d8153ebd08f685a2860343c08cb3eb3b",
+  "numbered_ancestor": "R33",
+  "original_scope": "同版本 CI／vuln／CRS 更新證據、SBOM、provenance、簽署與驗證信任根",
+  "original_dependencies": "E00.1",
+  "original_acceptance": "漏洞按可達性與風險處置；無法掃描不能算通過；組織批准 key／rotation／revocation；保護 main 所需 checks 列為獨立 GitHub 管理操作，不自行變更",
+  "implementation_status": "IMPLEMENTATION_COMPLETE_BOUNDED_RELEASE_TOOLING_UNTESTED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E00.1": "PARTIAL"
+  },
+  "implemented": [
+    "CI fixed Go version and exact-source six-step records",
+    "portable source/symbol scan fail-closed interpretation",
+    "offline signed review packet with independent trust policy pin, key windows and revocation",
+    "binding existing SBOM/provenance and exact CRS and artifact digests",
+    "Source ZIP exact inventory and embedded/external evidence byte parity plus existing trusted archive verifier",
+    "Binary build source-before/after provenance and static Go metadata/SBOM checks",
+    "Separate VectorScan tagged Go scan and reviewed native ELF dependency snapshot/scan contract",
+    "Exact per-scan OSV risk disposition coverage, reason, approval and expiry binding",
+    "Actual previous/current CRS snapshot delta and independent scan/review evidence binding"
+  ],
+  "remaining_implementation": [
+    "Independent CI/compiler attestation and unsupported native/CRS, HSM/dlopen/static C, companion binary and whole DEB/RPM payload coverage remain explicitly open, not waived. Existing separate E07.2 verification not replaced."
+  ],
+  "deferred_tests": [
+    "ReleaseAdmission.test_policy_pin_and_revocation",
+    "ReleaseAdmission.test_duplicate_material_and_expiry",
+    "ReleaseAdmission.test_scan_symbol_vs_package",
+    "full integration, all product tests, Code Review and native qualification",
+    "ReleaseAdmission.test_archive_embedded_evidence_and_inventory",
+    "ReleaseAdmission.test_binary_sbom_hash_and_dependency_parity",
+    "ReleaseAdmission.test_native_missing_or_unexpected_dependencies_refused",
+    "ReleaseAdmission.test_risk_review_requires_exact_current_dispositions",
+    "ReleaseAdmission.test_crs_review_binds_real_delta_and_raw_report"
+  ],
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "ledger": {
+    "PARTIAL": 14,
+    "PLANNED": 23,
+    "accepted": 0
+  },
+  "original_scope_completion": "PARTIAL_UNSUPPORTED_COVERAGE_RETAINED",
+  "review_packet_schema": 3,
+  "qualification_prerequisites": [
+    "Organization current independently pinned trust policy, actual keys/rotation/revocation, real scan and reviewer evidence",
+    "Exact source full CI, native/CRS SCA and full tests, Code Review, E00.1 dependency; separate GitHub required-check administration"
+  ]
+}

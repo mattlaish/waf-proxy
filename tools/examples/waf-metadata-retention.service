@@ -1,0 +1,11 @@
+# R32 example only; not installed, enabled or invoked by the product package.
+[Unit]
+Description=WAF guarded offline metadata retention tick (opt-in)
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+UMask=0077
+ExecStart=/usr/sbin/waf-offline-maintenance metadata-retention-scheduled-tick
+# No service stop/start, no automatic retries, no approval or backup creation.

@@ -118,9 +118,12 @@ type schemaAggregate struct {
 }
 
 type schemaStore struct {
-	mu         sync.RWMutex
-	candidates map[string]*SchemaCandidate // candidate ID -> candidate
-	aggregates map[string]*schemaAggregate // operation ID -> aggregate
+	saveMu          sync.Mutex // serialize persisted snapshots against exact reviewed changes
+	pending         *schemaReviewPending
+	reviewUncertain bool
+	mu              sync.RWMutex
+	candidates      map[string]*SchemaCandidate // candidate ID -> candidate
+	aggregates      map[string]*schemaAggregate // operation ID -> aggregate
 }
 
 func newSchemaStore() *schemaStore {
@@ -139,6 +142,9 @@ func (s *schemaStore) note(op apiOperation, samples []schemaFieldSample) {
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reviewUncertain || s.pending != nil {
+		return
+	}
 
 	agg := s.aggregates[op.ID]
 	if agg == nil {
@@ -362,7 +368,7 @@ func (s *schemaStore) list(filter string) []*SchemaCandidate {
 	out := make([]*SchemaCandidate, 0, len(s.candidates))
 	for _, c := range s.candidates {
 		if filter == "" || strings.Contains(c.OperationID, filter) || strings.Contains(c.ID, filter) {
-			cp := cloneSchemaCandidate(c)
+			cp := s.projectSchemaCandidateLocked(c)
 			out = append(out, cp)
 		}
 	}
@@ -399,12 +405,15 @@ func (s *schemaStore) get(id string) (*SchemaCandidate, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	c, ok := s.candidates[id]
-	return cloneSchemaCandidate(c), ok
+	return s.projectSchemaCandidateLocked(c), ok
 }
 
 func (s *schemaStore) setReview(id, status string, review SchemaReviewRecommendation) (*SchemaCandidate, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.reviewUncertain || s.pending != nil {
+		return nil, false
+	}
 	c, ok := s.candidates[id]
 	if !ok {
 		return nil, false
@@ -421,7 +430,10 @@ func (s *schemaStore) setReview(id, status string, review SchemaReviewRecommenda
 func (s *schemaStore) persistenceSnapshot() schemaStateFile {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	state := schemaStateFile{Candidates: make([]*SchemaCandidate, 0, len(s.candidates)), Aggregates: make([]schemaAggregateState, 0, len(s.aggregates))}
+	return s.persistenceSnapshotLocked()
+}
+func (s *schemaStore) persistenceSnapshotLocked() schemaStateFile {
+	state := schemaStateFile{Pending: s.pending, Candidates: make([]*SchemaCandidate, 0, len(s.candidates)), Aggregates: make([]schemaAggregateState, 0, len(s.aggregates))}
 	for _, c := range s.candidates {
 		state.Candidates = append(state.Candidates, cloneSchemaCandidate(c))
 	}
@@ -450,6 +462,9 @@ func (s *schemaStore) persistenceSnapshot() schemaStateFile {
 }
 
 func (s *schemaStore) restorePersistence(state schemaStateFile) error {
+	if err := validateSchemaReviewPending(state); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, c := range state.Candidates {
@@ -482,6 +497,11 @@ func (s *schemaStore) restorePersistence(state schemaStateFile) error {
 		}
 		s.aggregates[as.OperationID] = agg
 	}
+	s.pending = state.Pending
+	s.reviewUncertain = s.pending != nil
+	if s.pending != nil && (s.pending.Phase == "reserved" || s.pending.Phase == "prepared") && schemaPreparedDigest(s.persistenceSnapshotLocked()) != s.pending.BaseSHA {
+		return errInvestigationUncertain
+	}
 	return nil
 }
 
@@ -500,7 +520,10 @@ func (a *adminServer) handleSchemaDetail(w http.ResponseWriter, r *http.Request)
 		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, c)
+	writeJSON(w, struct {
+		*SchemaCandidate
+		ReviewRevision string `json:"review_revision"`
+	}{c, investigationHash(c)})
 }
 
 func inferAuthScheme(r *http.Request) string {
@@ -859,7 +882,7 @@ func (s *schemaStore) findByOperationID(operationID string) (*SchemaCandidate, b
 	defer s.mu.RUnlock()
 	for _, c := range s.candidates {
 		if c.OperationID == operationID {
-			return cloneSchemaCandidate(c), true
+			return s.projectSchemaCandidateLocked(c), true
 		}
 	}
 	return nil, false

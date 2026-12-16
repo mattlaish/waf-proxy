@@ -1,0 +1,26 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "a05e4d8875a59648fb3dc55b2738b10b1ce62d78704c08acf89e64fc8f64248a",
+  "implemented": [
+    "bounded_native_listener_tls_generation",
+    "protected_exact_host_site_retirement",
+    "graphql_reviewed_schema_and_learn_policy_authoring",
+    "graphql_v2_prepared_published_recovery",
+    "scoped_api_operation_export",
+    "guarded_restore_live_lineage_comparison",
+    "captured_native_tls_leaf_target_custody"
+  ],
+  "tests": "NOT_RUN",
+  "authored_go_tests": 5,
+  "authored_python_tests": 1,
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "See CORE_GOVERNANCE_STATE_RECOVERY_TLS_AUTHORING.md; all prior remaining obligations preserved."
+}

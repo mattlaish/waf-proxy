@@ -9,8 +9,10 @@ notify=read('notify.go'); l7=read('l7_abuse.go'); debug=read('debug_bundle.go');
 ui=read('static/admin.html'); svc=read('waf-proxy.service'); tlssvc=read('waf-tls-frontend.service')
 build=read('build.sh'); ci=read('.github/workflows/ci.yml'); tests=read('production_control_plane_hardening_test.go'); persist=read('api_security_persist.go'); identity=read('identity_api5.go'); positive=read('positive_schema_api4.go'); sample=read('config.sample.json'); sitemap=read('sitemap.go'); sitemap_persist=read('sitemap_persist.go')
 checks=[]
+failures=[]
 def req(cond,msg):
-    if not cond: raise SystemExit('PRODUCTION_CONTROL_PLANE_HARDENING_SOURCE_GATE_FAIL: '+msg)
+    if not cond:
+        failures.append(msg)
     checks.append(msg)
 
 # Request-path output encoding/correlation.
@@ -66,14 +68,16 @@ req('X-WAF-Sync' not in ''.join([admin,ha]),'legacy caller-controlled HA sync he
 req('PUT /api/ha/peer-config' in admin and 'haPeerAuth' in admin,'HA config uses dedicated peer-only endpoint')
 req('X-WAF-HA-Sync' in admin and 'X-WAF-HA-Sync' in ha,'dedicated HA protocol marker required/sent')
 req('subtle.ConstantTimeCompare' in admin[admin.index('func (a *adminServer) haPeerAuth'):admin.index('// authRole')],'HA peer token checked constant-time')
-for t in ('sharedConfigForPeer','out.HA = HAConfig{}','out.Users = nil','redactAISecrets','redactHSMSecretRefs','redactNotifySecrets'):
-    req(t in ha,'HA shared payload strips node-local/secret state: '+t)
-for t in ('mergePeerConfig','incoming.HA = local.HA','incoming.Users = local.Users','preserveAISecrets','preserveNotifySecrets','preserveHSMSecretRefs'):
+for t in ('sharedConfigForPeer','out := Config{EngineMode:', 'site.Listen, site.TLSCert, site.TLSKey = "", "", ""', 'site.TLSKeyProvider = SiteConfig{}.TLSKeyProvider', 'site.ManageIP, site.ManageInterface, site.ManagePrefixLen = false, "", 0'):
+    req(t in ha,'HA shared payload uses protection whitelist and strips local site identity: '+t)
+for t in ('mergePeerConfig','incoming.HA = local.HA','incoming.Users = local.Users','incoming.AI, incoming.Notify, incoming.Syslog = local.AI, local.Notify, local.Syslog','incoming.HSM, incoming.TLSAcceleration, incoming.VectorAcceleration = local.HSM, local.TLSAcceleration, local.VectorAcceleration','site.TLSKeyProvider = old.TLSKeyProvider'):
     req(t in ha,'HA receiver restores local state: '+t)
 req('u.Scheme != "https"' in ha and 'u.User != nil' in ha and 'u.RawQuery != ""' in ha,'HA peer URL restricted to HTTPS origin')
-req('haSyncEnvelopeVersion = 1' in ha and 'DisallowUnknownFields' in admin[admin.index('func (a *adminServer) handleHAPeerConfig'):admin.index('func (a *adminServer) handleHAPeerConfig')+1400],'HA replication envelope versioned and strict')
+req('haSyncEnvelopeVersion = 2' in ha and 'DisallowUnknownFields' in ha and 'decodeHAJSON(http.MaxBytesReader' in admin,'HA v2 replication envelope versioned, bounded and strict')
 req('syncRunning bool' in ha and 'syncPending *haSyncJob' in ha,'HA outbound sync has one in-flight request plus one bounded latest pending slot')
-req('Latest wins' in ha and 'h.syncPending = &pending' in ha and 'runSyncLoop' in ha,'HA sync coalesces concurrent Apply commits instead of dropping the newest config')
+req('Latest wins' in ha and 'h.syncPending = &pending' in ha and 'runSyncLoop' in ha,'HA sync coalesces within the current generation and retains base')
+req('current != env.BaseDigest' in ha and 'local.HA.Role != "secondary"' in ha and 'hc.Role != "primary"' in ha,'HA single writer and receiver compare-and-swap')
+req('GET /api/ha/peer-status' in admin and 'http.ErrUseLastResponse' in ha and 'r.TLS == nil' in admin,'HA direct HTTPS authenticated peer observation without redirects')
 req('haPeerToken       string' in admin and 'haPeerTokenPinned bool' in admin,'HA replication has a credential distinct from the break-glass admin token')
 req('subtle.ConstantTimeCompare([]byte(got), []byte(a.haPeerToken))' in admin,'HA peer endpoint authenticates the dedicated replication token')
 req('if !a.haPeerTokenPinned' in admin[admin.index('func (a *adminServer) haPeerAuth'):admin.index('func (a *adminServer) haPeerAuth')+900],'HA peer endpoint fails closed when dedicated replication token is absent')
@@ -89,14 +93,24 @@ req('applyMu             sync.Mutex' in main,'server has a single config-apply s
 req('func (s *server) apply(cfg Config) error' in main and 's.applyMu.Lock()' in main[main.index('func (s *server) apply(cfg Config) error'):main.index('func (s *server) apply(cfg Config) error')+180],'non-persisted Apply is serialized')
 req('func (s *server) applyPersisted' in main and 's.applyMu.Lock()' in main[main.index('func (s *server) applyPersisted'):main.index('func (s *server) applyPersisted')+220],'persisted Apply transaction is serialized')
 req('a.srv.applyMu.Lock()' in admin[admin.index('func (a *adminServer) handlePutConfig'):admin.index('func (a *adminServer) handlePutConfig')+1800],'full config submit preserves secrets/users under the Apply serialization lock')
-req('a.srv.applyPersistedLocked(c, false)' in admin,'full config Apply reuses the lock-assumed transaction without recursive locking')
+req('review_required' in admin[admin.index('func (a *adminServer) handlePutConfig'):admin.index('func (a *adminServer) handlePutConfig')+2600],'unconfirmed full config PUT requires policy review instead of direct Apply')
 req('func cloneConfig(cfg Config) (Config, error)' in main and 'json.Marshal(cfg)' in main and 'json.Unmarshal(b, &out)' in main,'partial mutations deep-clone Config instead of sharing live slice backing arrays')
 req('func (s *server) mutatePersisted' in main and 'applyPersistedLocked(cfg, fromSync)' in main,'partial config mutations derive from the newest runtime inside the serialized transaction')
-req(admin.count('mutatePersisted(') >= 5,'user/webhook/HA/page-policy partial mutations use serialized read-modify-write helper')
-segment=main[main.index('func (s *server) applyPersisted'):main.index('func (s *server) buildRuntime')]
-req(segment.index('stageConfig') < segment.index('s.applyEx') < segment.index('staged.commit'),'config staged before live apply and committed afterward')
-req('s.applyEx(oldCfg, true)' in segment,'commit failure rolls live config back')
-req(segment.index('staged.commit') < segment.index('s.ha.pushConfig'),'HA sync occurs only after durable commit')
+req(admin.count('mutatePersisted(') >= 4 and 's.applyMu.Lock()' in admin[admin.index('func (a *adminServer) handleHAPeerConfig'):admin.index('// handleLearn returns')] and 's.applyPersistedLocked(next, true)' in admin,'user/webhook/page-policy and HA CAS use serialized read-modify-write transactions')
+# The reviewed executor, not the fenced legacy direct Apply, owns publication.
+# Preserve ordering and rollback checks as supplementary source checks.
+segment=main[main.index('func (s *server) applyReviewedPersistedLocked'):main.index('// cloneConfig')]
+stage, live, commit = (segment.find(x) for x in ('stageConfig', 's.applyExWithRulePins(cfg', 'staged.commit'))
+req(0 <= stage < live < commit,'config staged before live apply and committed afterward')
+req('s.applyExWithRulePins(oldCfg, true, rollbackPins)' in segment,'commit failure rolls live config back')
+# This obligation is intentionally still NON_PASS while reviewed HA publication
+# is fenced. Do not substitute the old independent pushConfig helper or infer
+# success from the absence of a send. Replace with actual authorized HA
+# transaction behavior only when that product integration is implemented.
+dispatch = segment.find('s.ha.pushConfig')
+req(0 <= commit < dispatch,'HA sync occurs only after durable commit (reviewed publication required)')
+req('func TestR33UnconfirmedConfigDoesNotPublish(' in read('console_draft_test.go'),
+    'unconfirmed legacy HTTP Apply cannot change active config or runtime')
 req('func (m *listenerManager) reconcile(cfg Config) error' in listeners,'listener reconcile reports errors')
 for t in ('func (m *listenerManager) prepare','net.Listen','restoreOldLocked','closePrepared','bind listener'):
     req(t in listeners,'listener transaction contains '+t)
@@ -110,8 +124,14 @@ req('rt.listeners[tlsfront.InternalListenerKey(addr)]' in main[main.index('func 
 req('releaseForFrontendOwnership' in listeners and 'tls-frontend-ownership' in listeners,'Go TLS public listener is synchronously released before external frontend ownership')
 req('Shutdown(ctx)' in listeners[listeners.index('func releaseForFrontendOwnership'):listeners.index('func gracefulClose')],'frontend ownership release closes the listener synchronously before returning')
 req('json.NewEncoder(w).Encode' in listeners[listeners.index('func writeHealth'):],'health response uses JSON encoder instead of string concatenation')
-req('draftConfigPath(a.srv.configPath)' in admin and 'saveConfig(draftConfigPath(a.srv.configPath), c)' in admin,'Save draft persists to a separate non-startup config file')
-req('func loadDraftConfig' in main and 'draftInfo.ModTime().After(liveInfo.ModTime())' in main,'Console resumes only drafts newer than authoritative live config')
+# Implementation-independent behavior contracts are executed by go test in CI
+# and by the existing build.sh test path. Presence is not a test PASS.
+draft_tests=read('console_draft_test.go')
+req('func TestR33DraftHTTPContract(' in draft_tests,'required real HTTP draft save/resume/delete contract exists')
+req('func TestProductionDraftConfigIsSeparateFromStartupAuthority(' in tests,
+    'required separate startup authority regression exists')
+req('func TestProductionStaleDraftIgnoredAfterNewerLiveCommit(' in tests,
+    'required stale-draft rejection regression exists')
 req('removeConfigFileDurable(draftConfigPath(a.srv.configPath))' in admin,'successful Apply cleans the auxiliary draft durably')
 req('api("/api/config?draft=1")' in ui,'Console initial load resumes a durable draft without changing startup authority')
 
@@ -140,9 +160,9 @@ req('webhook_delivery' in admin and 'webhook_delivery||{}' in ui,'notification d
 req('http.StatusTooManyRequests' in notify and 'resp.StatusCode >= 500' in notify,'webhook retries 429/5xx only')
 
 # L7 saturation cannot be attacker-controlled fail-open.
-req('len(c.overflows) >= 8192' in l7 and 'key := abuseClientKey{site: scope, identity: kind}' in l7,'L7 overflow scopes are bounded and isolated by configured site/listener and kind')
-req('st = c.overflowState(site, "http")' in l7 and 'st = c.overflowState(scope, "tls")' in l7,'HTTP and TLS saturation use scope-isolated overflow buckets')
-req('attacker-controlled fail-open' in l7,'source documents no fail-open saturation behavior')
+req('l7AbuseMaxScopes' in l7 and 'validateL7ScopeNames' in l7 and 'return &scope.overflow, true' in l7 and 'l7AbuseMaxEntriesPerShard / len(names)' in l7,'L7 overflow scopes are bounded and isolated by configured site/listener and kind')
+req('c.httpScopes[site]' in l7 and 'c.tlsScopes[scope]' in l7 and 'return &scope.overflow, true' in l7,'HTTP and TLS saturation use scope-isolated overflow buckets')
+req('Known entries are never evicted' in l7 and 'l7AbusePruneInterval' in l7 and 'st.active == 0' in l7,'saturation preserves live entries and bounds pruning')
 
 # Filesystem/update/deployment controls.
 req(admin.count('filepath.EvalSymlinks') >= 2,'admin file browser resolves root and requested symlinks')
@@ -159,7 +179,7 @@ for t in ('function requiredCapability','function hasCapability','Clear learning
     req(t in ui,'Console capability/lifecycle contains '+t)
 req('can_review' in ui and 'can_edit_config' in ui and 'can_manage_users' in ui,'Console consumes server role capabilities')
 req('path==="/api/notifications/webhook"' in ui and 'path==="/api/security/contracts/import"' in ui,'operator-only webhook clear and contract import are role-gated in Console')
-req('Synchronization uses a separate HTTPS address and credential' in ui and 'A saved webhook address is hidden' in ui,'Console explains HA/webhook secret semantics')
+req('HA v2 uses direct HTTPS and separate dedicated credentials' in ui and 'A saved webhook address is hidden' in ui,'Console explains HA/webhook secret semantics')
 
 req('install_supported' in ui and 'external package manager' in ui and 'updateInstallSupported' in ui,'Console reflects hardened updater install mode instead of implying in-process install')
 req('const roleControlIDs' in ui and 'function applyRoleUI' in ui,'Console proactively disables fixed controls the active role cannot use')
@@ -182,4 +202,9 @@ for name in (
 # Build/CI gate wiring.
 req('test-production-control-plane-hardening-source.py' in build,'build.sh runs production hardening gate')
 req('test-production-control-plane-hardening-source.py' in ci,'CI runs production hardening gate')
+if failures:
+    print('PRODUCTION_CONTROL_PLANE_HARDENING_SOURCE_GATE_FAIL')
+    for failure in failures:
+        print(' -',failure)
+    raise SystemExit(1)
 print(f'PRODUCTION_CONTROL_PLANE_HARDENING_SOURCE_GATE_PASS checks={len(checks)}')

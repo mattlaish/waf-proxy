@@ -71,7 +71,7 @@ function consoleHarness(fixtures = {}) {
       policyCard, loadAPISecurity, loadDoctor, collectL7Abuse, collectCIDRPolicy,
       configChanges, changeTable, stableConfig, affectedSites, validListen,
       validBackend, buildWizardSite, pageContext, pageErrors, pageRecord,
-      attentionItems, api, loadIndependent, uxState, fillNotify, collectNotify, deliveryText, collectSyslog, workflowLogMatch, workflow };
+      loadOIDCStatus, loadWhoami, showGate, rgRefresh, startConsole, hasCapability, requiredCapability, attentionItems, renderL7ScopeStatus, renderListenerResources, renderHAStatus, api, loadIndependent, uxState, fillNotify, collectNotify, deliveryText, collectSyslog, workflowLogMatch, workflow };
   `;
   assert.equal((script.match(/  resume\(\);/g) || []).length, 1);
   vm.runInContext(script.replace('  resume();', exports + '\n  resume();'), context);
@@ -251,7 +251,8 @@ test('page policy context preserves execution order and identifies prefix overla
   const context = copy.pageContext('shop', '/login', pages);
   assert.ok(context.indexOf('/ (prefix') < context.indexOf('/login (exact'));
   assert.match(context, /Last matching mode override: Block/);
-  assert.match(context, /exceptions apply.*all methods/);
+  assert.match(context, /field rule exceptions use the selected methods/);
+  assert.match(context, /Page-wide rule exceptions apply.*all methods/);
   assert.equal(copy.pageRecord(pages, '/login', 'prefix'), null);
   assert.equal(copy.pageRecord(pages, '/login', 'exact').mode, 'On');
 });
@@ -321,3 +322,88 @@ test('saved draft disposal is explicitly separate from loading active settings',
   const loadActive = script.slice(script.indexOf('  async function reloadActive(){'), script.indexOf('  async function resumeSavedDraft(){'));
   assert.doesNotMatch(loadActive, /method:"(?:PUT|POST|DELETE)"/);
 });
+
+
+test('field length UI enforces the same inclusive limits and explains Unicode units',()=>{
+  const {copy}=consoleHarness();
+  const field={name:'v',source:'ARGS_POST',min_length:0,max_length:0};
+  const errors=(min,max)=>copy.pageErrors({path:'/bound',methods:['POST'],fields:[{...field,min_length:min,max_length:max}]});
+  for(const [a,b] of [[0,0],[1001,1048576],[1048576,0],[1048576,1048576]])assert.equal(errors(a,b).length,0);
+  for(const [a,b] of [[1048577,0],[0,1048577],[-1,0],[0,-1],[2,1],[1.5,2],[NaN,0],[0,NaN]])assert.equal(errors(a,b).length,1);
+  const row=copy.fieldPolicyRow(field,0);assert.match(row,/max="1048576" step="1" data-ff="min_length"/);assert.match(row,/max="1048576" step="1" data-ff="max_length"/);assert.match(row,/Unicode code points/);
+});
+
+
+test('L7 scope diagnostics render active counters safely and clear on unavailable status',()=>{
+  const {copy,element}=consoleHarness();
+  copy.renderL7ScopeStatus({enabled:true,unknown_scope_refused:3,scopes:[{kind:'http',scope:'<img src=x>',entries:8,entry_capacity:32768,per_shard_capacity:512,overflow_admitted:1,overflow_refused:2,last_overflow:'2026-12-08T00:00:00Z'},{kind:'tls',scope:':443',entries:0,entry_capacity:65536,per_shard_capacity:1024,overflow_admitted:0,overflow_refused:0}]});
+  assert.match(element('l7_scope_status').textContent,/Active runtime, not draft/);
+  assert.match(element('l7_scope_status').textContent,/3 unknown-scope refusals/);
+  assert.match(element('l7_scope_rows').innerHTML,/&lt;img src=x&gt;/);
+  assert.doesNotMatch(element('l7_scope_rows').innerHTML,/<img/);
+  assert.match(element('l7_scope_rows').innerHTML,/8 \/ 32768/);
+  assert.match(element('l7_scope_rows').innerHTML,/TLS listener :443/);
+  copy.renderL7ScopeStatus(null);assert.equal(element('l7_scope_rows').innerHTML,'');assert.match(element('l7_scope_status').textContent,/unavailable/);
+  copy.renderL7ScopeStatus({enabled:false});assert.match(element('l7_scope_status').textContent,/disabled/);
+});
+
+
+test('listener resource status reports effective deadlines, escapes rows and clears stale data',()=>{
+ const {copy,element}=consoleHarness(); const slots={active:1,limit:2,refused:3};
+ const state={scope:'node_local_data_plane',connections:slots,handlers:slots,listeners:[{listener:'<img src=x>',plane:'go_tls',connections:slots,handlers:slots,read_seconds:15,idle_seconds:60,write_seconds:40,timeout_config_mismatch:true}]};
+ copy.renderListenerResources(state);
+ assert.match(element('listener_resource_status').textContent,/1 \/ 2; 3 refused/);
+ assert.match(element('listener_resource_rows').innerHTML,/&lt;img/);
+ assert.match(element('listener_resource_rows').innerHTML,/15 \/ 60 \/ 40 · restart\/rebind required/);
+ assert.doesNotMatch(element('listener_resource_rows').innerHTML,/<img/);
+ copy.renderListenerResources(null);assert.equal(element('listener_resource_rows').innerHTML,'');assert.match(element('listener_resource_status').textContent,/unavailable/);
+ const full={...state,connections:{active:2,limit:2,refused:1}};
+ assert.match(copy.attentionItems({sites:[],listener_resources:full},[],[],[],[])[0].text,/currently full/);
+});
+
+
+test('HA status is advisory, displays drift and clears stale observations',()=>{
+ const {copy,element}=consoleHarness();
+ copy.renderHAStatus({ha_enabled:true,ha:{peer_state:'conflict',role:'uncertain',peer_role:'<img src=x>',peer_sync_enabled:true,peer_digest:'peer',local_digest:'local',ack_digest:'old',sync_state:'failed',last_error:'<script>'}});
+ const status=element('ha_status').innerHTML;
+ assert.match(status,/uncertain/);assert.match(status,/divergent digest/);assert.match(status,/older shared intent/);assert.match(status,/External fencing required/);assert.doesNotMatch(status,/<img|<script>/);
+ copy.renderHAStatus(null);assert.match(element('ha_status').innerHTML,/unavailable/);assert.doesNotMatch(element('ha_status').innerHTML,/divergent digest/);
+ copy.renderHAStatus({ha_enabled:false});assert.match(element('ha_status').innerHTML,/disabled/);
+});
+
+
+test('durable delivery health distinguishes pending, holds, outcomes and receipt',()=>{
+ const {copy}=consoleHarness();
+ const text=copy.deliveryText('Webhook',{state:'last_send_succeeded',outbox:{state:'ready',durable_pending:2,capacity:256,held_policy_mismatch:1,transport_accepted:3,terminal_refused:4,expired:5}});
+ assert.match(text,/durable pending 2\/256/);assert.match(text,/held \(policy changed\) 1/);assert.match(text,/transport accepted 3/);assert.match(text,/terminal refusals 4/);assert.match(text,/expired 5/);assert.match(text,/matching receiver assertions 0/);assert.match(text,/external storage\/index not independently verified/);
+ const receiptText=copy.deliveryText('Webhook',{state:'last_send_succeeded',outbox:{state:'ready',receiver_assertions:2,receiver_reported_duplicates:1}});assert.match(receiptText,/matching receiver assertions 2/);assert.match(receiptText,/receiver-reported duplicates 1/);assert.match(receiptText,/external storage\/index not independently verified/);
+ assert.match(copy.deliveryText('Webhook',{state:'degraded',outbox:{state:'storage_error'}}),/durable outbox unavailable/);
+});
+
+ test('OIDC gate reflects enabled and unavailable modes without implying local MFA',async()=>{
+ const ready=consoleHarness({"/api/admin/oidc/status":{enabled:true,required:true,local_password:false}});await ready.copy.loadOIDCStatus();assert.equal(ready.element("g_oidc").hidden,false);assert.equal(ready.element("g_user").disabled,true);assert.match(ready.element("g_oidc_status").textContent,/IdP session/);
+ const broken=consoleHarness({"/api/admin/oidc/status":{enabled:false,required:true,local_password:false}});await broken.copy.loadOIDCStatus();assert.equal(broken.element("g_oidc").hidden,true);assert.equal(broken.element("g_pass").disabled,true);assert.match(broken.element("g_oidc_status").textContent,/emergency token/);
+ const off=consoleHarness({"/api/admin/oidc/status":{enabled:false,required:false,local_password:true}});await off.copy.loadOIDCStatus();assert.equal(off.element("g_oidc").hidden,true);assert.equal(off.element("g_user").disabled,false);
+ });
+
+ test('site-scoped console loads only assigned resources, not global configuration',async()=>{
+  const calls=[];const response=(value,path)=>()=>{calls.push(path);return {ok:true,status:200,json:async()=>value}};
+  const f=consoleHarness({"/api/whoami":response({user:"fixture",role:"admin",scope:"site",auth_method:"oidc_mfa",can_scoped_patch:true,can_edit_config:false,can_review:false,can_manage_users:false},"whoami"),"/api/scoped/sites":response([{name:"a"}],"sites"),"/api/scoped/pagepolicy?site=a":response([{path:"/a-only"}],"policies"),"/api/config":()=>{throw Error("global config loaded")}});
+  f.element("scoped_site").value="a";await f.copy.startConsole();assert.deepEqual(calls,["whoami","sites","policies"]);assert.equal(f.element("wrap").style.display,"none");assert.equal(f.element("scoped_wrap").style.display,"");assert.match(f.element("scoped_policies").textContent,/a-only/);assert.equal(f.copy.hasCapability("edit"),false);assert.equal(f.copy.hasCapability("scoped_patch"),true);assert.equal(f.copy.requiredCapability("/api/scoped/virtual-patch","POST"),"scoped_patch");
+ });
+
+ test('R8 degraded incident recovery is visible even with webhook disabled',()=>{
+  const {copy}=consoleHarness();const stats={state:'disabled',enabled:false,active_incident_recovery:'degraded_process_local',active_incident_refused_observations:2};
+  assert.match(copy.deliveryText('Webhook',stats),/fresh process-local tracking only/);
+  const items=copy.attentionItems({sites:[],webhook_delivery:stats},[],[],[],[]);
+  assert.equal(items.length,2);assert.match(items[0].text,/restart continuity is not assured/);assert.match(items[1].text,/refused 2 observations/);
+  assert.match(copy.deliveryText('Webhook',{state:'disabled',active_incident_recovery:'ready'}),/durable tracking ready/);
+ });
+
+ test('R13 actual Console identity and gate hooks prevent unauthorized governance loads',async()=>{
+   let identity={user:'oidc:'+'a'.repeat(64),role:'reviewer',scope:'global',auth_method:'oidc_mfa',scope_policy_required:true,can_review:true};let loads=0;
+   const f=consoleHarness({"/api/whoami":()=>({ok:true,status:200,json:async()=>identity}),"/api/audit/retention":()=>{loads++;return {ok:false,status:503,text:async()=>"unavailable"}}});
+   await f.copy.loadWhoami();assert.equal(f.element('rg_panel').hidden,false);await f.copy.rgRefresh();assert.equal(loads,1);assert.equal(f.element('rg_submit').disabled,true);
+   identity={...identity,scope:'site'};await f.copy.loadWhoami();assert.equal(f.element('rg_panel').hidden,true);await f.copy.rgRefresh();assert.equal(loads,1);
+   identity={...identity,scope:'global',role:'admin'};await f.copy.loadWhoami();assert.equal(f.element('rg_panel').hidden,false);f.copy.showGate();assert.equal(f.element('rg_panel').hidden,true);assert.equal(f.element('rg_summary').textContent,'');await f.copy.rgRefresh();assert.equal(loads,1);
+ });

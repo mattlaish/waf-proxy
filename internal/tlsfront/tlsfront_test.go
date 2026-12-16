@@ -183,3 +183,21 @@ func TestPreflightWithFakeNginxOpenSSL(t *testing.T) {
 		t.Fatalf("unexpected preflight: probe=%#v resolved=%#v", probe, resolved)
 	}
 }
+
+func TestRenderNginxResourceLimits(t *testing.T) {
+	live := testLive()
+	out, err := RenderNginx(live, Resolved{}, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(out)
+	for _, want := range []string{"worker_connections 8192;", "client_header_timeout 15s;", "client_body_timeout 15s;", "\n  send_timeout 40s;", "map $server_port $waf_frontend_admission_key { default node; }", "limit_conn_zone $waf_frontend_admission_key zone=waf_frontend_requests:64k;", "limit_conn waf_frontend_requests 512;", "limit_conn_status 503;", "limit_conn_log_level notice;"} {
+		if strings.Count(text, want) != 1 {
+			t.Fatalf("expected one %q", want)
+		}
+	}
+	live.BackendTimeoutSec = 86401
+	if _, err := RenderNginx(live, Resolved{}, t.TempDir()); err == nil {
+		t.Fatal("oversized timeout accepted")
+	}
+}

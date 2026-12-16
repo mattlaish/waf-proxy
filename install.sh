@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # waf-proxy installer (Debian/Ubuntu, systemd).
 #
-# Idempotent: safe to re-run to upgrade the binary. Never overwrites an
-# existing /etc/waf/config.json.
+# Fresh source install only. Existing installations require the offline upgrade workflow.
 set -euo pipefail
 
 BIN_SRC="$(dirname "$0")/waf-proxy"
@@ -18,10 +17,35 @@ SRC="$(cd "$(dirname "$0")" && pwd)"
 
 [[ $EUID -eq 0 ]] || { echo "run as root: sudo $0" >&2; exit 1; }
 
+# Source installation is supported on Debian/Ubuntu with a running systemd.
+# Check before creating accounts or writing any deployment path.
+[[ -r /etc/os-release ]] || { echo '!! unknown OS' >&2; exit 2; }
+. /etc/os-release
+case "${ID:-}" in debian|ubuntu) ;; *) echo '!! use the supported native distribution path' >&2; exit 2;; esac
+[[ "$(cat /proc/1/comm)" == systemd ]] || { echo '!! systemd PID 1 required' >&2; exit 2; }
+for unit in waf-proxy.service waf-tls-frontend.service; do
+  state="$(systemctl show --property=ActiveState --value "$unit")" || exit 2
+  [[ "$state" == inactive ]] || { echo "!! $unit not proven inactive" >&2; exit 2; }
+done
+
+# Refuse reinstallation over state, mixed package ownership or partial install.
+for path in /etc/waf /var/lib/waf-proxy /var/log/waf /opt/waf-proxy \
+    /usr/bin/waf-proxy /usr/bin/wafctl /usr/bin/waf-tlsfront /usr/sbin/waf-offline-maintenance \
+    /usr/local/bin/waf-proxy /usr/local/bin/wafctl /usr/local/bin/waf-tlsfront \
+    /etc/systemd/system/waf-proxy.service /etc/systemd/system/waf-tls-frontend.service \
+    /usr/lib/systemd/system/waf-proxy.service /usr/lib/systemd/system/waf-tls-frontend.service; do
+  if [[ -e "$path" || -L "$path" ]]; then
+    echo "!! existing installation/state ($path); use reviewed offline maintenance, not install.sh" >&2
+    exit 2
+  fi
+done
+
 if [[ ! -x "$BIN_SRC" || ! -x "$TLS_BIN_SRC" || ! -x "$CTL_BIN_SRC" ]]; then
   echo "!! ./waf-proxy, ./waf-tlsfront, or ./wafctl not found — run ./build.sh first" >&2
   exit 1
 fi
+
+[[ -x /usr/bin/python3 && -f "$SRC/tools/waf_offline_maintenance.py" ]] || { echo "!! Python 3 and maintenance helper required" >&2; exit 2; }
 
 echo "==> creating service user 'waf'"
 id -u waf &>/dev/null || useradd --system --no-create-home --shell /usr/sbin/nologin waf
@@ -47,6 +71,7 @@ echo "==> installing binaries"
 install -o root -g root -m 0755 "$BIN_SRC" "$BIN_DST"
 install -o root -g root -m 0755 "$TLS_BIN_SRC" "$TLS_BIN_DST"
 install -o root -g root -m 0755 "$CTL_BIN_SRC" "$CTL_BIN_DST"
+install -o root -g root -m 0755 "$SRC/tools/waf_offline_maintenance.py" /usr/sbin/waf-offline-maintenance
 
 echo "==> installing rules"
 if [[ ! -f "$ETC/coraza.conf" ]]; then
@@ -66,18 +91,15 @@ fi
 echo "==> admin token"
 if [[ ! -f "$ETC/waf-proxy.env" ]]; then
   TOKEN="$(openssl rand -hex 24)"
-  cat > "$ETC/waf-proxy.env" <<EOF
+  ( umask 077; set -o noclobber; cat > "$ETC/waf-proxy.env" <<EOF
 # waf-proxy environment. Keep 0600 — this is a break-glass admin credential.
 WAF_ADMIN_TOKEN=${TOKEN}
 EOF
+  )
   chown root:root "$ETC/waf-proxy.env"
   chmod 0600 "$ETC/waf-proxy.env"
-  echo
-  echo "    ┌────────────────────────────────────────────────────────────┐"
-  echo "    │ ADMIN TOKEN (first-time login — save this now):            │"
-  echo "    │ ${TOKEN} │"
-  echo "    └────────────────────────────────────────────────────────────┘"
-  echo "    Stored in $ETC/waf-proxy.env"
+  unset TOKEN
+  echo "    Admin credential stored privately in $ETC/waf-proxy.env (not printed)."
 else
   echo "    $ETC/waf-proxy.env exists — token unchanged"
 fi
@@ -108,6 +130,7 @@ fi
 echo "==> installing docs"
 install -d -m 0755 /opt/waf-proxy
 install -o root -g root -m 0644 "$SRC/README.md" /opt/waf-proxy/README.md
+install -o root -g root -m 0644 "$SRC/E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md" /opt/waf-proxy/E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md
 install -o root -g root -m 0644 "$SRC/INSTALL.md" /opt/waf-proxy/INSTALL.md 2>/dev/null || true
 install -o root -g root -m 0755 "$SRC/waf-doctor.sh" /opt/waf-proxy/waf-doctor.sh 2>/dev/null || true
 
@@ -144,7 +167,7 @@ Installed. Next steps:
  4. Open the console (admin is localhost-only by default):
       ssh -L 9090:127.0.0.1:9090 user@this-host
       → http://127.0.0.1:9090
-    Log in with the ADMIN TOKEN above, then Users tab → create your first
+    Read the ADMIN TOKEN privately from /etc/waf/waf-proxy.env and log in, then Users tab → create your first
     named admin account. Use that for daily work; keep the token offline.
 
  5. It starts in DetectionOnly. Watch the Logs tab, tune false positives via

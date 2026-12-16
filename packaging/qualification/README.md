@@ -1,5 +1,7 @@
 # Package Upgrade / Rollback Qualification
 
+> E07.2 R1: [offline lifecycle and recovery](../../E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md) supersedes any earlier automatic upgrade restart behavior. Verify offline backup and exact package/version/schema compatibility, require both services inactive, and explicitly activate only after independent verification. Scriptlets do not enforce backup receipt/schema approval. No native lifecycle PASS is claimed.
+
 > **Documentation baseline — 2026-09-17.** This file documents a component or qualification path. Repository-wide release truth lives in [`DOCUMENTATION_INDEX.md`](../../DOCUMENTATION_INDEX.md), [`SOURCE_BASELINE_GATE_RESULT.md`](../../SOURCE_BASELINE_GATE_RESULT.md), and [`TESTING_RESULTS.md`](../../TESTING_RESULTS.md). Component PASS evidence must not be promoted into a root-build, runtime, package-lifecycle, clean-host, or release PASS outside its stated scope.
 
 This directory implements Enterprise Linux Distribution Packaging **Slice C**.
@@ -29,9 +31,9 @@ then validates:
 2. operator-modified configuration preservation;
 3. generated administrator secret preservation without writing the secret or a
    secret digest into evidence;
-4. `/var/lib/waf-proxy` persistent-state preservation;
+4. `/var/lib/waf-proxy` and `/var/log/waf` complete scoped persistent-tree preservation, plus synthetic marker;
 5. upgrade to N+1;
-6. service active/inactive state preservation;
+6. exact inactive service observation before and after replacement;
 7. native conffile conflict behavior (`.dpkg-dist` for `--force-confold`,
    `.rpmnew` for `%config(noreplace)`) when package defaults actually changed;
 8. intentional post-install failure and preservation after that failure;

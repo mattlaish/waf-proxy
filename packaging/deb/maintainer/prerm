@@ -8,8 +8,35 @@ case "${1:-}" in
     fi
     ;;
   upgrade|failed-upgrade)
-    # Keep the currently running process alive while dpkg replaces files.
-    # postinst restarts only services that are still active.
+    # The installed package participates before even an older incoming
+    # DEB can unpack its payload. Only the fenced wrapper may replace it.
+    # WAF_MANAGED_PACKAGE_ADMISSION_V1
+    /usr/bin/python3 -I -c '
+import fcntl, hmac, json, os, re, stat, sys
+try:
+    home=sys.argv[1]
+    s=os.lstat(home)
+    if os.path.realpath(home)!=home or not stat.S_ISDIR(s.st_mode) or s.st_uid!=0 or stat.S_IMODE(s.st_mode)!=0o700: raise ValueError()
+    def private_file(name):
+        fd=os.open(home+"/"+name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        s=os.fstat(fd)
+        if not stat.S_ISREG(s.st_mode) or s.st_nlink!=1 or s.st_uid!=0 or stat.S_IMODE(s.st_mode)!=0o600: os.close(fd); raise ValueError()
+        return fd,s
+    fd,s=private_file("package-replacement-incomplete.json")
+    with os.fdopen(fd,"rb") as f:
+        if s.st_size>131072: raise ValueError()
+        intent=json.load(f)
+    token=os.environ.get("WAF_PACKAGE_TRANSACTION","")
+    if intent.get("schema")!=1 or intent.get("format")!=sys.argv[2] or intent.get("activation")!="NOT_RUN" or not re.fullmatch("[0-9a-f]{64}",token) or not hmac.compare_digest(intent.get("token",""),token): raise ValueError()
+    fd,s=private_file("maintenance.lock")
+    try:
+        try: fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        except BlockingIOError: pass
+        else: raise ValueError()
+    finally: os.close(fd)
+except Exception:
+    sys.exit("waf-proxy: managed offline package admission required")
+' /var/lib/waf-maintenance deb || exit 1
     ;;
 esac
 exit 0

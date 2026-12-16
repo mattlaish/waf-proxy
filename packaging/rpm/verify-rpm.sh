@@ -16,10 +16,12 @@ mkdir -p "$TMP/root"
 
 required=(
   usr/bin/waf-proxy usr/bin/wafctl usr/bin/waf-tlsfront
-  usr/sbin/waf-doctor usr/sbin/waf-setup-interfaces
+  usr/sbin/waf-doctor usr/sbin/waf-setup-interfaces usr/sbin/waf-offline-maintenance
   usr/lib/systemd/system/waf-proxy.service usr/lib/systemd/system/waf-tls-frontend.service
   etc/waf/config.json etc/waf/coraza.conf etc/waf/waf-tls-frontend.env
   usr/share/doc/waf-proxy/README.md usr/share/doc/waf-proxy/INSTALL.md
+  usr/share/doc/waf-proxy/E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md
+  usr/share/doc/waf-proxy/E07.2_IMPLEMENTATION_FIRST.md
   usr/share/doc/waf-proxy/CRS-PROVISIONING.md usr/share/doc/waf-proxy/SELINUX.md
   usr/share/doc/waf-proxy/PACKAGE_BUILD.json
 )
@@ -48,7 +50,9 @@ if printf '%s\n' "$SCRIPTS" | grep -Eiq '(^|[;&|[:space:]])(curl|wget|dnf|yum|gi
   exit 1
 fi
 printf '%s\n' "$SCRIPTS" | grep -q 'created initial admin token' || { echo "RPM_VERIFY_FAIL secret lifecycle missing" >&2; exit 1; }
-printf '%s\n' "$SCRIPTS" | grep -q 'try-restart waf-proxy.service' || { echo "RPM_VERIFY_FAIL controlled upgrade restart missing" >&2; exit 1; }
+printf '%s\n' "$SCRIPTS" | grep -q 'offline fenced maintenance required' || { echo "RPM_VERIFY_FAIL offline admission missing" >&2; exit 1; }
+
+rpm -qp --qf '%{PREIN}' "$PKG" | grep -q 'WAF_MANAGED_PACKAGE_ADMISSION_V1' || { echo 'RPM_VERIFY_FAIL managed package admission missing' >&2; exit 1; }
 
 # Verify RPM config+noreplace flags numerically. RPMFILE_CONFIG=1 and
 # RPMFILE_NOREPLACE=16, so both bits must be set for each operator config file.

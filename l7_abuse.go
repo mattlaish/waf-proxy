@@ -2,9 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -32,6 +34,8 @@ const (
 	l7AbuseMaxEntriesPerShard = 1024
 	l7AbusePruneEvery         = 256
 	l7AbuseMinIdleTTL         = 5 * time.Minute
+	l7AbusePruneInterval      = time.Second
+	l7AbuseMaxScopes          = l7AbuseMaxEntriesPerShard
 )
 
 type abuseClientKey struct {
@@ -48,58 +52,135 @@ type abuseClientState struct {
 }
 
 type l7AbuseShard struct {
-	mu      sync.Mutex
-	clients map[abuseClientKey]*abuseClientState
-	ops     uint64
+	mu        sync.Mutex
+	clients   map[abuseClientKey]*abuseClientState // lazy; only this configured scope
+	ops       uint64
+	nextPrune time.Time
+}
+
+// A scope has a reserved share of the existing plane-wide entry budget.
+// No request can create a scope or consume another scope's reserved slots.
+// HTTP sites and public TLS listeners have separate budgets.
+type l7AbuseScope struct {
+	shards           [l7AbuseShardCount]l7AbuseShard
+	perShard         int
+	overflow         abuseClientState
+	entries          atomic.Int64
+	overflowAdmitted atomic.Uint64
+	overflowRefused  atomic.Uint64
+	lastOverflow     atomic.Int64
 }
 
 type l7AbuseController struct {
-	cfg        L7AbuseConfig
-	shards     [l7AbuseShardCount]l7AbuseShard
-	tlsShards  [l7AbuseShardCount]l7AbuseShard
-	overflowMu sync.Mutex
-	overflows  map[abuseClientKey]*abuseClientState
-
-	// Saturation telemetry: while the client table is full, new identities
-	// share a per-site overflow allowance. Operators need to see that.
-	overflowAdmitted atomic.Uint64
-	overflowRefused  atomic.Uint64
-	lastOverflow     atomic.Int64 // unix nanoseconds
+	cfg                 L7AbuseConfig
+	httpScopes          map[string]*l7AbuseScope // immutable after construction
+	tlsScopes           map[string]*l7AbuseScope
+	unknownScopeRefused atomic.Uint64
 }
 
-func (c *l7AbuseController) noteOverflow(allowed bool) {
-	c.lastOverflow.Store(time.Now().UnixNano())
+func (s *l7AbuseScope) noteOverflow(allowed bool) {
+	s.lastOverflow.Store(time.Now().UnixNano())
 	if allowed {
-		c.overflowAdmitted.Add(1)
+		s.overflowAdmitted.Add(1)
 	} else {
-		c.overflowRefused.Add(1)
+		s.overflowRefused.Add(1)
 	}
 }
 
-// saturationStats reports overflow use. "active" means overflow was used in
-// the last ten minutes, i.e. new clients are currently sharing an allowance.
+type l7ScopeStats struct {
+	Kind             string `json:"kind"`
+	Scope            string `json:"scope"`
+	Entries          int64  `json:"entries"`
+	EntryCapacity    int    `json:"entry_capacity"`
+	PerShardCapacity int    `json:"per_shard_capacity"`
+	Active           bool   `json:"active"`
+	OverflowAdmitted uint64 `json:"overflow_admitted"`
+	OverflowRefused  uint64 `json:"overflow_refused"`
+	LastOverflow     string `json:"last_overflow"`
+}
+
+// Only aggregate counters and configured scope names are exposed. No client
+// identities. The snapshot is observational, not an atomic cross-scope view.
 func (c *l7AbuseController) saturationStats() map[string]any {
 	if c == nil || !c.cfg.Enabled {
 		return map[string]any{"enabled": false, "active": false}
 	}
-	last := c.lastOverflow.Load()
+	rows := make([]l7ScopeStats, 0, len(c.httpScopes)+len(c.tlsScopes))
+	var admitted, refused uint64
+	var last int64
+	now := time.Now()
+	for _, plane := range []struct {
+		kind   string
+		scopes map[string]*l7AbuseScope
+	}{{"http", c.httpScopes}, {"tls", c.tlsScopes}} {
+		names := make([]string, 0, len(plane.scopes))
+		for name := range plane.scopes {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			s := plane.scopes[name]
+			ts := s.lastOverflow.Load()
+			stamp := ""
+			if ts != 0 {
+				stamp = time.Unix(0, ts).UTC().Format(time.RFC3339)
+			}
+			a, r := s.overflowAdmitted.Load(), s.overflowRefused.Load()
+			rows = append(rows, l7ScopeStats{Kind: plane.kind, Scope: name, Entries: s.entries.Load(), EntryCapacity: s.perShard * l7AbuseShardCount, PerShardCapacity: s.perShard, Active: ts != 0 && now.Sub(time.Unix(0, ts)) < 10*time.Minute, OverflowAdmitted: a, OverflowRefused: r, LastOverflow: stamp})
+			admitted += a
+			refused += r
+			if ts > last {
+				last = ts
+			}
+		}
+	}
 	stamp := ""
 	if last != 0 {
 		stamp = time.Unix(0, last).UTC().Format(time.RFC3339)
 	}
-	return map[string]any{"enabled": true,
-		"active":            last != 0 && time.Since(time.Unix(0, last)) < 10*time.Minute,
-		"overflow_admitted": c.overflowAdmitted.Load(), "overflow_refused": c.overflowRefused.Load(),
-		"last_overflow": stamp}
+	return map[string]any{"enabled": true, "active": last != 0 && now.Sub(time.Unix(0, last)) < 10*time.Minute, "overflow_admitted": admitted, "overflow_refused": refused, "last_overflow": stamp, "unknown_scope_refused": c.unknownScopeRefused.Load(), "scopes": rows, "plane_entry_budget": l7AbuseShardCount * l7AbuseMaxEntriesPerShard, "capacity_policy": "equal_reserved_per_shard", "state_scope": "node_local_runtime"}
 }
 
-func newL7AbuseController(cfg L7AbuseConfig) *l7AbuseController {
-	c := &l7AbuseController{cfg: cfg, overflows: make(map[abuseClientKey]*abuseClientState)}
-	for i := range c.shards {
-		c.shards[i].clients = make(map[abuseClientKey]*abuseClientState)
-		c.tlsShards[i].clients = make(map[abuseClientKey]*abuseClientState)
+func validateL7ScopeNames(names []string) error {
+	if len(names) > l7AbuseMaxScopes {
+		return fmt.Errorf("l7_abuse supports at most %d configured scopes per enabled plane", l7AbuseMaxScopes)
 	}
-	return c
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if name == "" || seen[name] {
+			return errors.New("l7_abuse scope names must be nonempty and unique")
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+func makeL7Scopes(names []string) map[string]*l7AbuseScope {
+	scopes := make(map[string]*l7AbuseScope, len(names))
+	if len(names) == 0 {
+		return scopes
+	}
+	for _, name := range names {
+		scopes[name] = &l7AbuseScope{perShard: l7AbuseMaxEntriesPerShard / len(names)}
+	}
+	return scopes
+}
+
+func newL7AbuseController(cfg L7AbuseConfig, sites, listeners []string) (*l7AbuseController, error) {
+	c := &l7AbuseController{cfg: cfg}
+	if cfg.Enabled && (cfg.RequestsPerWindow > 0 || cfg.MaxConcurrentConnections > 0) {
+		if err := validateL7ScopeNames(sites); err != nil {
+			return nil, err
+		}
+		c.httpScopes = makeL7Scopes(sites)
+	}
+	if cfg.Enabled && cfg.TLSHandshakePerWindow > 0 {
+		if err := validateL7ScopeNames(listeners); err != nil {
+			return nil, err
+		}
+		c.tlsScopes = makeL7Scopes(listeners)
+	}
+	return c, nil
 }
 
 func validateL7AbuseConfig(cfg L7AbuseConfig, accel tlsfront.AccelerationConfig) error {
@@ -133,46 +214,25 @@ func (c *l7AbuseController) allowTLSHandshakeAt(scope, identity string, now time
 	if c == nil || !c.cfg.Enabled || c.cfg.TLSHandshakePerWindow <= 0 {
 		return true
 	}
-	overflow := false
-	defer func() {
-		if overflow {
-			c.noteOverflow(allowed)
-		}
-	}()
+	scopeState := c.tlsScopes[scope]
+	if scopeState == nil {
+		c.unknownScopeRefused.Add(1)
+		return false
+	}
 	key := abuseClientKey{site: scope, identity: c.limiterIdentity(identity)}
-	shard := &c.tlsShards[l7AbuseShardIndex(key)]
+	shard := &scopeState.shards[l7AbuseShardIndex(key)]
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
-
-	shard.ops++
-	if shard.ops%l7AbusePruneEvery == 0 {
-		c.pruneShardLocked(shard, now)
-	}
-	st := shard.clients[key]
-	if st == nil {
-		if len(shard.clients) >= l7AbuseMaxEntriesPerShard {
-			c.pruneShardLocked(shard, now)
-		}
-		if len(shard.clients) >= l7AbuseMaxEntriesPerShard {
-			c.evictOldestIdleLocked(shard, now)
-		}
-		if len(shard.clients) >= l7AbuseMaxEntriesPerShard {
-			// Saturation must not turn the limiter off. Unknown identities share a
-			// bounded overflow bucket until an idle per-identity slot is available.
-			st = c.overflowState(scope, "tls")
-			overflow = true
-			if st == nil {
-				return false
-			}
-		} else {
-			st = &abuseClientState{tokens: float64(c.cfg.TLSHandshakePerWindow), lastRefill: now, lastSeen: now}
-			shard.clients[key] = st
-		}
+	st, overflow := c.clientStateLocked(scopeState, shard, key, now, c.cfg.TLSHandshakePerWindow)
+	if overflow {
+		defer func() { scopeState.noteOverflow(allowed) }()
 	}
 
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.lastSeen = now
+	if now.After(st.lastSeen) {
+		st.lastSeen = now
+	}
 	window := c.windowDuration()
 	capacity := float64(c.cfg.TLSHandshakePerWindow)
 	if st.lastRefill.IsZero() {
@@ -220,53 +280,30 @@ func (c *l7AbuseController) wrap(site string, next http.Handler) http.Handler {
 }
 
 func (c *l7AbuseController) allowAt(site, identity string, now time.Time) (state *abuseClientState, allowed bool) {
-	overflow := false
-	defer func() {
-		if overflow {
-			c.noteOverflow(allowed)
-		}
-	}()
+	if c == nil || !c.cfg.Enabled || (c.cfg.RequestsPerWindow <= 0 && c.cfg.MaxConcurrentConnections <= 0) {
+		return nil, true
+	}
+	scopeState := c.httpScopes[site]
+	if scopeState == nil {
+		c.unknownScopeRefused.Add(1)
+		return nil, false
+	}
 	key := abuseClientKey{site: site, identity: c.limiterIdentity(identity)}
-	shard := &c.shards[l7AbuseShardIndex(key)]
+	shard := &scopeState.shards[l7AbuseShardIndex(key)]
 	shard.mu.Lock()
 	defer shard.mu.Unlock()
-
-	shard.ops++
-	if shard.ops%l7AbusePruneEvery == 0 {
-		c.pruneShardLocked(shard, now)
-	}
-
-	st := shard.clients[key]
-	if st == nil {
-		if len(shard.clients) >= l7AbuseMaxEntriesPerShard {
-			c.pruneShardLocked(shard, now)
-		}
-		if len(shard.clients) >= l7AbuseMaxEntriesPerShard {
-			c.evictOldestIdleLocked(shard, now)
-		}
-		if len(shard.clients) >= l7AbuseMaxEntriesPerShard {
-			// Bound memory without creating an attacker-controlled fail-open bypass.
-			// One bucket per configured site, shared across shards, not sites.
-			st = c.overflowState(site, "http")
-			overflow = true
-			if st == nil {
-				return nil, false
-			}
-		} else {
-			st = &abuseClientState{lastSeen: now}
-			if c.cfg.RequestsPerWindow > 0 {
-				st.tokens = float64(c.cfg.RequestsPerWindow)
-				st.lastRefill = now
-			}
-			shard.clients[key] = st
-		}
+	st, overflow := c.clientStateLocked(scopeState, shard, key, now, c.cfg.RequestsPerWindow)
+	if overflow {
+		defer func() { scopeState.noteOverflow(allowed) }()
 	}
 
 	// The shard lock pins the map entry until active has been incremented, so
 	// an eviction cannot orphan a state pointer between lookup and admission.
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.lastSeen = now
+	if now.After(st.lastSeen) {
+		st.lastSeen = now
+	}
 
 	if c.cfg.MaxConcurrentConnections > 0 && st.active >= c.cfg.MaxConcurrentConnections {
 		return nil, false
@@ -307,7 +344,37 @@ func (c *l7AbuseController) releaseState(st *abuseClientState) {
 	st.mu.Unlock()
 }
 
-func (c *l7AbuseController) pruneShardLocked(shard *l7AbuseShard, now time.Time) {
+// Called under the scope-shard lock. A full shard is pruned at most once per
+// second, rather than scanning the entire table on every unknown request.
+// Known entries are never evicted just to admit a new identity.
+func (c *l7AbuseController) clientStateLocked(scope *l7AbuseScope, shard *l7AbuseShard, key abuseClientKey, now time.Time, capacity int) (*abuseClientState, bool) {
+	shard.ops++
+	st := shard.clients[key]
+	if (shard.ops%l7AbusePruneEvery == 0 || (st == nil && len(shard.clients) >= scope.perShard)) && !now.Before(shard.nextPrune) {
+		c.pruneShardLocked(scope, shard, now)
+		shard.nextPrune = now.Add(l7AbusePruneInterval)
+		st = shard.clients[key]
+	}
+	if st != nil {
+		return st, false
+	}
+	if len(shard.clients) >= scope.perShard {
+		return &scope.overflow, true
+	}
+	st = &abuseClientState{lastSeen: now}
+	if capacity > 0 {
+		st.tokens = float64(capacity)
+		st.lastRefill = now
+	}
+	if shard.clients == nil {
+		shard.clients = make(map[abuseClientKey]*abuseClientState)
+	}
+	shard.clients[key] = st
+	scope.entries.Add(1)
+	return st, false
+}
+
+func (c *l7AbuseController) pruneShardLocked(scope *l7AbuseScope, shard *l7AbuseShard, now time.Time) {
 	cutoff := now.Add(-c.idleTTL())
 	for key, st := range shard.clients {
 		st.mu.Lock()
@@ -315,37 +382,8 @@ func (c *l7AbuseController) pruneShardLocked(shard *l7AbuseShard, now time.Time)
 		st.mu.Unlock()
 		if idle {
 			delete(shard.clients, key)
+			scope.entries.Add(-1)
 		}
-	}
-}
-
-// evictOldestIdleLocked reclaims at most one entry to make room, but only a
-// genuinely stale one: idle (no in-flight request) AND not seen within the idle
-// TTL. Evicting a recently-seen idle entry would let an attacker cycling many
-// identities reclaim a fresh full-capacity bucket per identity, turning a
-// saturated shard into a fail-open bypass. When every entry is recent the shard
-// stays full and new identities fall to the bounded shared overflow bucket.
-func (c *l7AbuseController) evictOldestIdleLocked(shard *l7AbuseShard, now time.Time) {
-	cutoff := now.Add(-c.idleTTL())
-	var oldestKey abuseClientKey
-	var oldest time.Time
-	found := false
-	for key, st := range shard.clients {
-		st.mu.Lock()
-		active := st.active
-		lastSeen := st.lastSeen
-		st.mu.Unlock()
-		if active != 0 || !lastSeen.Before(cutoff) {
-			continue
-		}
-		if !found || lastSeen.Before(oldest) {
-			oldestKey = key
-			oldest = lastSeen
-			found = true
-		}
-	}
-	if found {
-		delete(shard.clients, oldestKey)
 	}
 }
 
@@ -355,23 +393,6 @@ func (c *l7AbuseController) windowDuration() time.Duration {
 		return time.Second
 	}
 	return window
-}
-
-// Scope comes from configured site/listener names, never Host or SNI input.
-// Never evict an overflow state to mint fresh tokens; cap even configured scopes.
-func (c *l7AbuseController) overflowState(scope, kind string) *abuseClientState {
-	c.overflowMu.Lock()
-	defer c.overflowMu.Unlock()
-	key := abuseClientKey{site: scope, identity: kind}
-	if st := c.overflows[key]; st != nil {
-		return st
-	}
-	if len(c.overflows) >= 8192 {
-		return nil
-	}
-	st := &abuseClientState{}
-	c.overflows[key] = st
-	return st
 }
 
 // Only limiter identity is aggregated; logs/ACLs retain the original client IP.
@@ -405,8 +426,7 @@ func (c *l7AbuseController) idleTTL() time.Duration {
 
 func l7AbuseShardIndex(key abuseClientKey) uint64 {
 	// Allocation-free FNV-1a over site and trusted identity. Keeping site in
-	// the key separates normal per-client buckets. Table capacity is still
-	// globally bounded, while overflow allowances are isolated per site/listener.
+	// the key spreads identities; each configured scope owns its own shards.
 	const (
 		offset64 = uint64(14695981039346656037)
 		prime64  = uint64(1099511628211)

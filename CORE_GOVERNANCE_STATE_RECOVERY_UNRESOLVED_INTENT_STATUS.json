@@ -1,0 +1,43 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "71551f968d8a2391e6cfab7d872d8dd40b521806bf8247713296dac51ab04300",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "Read-only exact-version Policy Review retained evidence disposition; no inferred outcomes, no writes/replay/fence release; existing exact recovery unchanged"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    }
+  },
+  "tests": "NOT_RUN",
+  "authored_go_tests": 1,
+  "authored_subcases": 9,
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_UNRESOLVED_INTENT.md"
+}

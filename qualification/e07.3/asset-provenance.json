@@ -1,0 +1,48 @@
+{
+  "schema": "waf.e073.assets.v1",
+  "parent_sha256": "bce945493d45b1b52cbaa37699a7c830a98352729c9c1b0bd1ccb6cc6f18d1c7",
+  "existing_files": {
+    "RELEASE_PROCESS.md": "47a94c38a9c6b7470647355508ec2e265b1861437e26a550788c5fafe1d553a1",
+    "E07.1_IMPLEMENTATION_FIRST.md": "91f9bccae9ba8b3af2dcd03f8020be41355b5504827329491d1f706671116571",
+    "E07.2_IMPLEMENTATION_FIRST.md": "4ab582f441464dd4ee90df8e1c3ae9196b9fc2cb69da2cdb5a73cb20e2cbb646",
+    "E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md": "cc4f453ab05b1f1f24dbf1359ee9223972a404ed612bbf5b4eae22754b60d5f2",
+    "tools/release_admission.py": "2499c02acbd0f1fd3dd56d4204f53f9fab538718a43fe53a88835f68c3fcdbb2",
+    "tools/release_evidence.py": "5fa65465efe8485ae58f251a0b0861da67e455864c3eb05bc4617b61c828eac9",
+    "tools/waf_offline_maintenance.py": "5f8ac4fe681c12a7324d449a7b3142c4c69a7d325e7c9020f223b1f5e389d278",
+    "release-security-scan.sh": "0031cf8dc4ffaf576eefc169e4e47b2e55b1024757ece4711eb4de8666720984",
+    "verify-release-artifact.sh": "10f1f39b50dca2b87ff8329d5525aeeedda782248e0da77ca248800b8326ea76",
+    "verify-release-signature.sh": "55070477932224f39a4678cfd74f44a1c2ca298a1bab1cc95f12656dcdef7b5d",
+    "qualification/e00.2/README.md": "84d18e5027c410e99afa7a7cb48408775f966f58e4fabb9a6deac99578a206fb",
+    "qualification/clean-host/matrix.json": "2650c3061a9244804aa28f8f82732d2fb4dd42d88900cad57659daf88c0720b5",
+    "packaging/cleanhost/README.md": "f3a262ab0fa29502275f12e5c3dfe15a6743998b504da5e0d3223454b8341d0b",
+    "packaging/deb/build-deb.sh": "ea80fdfe4a9670000beffb3d356e51a10b7b4276fb7b4a10e1b111a10d833b42",
+    "packaging/rpm/build-rpm.sh": "abab46d4804af497dad356315e457064df3fbad3823c130db4196893a6f9d0c0",
+    "packaging/deb/CRS-PROVISIONING.md": "381ba79c7e700d973eb636bd94c705be32b02e95691997ba5d1dfe20a25c285f",
+    "packaging/rpm/CRS-PROVISIONING.md": "8b1121f36b9e8ada88f5a932bdaffe487d89b69b514ac71461a09cf2c875978f",
+    "go.mod": "1bc886f15692227b841bd5d68c638e954a6fd756e0cfae581c9081b18f999825",
+    "go.sum": "e7ba0d06f9a0b68a0720a18c919e397a55fcfb006444854848e424d814f586fe",
+    "build.sh": "6989386e900b9febd9832dd4d3afbc2b1232d2761a7be72ab6c5889fcb337835",
+    ".github/workflows/ci.yml": "2f06b264a9b2026a5564d0e17b02062c284870f158f32a12176961a24043abc7",
+    "qualification/clean-host/debian-12-NOT_RUN.json": "663824577a59ff4113409fde05a54d71dd27c014074c5edb5cab5d7e61796d94",
+    "qualification/clean-host/ubuntu-22.04-NOT_RUN.json": "0cd4d49de90bc9f0c2a0f61f2e4c93a55be0ec8d3f6e86cd49ff63a50c65c6ca",
+    "qualification/clean-host/ubuntu-24.04-NOT_RUN.json": "22129a00345337e7a747a7989e2d7b07e9464ca5acce1dd64adb5ca51824dab5",
+    "qualification/clean-host/rhel-9-NOT_RUN.json": "20931c8c0b6f5164c3749c974f10ac3a0d93c6221f25b8594b21d3229bd0374e",
+    "qualification/clean-host/rocky-9-NOT_RUN.json": "1c81289994e3f8e0fc37618f476a6f8c9f9715741873382c42508122f9f59493",
+    "qualification/clean-host/almalinux-9-NOT_RUN.json": "89c70499209111e0e23cc5c5148be7af9e944ccd9b210c6d18909778ce20982c",
+    "qualification/clean-host/oraclelinux-9-NOT_RUN.json": "83d1b4f9e47030263f5bf534fe04df09bcc7cfb4cf279340aedd2d607e7c95b4"
+  },
+  "new_assets": {
+    "README.md": "f1a0a88784faf404b8df3a33220b665c8f31cea3a825690eccaafa44eadc17b3",
+    "component-support-candidates.csv": "b51368c479b9301f3957585fa3c86a2c125fe8473d61f486379cc5ece8acf629",
+    "maintenance-approval.UNAPPROVED.json": "c3205dd0a659236b84769a162b93b790e3580cc7a6964482d27faafbfc333c0b",
+    "patch-release-recovery-rehearsal.csv": "47d04dcfa11414f50d1d3e076015cca293ec4399c02bf702539297ad605eb2df",
+    "platform-support-candidates.csv": "4321d5e231d56be2706ff209f370649caef93029ca6f202bb1cf84b2105b99a1",
+    "release-notes.TEMPLATE.md": "dce463941fe3545354f9b4256808c22e98e4a7d301d9d9817e73fe7a4d69bb2a",
+    "vulnerability-case.TEMPLATE.json": "5398e878d779bdb6db6bbcef2b5938654a4663bb031e267dd368c330b7e242d0"
+  },
+  "owner_decision": {
+    "path": "handover/WAF-E05.4-Fleet-Management-Scope-Decision-2026-12-10.md",
+    "sha256": "7e39b2ec91489512d47effb1d97a49d29b6e8cbbad61a5e6a98aad1221f5299d"
+  },
+  "truth_boundary": "Hashes identify source and templates, not policy approval, source qualification, support eligibility or actual release."
+}

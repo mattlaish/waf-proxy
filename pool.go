@@ -225,7 +225,19 @@ func (c *countingBody) Close() error {
 	return c.ReadCloser.Close()
 }
 
+// Preserve duplex I/O only for a real 101. Ordinary response bodies remain
+// read-only; the E14.1 response gate must validate before hijack.
+type countingUpgradeBody struct {
+	*countingBody
+	writer io.Writer
+}
+
+func (b *countingUpgradeBody) Write(p []byte) (int, error) { return b.writer.Write(p) }
+
 func (t lbTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !wsOutboundAllowed(r) {
+		return nil, wsProtocolError
+	}
 	if t.pool == nil {
 		return nil, errors.New("load balancer transport has no pool")
 	}
@@ -281,7 +293,22 @@ func (t lbTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	dec := func() { atomic.AddInt64(&m.active, -1) }
-	resp.Body = &countingBody{ReadCloser: resp.Body, dec: dec}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		session, _ := r.Context().Value(wsSessionKey{}).(*wsSession)
+		if session == nil || !wsMatchOutbound(r, session) {
+			dec()
+			_ = resp.Body.Close()
+			return nil, wsProtocolError
+		}
+	}
+	body := &countingBody{ReadCloser: resp.Body, dec: dec}
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		if duplex, ok := resp.Body.(io.ReadWriteCloser); ok {
+			resp.Body = &countingUpgradeBody{body, duplex}
+			return resp, nil
+		}
+	}
+	resp.Body = body
 	return resp, nil
 }
 

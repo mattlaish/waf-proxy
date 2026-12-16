@@ -122,7 +122,7 @@ EOF2
   exit 1
 fi
 
-BASE_DEPENDS="adduser, openssl, ca-certificates, systemd"
+BASE_DEPENDS="adduser, openssl, ca-certificates, systemd, python3"
 DEPENDS="$BASE_DEPENDS"
 [ -z "$EXTRA_DEPENDS" ] || DEPENDS="$DEPENDS, $EXTRA_DEPENDS"
 
@@ -144,11 +144,14 @@ install -m 0755 "$BIN_DIR/waf-proxy" "$PKGROOT/usr/bin/waf-proxy"
 install -m 0755 "$BIN_DIR/wafctl" "$PKGROOT/usr/bin/wafctl"
 install -m 0755 "$BIN_DIR/waf-tlsfront" "$PKGROOT/usr/bin/waf-tlsfront"
 install -m 0755 "$ROOT/waf-doctor.sh" "$PKGROOT/usr/sbin/waf-doctor"
+install -m 0755 "$ROOT/tools/waf_offline_maintenance.py" "$PKGROOT/usr/sbin/waf-offline-maintenance"
 install -m 0755 "$ROOT/setup-interfaces.sh" "$PKGROOT/usr/sbin/waf-setup-interfaces"
 install -m 0644 "$ROOT/config.sample.json" "$PKGROOT/etc/waf/config.json"
 install -m 0644 "$ROOT/coraza.conf" "$PKGROOT/etc/waf/coraza.conf"
 install -m 0644 "$ROOT/README.md" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/README.md"
 install -m 0644 "$ROOT/INSTALL.md" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/INSTALL.md"
+install -m 0644 "$ROOT/E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md"
+install -m 0644 "$ROOT/E07.2_IMPLEMENTATION_FIRST.md" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/E07.2_IMPLEMENTATION_FIRST.md"
 install -m 0644 "$ROOT/packaging/deb/CRS-PROVISIONING.md" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/CRS-PROVISIONING.md"
 install -m 0644 "$BIN_DIR/BUILD_PROVENANCE.json" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/BUILD_PROVENANCE.json"
 install -m 0644 "$BIN_DIR/BUILD_SHA256SUMS.txt" "$PKGROOT/usr/share/doc/$PACKAGE_NAME/BUILD_SHA256SUMS.txt"
@@ -182,7 +185,7 @@ cat > "$PKGROOT/DEBIAN/conffiles" <<'EOF2'
 /etc/waf/waf-tls-frontend.env
 EOF2
 
-for script in postinst prerm postrm; do
+for script in preinst postinst prerm postrm; do
   install -m 0755 "$ROOT/packaging/deb/maintainer/$script" "$PKGROOT/DEBIAN/$script"
 done
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"sort"
@@ -209,64 +208,68 @@ func (s *sequenceStore) resetAndRelearn(site string, now time.Time) (SequenceRes
 	if _, exists := s.controls[site]; !exists && len(s.controls) >= s.settings.MaxWorkflows {
 		return SequenceResetResult{}, fmt.Errorf("maximum sequence site controls reached")
 	}
+	// Prepare the replacement collections under the existing state lock. A
+	// generation must identify a distinct reset, never wrap or reuse its ID.
+	c := s.siteControlLocked(site)
+	if c.Generation == ^uint64(0) {
+		return SequenceResetResult{}, fmt.Errorf("sequence generation exhausted; retain existing evidence")
+	}
 	result := SequenceResetResult{Site: site, Mode: sequenceDetectionLearn, ResetAt: now.UTC()}
+	sessions := make(map[string]SequenceSession, len(s.sessions))
 	for id, v := range s.sessions {
 		if v.Site == site {
-			delete(s.sessions, id)
 			result.RemovedSessions++
+		} else {
+			sessions[id] = v
 		}
 	}
+	transitions := make(map[string]SequenceTransition, len(s.transitions))
 	for id, v := range s.transitions {
 		if v.Site == site {
-			delete(s.transitions, id)
 			result.RemovedTransitions++
+		} else {
+			transitions[id] = v
 		}
 	}
+	workflows := make(map[string]*sequenceWorkflowRuntime, len(s.workflows))
 	for id, v := range s.workflows {
 		if v != nil && v.Site == site {
-			delete(s.workflows, id)
 			result.RemovedWorkflows++
+		} else {
+			workflows[id] = v
 		}
 	}
-	if len(s.recentSessions) > 0 {
-		out := s.recentSessions[:0]
-		for _, v := range s.recentSessions {
-			if v.Site == site {
-				result.RemovedRecent++
-				continue
-			}
-			out = append(out, v)
+	recent := make([]SequenceRecentSession, 0, len(s.recentSessions))
+	for _, v := range s.recentSessions {
+		if v.Site == site {
+			result.RemovedRecent++
+		} else {
+			recent = append(recent, v)
 		}
-		s.recentSessions = out
 	}
-	if len(s.violations) > 0 {
-		out := s.violations[:0]
-		for _, v := range s.violations {
-			if v.Site == site {
-				result.RemovedViolations++
-				continue
-			}
-			out = append(out, v)
+	violations := make([]SequenceViolation, 0, len(s.violations))
+	for _, v := range s.violations {
+		if v.Site == site {
+			result.RemovedViolations++
+		} else {
+			violations = append(violations, v)
 		}
-		s.violations = out
 	}
 	for _, v := range s.exceptions {
 		if v.Site == site {
 			result.PreservedExceptions++
 		}
 	}
-	c := s.siteControlLocked(site)
 	c.Site = site
 	c.Mode = sequenceDetectionLearn
 	c.UpdatedAt = now.UTC()
-	if c.Generation < ^uint64(0) {
-		c.Generation++
-	}
-	if c.Generation == 0 {
-		c.Generation = 1
-	}
-	s.controls[site] = c
+	c.Generation++
 	result.Generation = c.Generation
+	// The management transaction invokes this mutation on a detached Store.
+	// This primitive alone is not a durable transaction.
+	s.sessions, s.transitions, s.workflows = sessions, transitions, workflows
+	s.recentSessions, s.violations = recent, violations
+	s.controls[site] = c
 	return result, nil
 }
 
@@ -302,6 +305,9 @@ func (s *sequenceStore) createSequenceException(v SequenceException, ttl time.Du
 	defer s.stateMu.Unlock()
 	if len(s.exceptions) >= s.settings.MaxExceptions {
 		return SequenceException{}, fmt.Errorf("maximum sequence exceptions reached")
+	}
+	if _, exists := s.exceptions[v.ID]; exists {
+		return SequenceException{}, fmt.Errorf("sequence exception identity collision; retain existing exception")
 	}
 	s.exceptions[v.ID] = v
 	return v, nil
@@ -375,14 +381,6 @@ func cloneSequenceRecentSessions(in []SequenceRecentSession) []SequenceRecentSes
 	return append([]SequenceRecentSession(nil), in...)
 }
 
-func (a *adminServer) persistSequenceMutation(w http.ResponseWriter) bool {
-	if err := a.srv.sequence.save(a.srv.configPath); err != nil {
-		http.Error(w, "sequence state persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return false
-	}
-	return true
-}
-
 func (a *adminServer) handleSequenceLearningState(w http.ResponseWriter, r *http.Request) {
 	states := sequenceLearningStates(a.srv.sequence.snapshot())
 	a.audit.add(who(r).user, "api_sequence.learning_state_view", fmt.Sprintf("sites=%d", len(states)))
@@ -406,42 +404,51 @@ func (a *adminServer) handleSequenceMode(w http.ResponseWriter, r *http.Request)
 		Site string `json:"site"`
 		Mode string `json:"mode"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" {
+		http.Error(w, "invalid query", 400)
 		return
 	}
-	control, err := a.srv.sequence.setSequenceMode(req.Site, req.Mode, time.Time{})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
+	if !reviewJSON(w, r, &req, 1<<14) {
 		return
 	}
-	if !a.persistSequenceMutation(w) {
+	site := strings.TrimSpace(req.Site)
+	if !validSequenceSite(site) || req.Site != site || req.Mode != sequenceDetectionDetect {
+		http.Error(w, "only explicit activation of existing mature-workflow monitoring is currently supported", 403)
 		return
 	}
-	a.audit.add(who(r).user, "api_sequence.mode", control.Site+" -> "+control.Mode)
-	a.srv.sequence.publishSnapshot()
-	writeJSON(w, control)
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		return a.srv.sequence.commitManagement(a.srv.configPath, "mode", site, actor, nil, func(cp *sequenceStore) (any, error) {
+			// cp is detached, owned by this transaction. Existing mode and
+			// maturity requirements are rechecked rather than trusting the UI.
+			if cp.sequenceModeLocked(site) != sequenceDetectionLearn {
+				return nil, errInvestigationConflict
+			}
+			return cp.setSequenceMode(site, sequenceDetectionDetect, time.Time{})
+		}, audit, authorize)
+	})
+	if ok {
+		writeJSON(w, result)
+	}
 }
 
 func (a *adminServer) handleSequenceRelearn(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Site string `json:"site"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" {
+		http.Error(w, "invalid query", 400)
 		return
 	}
-	result, err := a.srv.sequence.resetAndRelearn(req.Site, time.Time{})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	if !reviewJSON(w, r, &req, 1<<14) {
 		return
 	}
-	if !a.persistSequenceMutation(w) {
-		return
+	site := strings.TrimSpace(req.Site)
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		return a.srv.sequence.commitManagement(a.srv.configPath, "relearn", site, actor, a.srv.bolaPolicy, func(cp *sequenceStore) (any, error) { return cp.resetAndRelearn(site, time.Time{}) }, audit, authorize)
+	})
+	if ok {
+		writeJSON(w, result)
 	}
-	a.audit.add(who(r).user, "api_sequence.relearn", fmt.Sprintf("site=%s generation=%d", result.Site, result.Generation))
-	a.srv.sequence.publishSnapshot()
-	writeJSON(w, result)
 }
 
 func (a *adminServer) handleSequenceExceptionCreate(w http.ResponseWriter, r *http.Request) {
@@ -454,33 +461,47 @@ func (a *adminServer) handleSequenceExceptionCreate(w http.ResponseWriter, r *ht
 		RelatedOperationID string `json:"related_operation_id"`
 		TTLSeconds         int64  `json:"ttl_seconds"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" {
+		http.Error(w, "invalid query", 400)
 		return
 	}
-	ex, err := a.srv.sequence.createSequenceException(SequenceException{Site: req.Site, WorkflowID: req.WorkflowID, Type: req.Type, FromOperationID: req.FromOperationID, ToOperationID: req.ToOperationID, RelatedOperationID: req.RelatedOperationID}, time.Duration(req.TTLSeconds)*time.Second, time.Time{})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	if !reviewJSON(w, r, &req, 1<<14) {
 		return
 	}
-	if !a.persistSequenceMutation(w) {
+	if req.TTLSeconds < 0 || req.TTLSeconds > int64(sequenceMaximumExceptionTTL/time.Second) {
+		http.Error(w, "exception ttl outside allowed range", 422)
 		return
 	}
-	a.audit.add(who(r).user, "api_sequence.exception_create", ex.Site+" exception="+ex.ID)
-	a.srv.sequence.publishSnapshot()
-	writeJSON(w, ex)
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		return a.srv.sequence.commitManagement(a.srv.configPath, "exception_create", strings.TrimSpace(req.Site), actor, nil, func(cp *sequenceStore) (any, error) {
+			return cp.createSequenceException(SequenceException{Site: req.Site, WorkflowID: req.WorkflowID, Type: req.Type, FromOperationID: req.FromOperationID, ToOperationID: req.ToOperationID, RelatedOperationID: req.RelatedOperationID}, time.Duration(req.TTLSeconds)*time.Second, time.Time{})
+		}, audit, authorize)
+	})
+	if ok {
+		writeJSON(w, result)
+	}
 }
 
 func (a *adminServer) handleSequenceExceptionDelete(w http.ResponseWriter, r *http.Request) {
-	ex, err := a.srv.sequence.deleteSequenceException(r.PathValue("exception_id"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	id := r.PathValue("exception_id")
+	if r.URL.RawQuery != "" || len(id) != 40 || id != strings.TrimSpace(id) {
+		http.Error(w, "invalid exception selector", 400)
 		return
 	}
-	if !a.persistSequenceMutation(w) {
-		return
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		return a.srv.sequence.commitManagement(a.srv.configPath, "exception_delete", id, actor, nil, func(cp *sequenceStore) (any, error) {
+			row, ok := cp.exceptions[id]
+			if !ok || row.ID != id || !row.Enabled || row.ExpiresAt.IsZero() || !validSequenceException(row, cp.now()) || !validSequenceSite(row.Site) || !validSequenceAnomalyType(row.Type) || (row.WorkflowID == "" && row.FromOperationID == "" && row.ToOperationID == "" && row.RelatedOperationID == "") {
+				return nil, errInvestigationConflict
+			}
+			return cp.deleteSequenceException(id)
+		}, audit, authorize)
+	})
+	if ok {
+		if ex, valid := result.(SequenceException); valid {
+			writeJSON(w, map[string]any{"ok": true, "id": ex.ID})
+		} else {
+			http.Error(w, "result unavailable", 503)
+		}
 	}
-	a.audit.add(who(r).user, "api_sequence.exception_delete", ex.Site+" exception="+ex.ID)
-	a.srv.sequence.publishSnapshot()
-	writeJSON(w, map[string]any{"ok": true, "id": ex.ID})
 }

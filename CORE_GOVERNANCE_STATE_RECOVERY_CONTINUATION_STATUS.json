@@ -1,0 +1,22 @@
+{
+  "work_package": "A",
+  "parent_sha256": "6c54fdb8fc8333324a072f4bbac8f0aa6a6b8c80ab5b65cb8a5484d734d54651",
+  "status": "PARTIAL",
+  "source_status": "IMPLEMENTED_UNTESTED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "formal_slice_added": false,
+  "other_work_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "formal_tests": "NOT_RUN",
+  "new_test_methods": 6,
+  "build": "NOT_RUN",
+  "paired_installer": "NOT_BUILT_SOURCE_ONLY",
+  "state_versions": {"api-schema.json": 2, "api-bola-policy.json": 2},
+  "durable_ingress_default": false,
+  "pending_recovery": "EXACT_TERMINAL_EVIDENCE_ONLY",
+  "remaining_A": "OPEN"
+}

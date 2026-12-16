@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "0d8b1c5e1eb55b3b18f39d394ebf2128e5d15f169ca4d041a935d9f9f69eaaf8",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "Shared existing pinned committed Outbox target admission now covers Standalone restore staging and source upgrade as well as DEB/RPM. Exact scoped inventory, descriptor bytes and pre/post observations required; partial, unknown or incompatible state refuses; no repair, migration, activation or delivery. All original obligations retained."
+    }
+  },
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_OUTBOX_STATE_CUSTODY.md",
+  "authored_python_test_methods": 3
+}

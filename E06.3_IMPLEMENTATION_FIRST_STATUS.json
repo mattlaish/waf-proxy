@@ -1,0 +1,82 @@
+{
+  "schema": "waf.e063.implementation-first.v1",
+  "input_worktree_sha256": "82caa34c516b37d2e7b6c63d9e9b1192e4209f0226d9143412d5c1d12389af35",
+  "numbered_ancestor": "R33",
+  "original_scope": "盤點缺失 SOC reader／開關功能，再實作 ticket adapter、事件生命週期與確認回寫",
+  "original_dependencies": "E06.1、E06.2",
+  "original_acceptance": "先認證再檢查開關；清楚揭示 HA 範圍；工單去重、重送、解決／重開有實際 adapter 測試；Webhook 200 不等於已建工單。修補 proxy DNS 再解析殘餘風險或明確限制為受信任 egress proxy",
+  "implementation_status": "IMPLEMENTATION_COMPLETE_OWNER_APPROVED_BOUNDED_SCOPE_UNTESTED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E06.1": "PARTIAL",
+    "E06.2": "PARTIAL"
+  },
+  "E06.2_implementation": "IMPLEMENTATION_COMPLETE_OWNER_APPROVED_BOUNDED_SCOPE_UNTESTED",
+  "owner_siem_scope": "standard Syslog; existing HTTPS/Webhook/readback preserved; no additional SIEM integration",
+  "criteria": [
+    {
+      "id": "SOC_READER",
+      "implementation": "SOURCE_IMPLEMENTED_UNTESTED",
+      "qualification": "NOT_RUN"
+    },
+    {
+      "id": "AUTH_BEFORE_SWITCH",
+      "implementation": "SOURCE_IMPLEMENTED_UNTESTED",
+      "qualification": "NOT_RUN"
+    },
+    {
+      "id": "HA_SCOPE",
+      "implementation": "NODE_LOCAL_READ_TICKET_WRITES_BLOCKED_IN_HA_UNTESTED",
+      "qualification": "NOT_RUN"
+    },
+    {
+      "id": "TICKET_ADAPTER",
+      "implementation": "LOCAL_FILE_ADAPTER_IMPLEMENTED_UNTESTED_OWNER_APPROVED",
+      "qualification": "NOT_RUN"
+    },
+    {
+      "id": "LIFECYCLE_ACK_WRITEBACK",
+      "implementation": "LOCAL_JOURNAL_RECEIPT_IMPLEMENTED_UNTESTED",
+      "qualification": "NOT_RUN"
+    },
+    {
+      "id": "PROXY_DNS",
+      "implementation": "EXPLICIT_TRUST_REQUIRED_UNTESTED_NOT_PINNED",
+      "qualification": "NOT_RUN"
+    },
+    {
+      "id": "SOC_BACKUP_LIFECYCLE",
+      "implementation": "FIXED_FULL_IMAGE_CAPTURE_PINNED_CHECK_STAGE_HOLD_TARGET_CHECK_IMPLEMENTED_UNTESTED",
+      "qualification": "NOT_RUN"
+    }
+  ],
+  "remaining_implementation": [
+    "No remaining identified implementation within owner-approved bounded local-ticket and fixed-path staged recovery scope; no live restore authorization. Broader rollback/custody, custom roots and HA writes remain unsupported and not waived."
+  ],
+  "deferred_tests": [
+    "TestE063SOCShippingLifecycle",
+    "TestE063SOCStoreCorruptionAndRestoreHold",
+    "TestE063UntrustedProxyNeverDials",
+    "all full product/native/adapter/HA and browser tests",
+    "TestE063SOCBackupCheckerAndDirectoryHold",
+    "Maintenance.test_e063_soc_full_image_stage_hold (mocked checker wiring only)"
+  ],
+  "product_tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "inherited_gates_ref": "E06.2_IMPLEMENTATION_FIRST_STATUS.json",
+  "inherited_gate_count": 87,
+  "formal_ledger": {
+    "PARTIAL": 13,
+    "PLANNED": 24,
+    "accepted": 0
+  },
+  "next": "Await owner authorization for next original roadmap implementation; all formal tests and review deferred; do not promote acceptance.",
+  "owner_ticket_scope": "WAF built-in local SOC ticket management only; no external Ticket Adapter required"
+}

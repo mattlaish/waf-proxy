@@ -1,0 +1,47 @@
+{
+  "schema": "waf.e132.implementation-first.v1",
+  "input_worktree_sha256": "4a83ad5dcdbca814c06bb05003d59cf2f5debae2dd11fb5c8cfec4cfc5fcc28b",
+  "numbered_ancestor": "R33",
+  "original_scope": "opt-in sidecar MAC／應用協作簽章、purpose-separated keys、雙 key 輪替／HA 與撤回",
+  "original_dependencies": "E13.1、E04.1",
+  "original_acceptance": "竄改、刪除簽章、舊值重播、跨 site／path 搬移與 key 失效有測試；使用前先定義 server-issued bootstrap；MAC 不能承諾防 cookie 竊取，防重放須有 session／server state 契約",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "default_enabled": false,
+  "mode": "OPTIONAL_STANDALONE_APPLICATION_ED25519_SIDECAR",
+  "actual_application_contract": "NOT_CONFIGURED",
+  "full_protection_enabled": false,
+  "session_verified": false,
+  "replay_prevention": false,
+  "theft_prevention": false,
+  "rewrites_enabled": false,
+  "max_proof_ttl_seconds": 3600,
+  "max_keys_per_site": 2,
+  "max_bootstrap_routes": 8,
+  "ha": "NOT_SUPPORTED",
+  "E14_1": "PLANNED",
+  "dependency_acceptance": {
+    "E13.1": "PARTIAL",
+    "E04.1": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 30,
+    "planned": 7,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Actual application issuer and server-side session/replay/revocation contract not configured; bootstrap, issuance/deletion/recovery, browser scope, cookie renewal, HTTP/proxy/HA/alternate route and E11/E12 co-binding, cross-runtime key withdrawal and clock, custody/privacy/load/review qualification remain OPEN. Original acceptance NOT_RUN; same authentic pair may replay within TTL, no theft prevention. E13.1/E04.1 PARTIAL unwaived; all earlier obligations retained.",
+    "All historical obligations and gaps retained."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 5,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

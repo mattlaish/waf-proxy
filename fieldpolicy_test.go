@@ -19,7 +19,8 @@ func TestPagePolicyDirectivesFieldPolicy(t *testing.T) {
 		"ctl:ruleRemoveTargetById=942100;ARGS_POST:password",
 		"required field missing: user_id",
 		"SecRule ARGS_POST:user_id \"!@rx ^[A-Za-z0-9._-]*$\"",
-		"SecRule ARGS_POST:password \"!@rx (?s)^.{12,256}$\"",
+		"SecRule ARGS_POST:password \"@lt 12\" \"t:none,t:waffieldrunelength\"",
+		"SecRule ARGS_POST:password \"@gt 256\" \"t:none,t:waffieldrunelength\"",
 		"SecRule ARGS_POST:password \"!@rx ^[[:graph:] ]+$\"",
 		"SecRule REQUEST_METHOD \"@rx ^(?:POST)$\"",
 	} {

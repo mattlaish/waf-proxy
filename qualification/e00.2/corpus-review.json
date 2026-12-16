@@ -1,0 +1,215 @@
+{
+  "format": "waf-e002-corpus-review-v1",
+  "status": "UNAPPROVED",
+  "source_corpus_sha256": "5da1a45978328e78e941a1ab939bc2b35681b300b6ab83119ec8a132b26e4cfb",
+  "candidate_corpus_sha256": "a35d6492d12fb1f99933b53c2b600620df427d27bb2116732cfc0a8cbea8665a",
+  "approval_reference": null,
+  "cases": [
+    {
+      "name": "clean-root",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited request replay; confirm effective CRS and application policy."
+    },
+    {
+      "name": "clean-api",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited request replay; confirm effective CRS and application policy."
+    },
+    {
+      "name": "sqli-query",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "ATTACK_CANDIDATE",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited request replay; confirm effective CRS and application policy."
+    },
+    {
+      "name": "xss-query",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "ATTACK_CANDIDATE",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited request replay; confirm effective CRS and application policy."
+    },
+    {
+      "name": "traversal-uri",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "ATTACK_CANDIDATE",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited request replay; confirm effective CRS and application policy."
+    },
+    {
+      "name": "scanner-header",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "ATTACK_CANDIDATE",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited request replay; confirm effective CRS and application policy."
+    },
+    {
+      "name": "sqli-body-unsupported-scope-control",
+      "origin": "qualification/corpus/default.jsonl",
+      "classification": "ATTACK_CANDIDATE",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Inherited differential sample; not an enforcement oracle. Body unsupported-scope sample must remain Coraza-only where ineligible."
+    },
+    {
+      "name": "e002-login-punctuation",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Approved password punctuation; synthetic credential only; actual route policy required"
+    },
+    {
+      "name": "e002-register",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Approved registration field policy"
+    },
+    {
+      "name": "e002-comment-unicode",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Unicode and punctuation; approved app semantics"
+    },
+    {
+      "name": "e002-search-encoding",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Percent-encoded benign search"
+    },
+    {
+      "name": "e002-form-repeat",
+      "origin": "E00.2 synthetic addition",
+      "classification": "REVIEW_REQUIRED",
+      "slices": [
+        "E01.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Repeated parameter app semantics must be decided"
+    },
+    {
+      "name": "e002-json-repeat",
+      "origin": "E00.2 synthetic addition",
+      "classification": "REVIEW_REQUIRED",
+      "slices": [
+        "E02.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Duplicate decoded key policy required"
+    },
+    {
+      "name": "e002-api-normal",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E02.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Representative REST schema required"
+    },
+    {
+      "name": "e002-api-type-mismatch",
+      "origin": "E00.2 synthetic addition",
+      "classification": "REVIEW_REQUIRED",
+      "slices": [
+        "E02.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Schema mismatch only if actual schema requires number"
+    },
+    {
+      "name": "e002-multipart-normal",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E01.1",
+        "E11.2"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Harmless multipart; actual upload engine/backend separately required"
+    },
+    {
+      "name": "e002-graphql-normal",
+      "origin": "E00.2 synthetic addition",
+      "classification": "NORMAL",
+      "slices": [
+        "E02.1"
+      ],
+      "expected_waf_decision": null,
+      "expected_backend_receipt": null,
+      "label_review": "REQUIRED",
+      "notes": "Approved GraphQL schema, not evidence of GraphQL authorization"
+    }
+  ],
+  "truth_boundary": "Candidate labels only; no ground truth approved, no rule IDs or results inferred. Complete approved labels and separate live backend evidence required."
+}

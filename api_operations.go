@@ -30,6 +30,7 @@ type apiOperation struct {
 	Host            string             `json:"host,omitempty"`
 	Method          string             `json:"method"`
 	Path            string             `json:"path"`
+	DiscoveryPath   string             `json:"discovery_path,omitempty"` // original normalized observation identity, when manually reclassified
 	Fingerprint     string             `json:"fingerprint"`
 	Classification  string             `json:"classification,omitempty"`
 	Ignored         bool               `json:"ignored,omitempty"`
@@ -45,9 +46,13 @@ type apiOperation struct {
 }
 
 type apiOperationStore struct {
-	mu  sync.RWMutex
-	ops map[string]*apiOperation // ID -> operation
-	cap int
+	saveMu  sync.Mutex // serializes capture through publication of the existing snapshot
+	mu      sync.RWMutex
+	ops     map[string]*apiOperation // ID -> operation
+	cap     int
+	pending              *observationStorePending // under saveMu; pending disk image must not be overwritten
+	runtimeMismatchFence bool                     // under saveMu; reconciled disk phase differs from runtime
+	settledObservationSHA string                 // under saveMu; exact last loaded or confirmed settled file bytes
 }
 
 func newAPIOperationStore() *apiOperationStore {
@@ -209,7 +214,9 @@ func (s *apiOperationStore) note(site, host, method, path, contentType, authSche
 	op.AuthObserved[normalizeAuthScheme(authScheme)]++
 	appendUniqueBounded(&op.RawPathExamples, path, 8)
 	if len(op.PathParameters) == 0 {
-		op.PathParameters = inferPathParameters(path, op.Path)
+		// Observed parameter positions belong to the stable discovery shape,
+		// not the operator-selected effective display path.
+		op.PathParameters = inferPathParameters(path, normalized)
 	}
 	op.LastSeen = now
 	return cloneAPIOperation(*op)
@@ -308,8 +315,35 @@ func (s *apiOperationStore) ignore(id string, ignored bool) (apiOperation, error
 	if op == nil {
 		return apiOperation{}, errors.New("operation not found")
 	}
-	op.Ignored = ignored
-	return cloneAPIOperation(*op), nil
+	if !validRetainedOperationIdentity(id, *op) {
+		return apiOperation{}, errors.New("operation identity inconsistent; retain existing evidence")
+	}
+	next := cloneAPIOperation(*op)
+	next.Ignored = ignored
+	s.ops[id] = &next
+	return cloneAPIOperation(next), nil
+}
+
+// Discovery identity stays stable across an advisory manual reclassification.
+// The effective path fingerprint remains separate. Existing enforcement and
+// contract admission checks continue to require their stricter exact path ID.
+func retainedOperationIdentity(op apiOperation) string {
+	path := op.Path
+	if op.DiscoveryPath != "" {
+		path = op.DiscoveryPath
+	}
+	return apiOperationID(op.Site, op.Method, path)
+}
+
+func validOperationDiscoveryPath(op apiOperation) bool {
+	if op.DiscoveryPath == "" {
+		return true
+	}
+	return strings.HasPrefix(op.DiscoveryPath, "/") && len(op.DiscoveryPath) <= 2048 && !strings.ContainsAny(op.DiscoveryPath, "\x00\r\n\t ?#") && normalizeAPIOperationPath(op.DiscoveryPath) == op.DiscoveryPath && strings.HasPrefix(op.Path, "/") && len(op.Path) <= 2048 && !strings.ContainsAny(op.Path, "\x00\r\n\t ?#")
+}
+
+func validRetainedOperationIdentity(id string, op apiOperation) bool {
+	return validOperationDiscoveryPath(op) && id == op.ID && id == retainedOperationIdentity(op) && op.Fingerprint == operationFingerprint(op.Method, op.Path)
 }
 
 func (s *apiOperationStore) reclassify(id, normalizedPath, classification string) (apiOperation, error) {
@@ -335,11 +369,22 @@ func (s *apiOperationStore) reclassify(id, normalizedPath, classification string
 	if op == nil {
 		return apiOperation{}, errors.New("operation not found")
 	}
-	op.Path = normalizedPath
-	op.Fingerprint = operationFingerprint(op.Method, normalizedPath)
-	op.Classification = classification
-	op.Confidence = 1.0
-	return cloneAPIOperation(*op), nil
+	if !validRetainedOperationIdentity(id, *op) {
+		return apiOperation{}, errors.New("operation identity inconsistent; retain existing evidence")
+	}
+	next := cloneAPIOperation(*op)
+	if normalizedPath != op.Path && next.DiscoveryPath == "" {
+		next.DiscoveryPath = op.Path
+	}
+	next.Path = normalizedPath
+	next.Fingerprint = operationFingerprint(next.Method, next.Path)
+	if !validRetainedOperationIdentity(id, next) {
+		return apiOperation{}, errors.New("reference-preserving reclassification refused")
+	}
+	next.Classification = classification
+	next.Confidence = 1.0
+	s.ops[id] = &next
+	return cloneAPIOperation(next), nil
 }
 
 func normalizationConfidence(raw, normalized string) float64 {

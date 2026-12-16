@@ -514,6 +514,12 @@ type requestCapture struct {
 
 type requestCaptureContextKey struct{}
 
+// Preserve the original body close semantics when replaying a captured prefix.
+type replayRequestBody struct {
+	io.Reader
+	io.Closer
+}
+
 func passiveRequestSupported(r *http.Request) bool {
 	if r == nil || r.Body == nil {
 		return false
@@ -546,8 +552,13 @@ func requestBodyPrefixWrap(captureForAI, captureForPassive, captureForSchema boo
 			next.ServeHTTP(w, r)
 			return
 		}
-		read, _ := io.ReadAll(io.LimitReader(r.Body, passiveBodyLimit+1))
-		r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(read), r.Body))
+		read, err := io.ReadAll(io.LimitReader(r.Body, passiveBodyLimit+1))
+		if err != nil {
+			// A failed transport read is not a complete request, even in DETECT.
+			http.Error(w, "incomplete request body", http.StatusBadRequest)
+			return
+		}
+		r.Body = replayRequestBody{Reader: io.MultiReader(bytes.NewReader(read), r.Body), Closer: r.Body}
 		truncated := len(read) > passiveBodyLimit
 		prefix := read
 		if truncated {

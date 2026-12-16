@@ -1,0 +1,38 @@
+{
+  "schema": "waf.e082.implementation-first.v1",
+  "input_worktree_sha256": "0ae1b9c63ecf0db0419509f62913e51506b5e6eb3e695e3c5f9f783483fc67c1",
+  "numbered_ancestor": "R33",
+  "original_scope": "有期限且防重放的挑戰／退避、逐站風險動作與非瀏覽器替代流程",
+  "original_dependencies": "E08.1、E09.1",
+  "original_acceptance": "LEARN／DETECT 先行；ENFORCE 需審閱；真實登入、NAT／IPv6、無 JS、無障礙、API／mobile 客戶端與重播均測試；風險信號不直接視為使用者惡意",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "voluntary_challenge": "IMPLEMENTED_UNTESTED",
+  "bounded_backoff": "IMPLEMENTED_UNTESTED",
+  "browser_nonbrowser": "IMPLEMENTED_UNTESTED",
+  "risk_action_suggestions": "IMPLEMENTED_UNTESTED",
+  "site_configuration": "DEFAULT_OFF_NOT_CONFIGURED",
+  "source_scope": "NODE_LOCAL_STANDALONE_DIRECT_TLS",
+  "enforcement": "NOT_IMPLEMENTED_NOT_AUTHORIZED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E08.1": "PARTIAL",
+    "E09.1": "PARTIAL",
+    "E09.2": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "remaining": [
+    "real login, NAT/IPv6, no-JS/accessibility, API/mobile, concurrency/replay and policy compatibility qualification",
+    "mandatory challenge/clearance, bot or authentication proof not implemented; enforcement requires independent approval",
+    "direct TLS only, no HA or proxy challenge path, stolen bearer and copied observation cookie residuals",
+    "existing generic log redaction and privacy obligations, capacity/fairness/calibration, prior unresolved scope retained"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

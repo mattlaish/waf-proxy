@@ -1,0 +1,57 @@
+{
+  "schema": "waf.e012.implementation-first.v1",
+  "input_worktree_sha256": "262d38488dc74660aa1813b1e67b3a45b40f08dcfa70ca85f951bb59f88c2b6e",
+  "numbered_ancestor": "R33",
+  "original_scope": "規則更新的預覽、回放、差異、分批生效與撤回",
+  "original_dependencies": "E01.1、E07.1",
+  "original_acceptance": "新舊規則在同 corpus 有比較；staging 不誤當 enforcement；撤回恢復舊有效版本；VectorScan 語意變更重學習，不能沿用未驗證狀態",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E01.1": "PARTIAL",
+    "E07.1": "PARTIAL"
+  },
+  "implemented": [
+    "Pinned offline request-phase same corpus comparison and no-clobber report",
+    "Runtime positive learning reset and context fingerprint",
+    "Same-group persisted FAILSAFE preservation",
+    "Temporary exception Coraza-only path without VectorScan learning",
+    "Bounded self-contained site rule versions in existing configuration and policy-review snapshots; report/policy/bytes binding",
+    "One-site fresh approved batch, all-site rule pins during runtime rebuild, exact prior snapshot rollback, existing uncertainty journal stop",
+    "Policy Review candidate/rollback preparation UI",
+    "Native CRS closed Include and operator data bundle using Coraza root FS; effective snapshot and glob custody",
+    "Same-corpus effective request/response replay v2 and exact policy pin",
+    "Fresh configured monitor probes before apply and after commit; unresolved outcome stops further batches",
+    "Pinned target binary compatibility verification for managed offline source upgrade/rollback"
+  ],
+  "remaining_implementation": [
+    "Unsupported custom dependency formats and roots; universal package/manual binary downgrade guard; end-to-end client-path health; privileged/coherent rollback and cross-generation persistence proof"
+  ],
+  "deferred_tests": [
+    "TestE012CompareRequestDelta",
+    "TestE012InputPinsAndCorpusBounds",
+    "TestE012RuntimeLearningGeneration",
+    "All product tests, Code Review and native qualification",
+    "TestE012VersionSnapshotAndEvidence",
+    "TestE012OneSiteVersionAndExactRollback",
+    "TestE012NativeCRSDependencyCapture",
+    "TestE012EffectiveReplayContract",
+    "TestE012FreshBatchHealth",
+    "TestE012BundledResponseReplay"
+  ],
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "ledger": {
+    "PARTIAL": 15,
+    "PLANNED": 22,
+    "accepted": 0
+  },
+  "bounded_rule_lifecycle": "IMPLEMENTED_UNTESTED",
+  "supported_crs_bundle_lifecycle": "IMPLEMENTED_UNTESTED",
+  "managed_source_downgrade_guard": "IMPLEMENTED_UNTESTED",
+  "backend_batch_health": "IMPLEMENTED_UNTESTED"
+}

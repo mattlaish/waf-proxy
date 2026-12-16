@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-10",
+  "parent_sha256": "d2a6b37e81230ee868556352dba8d39f70481b7a289f4a04c200558ffb21aa73",
+  "work_package": "A",
+  "new_slice": false,
+  "new_formal_substage": false,
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "qualification": {
+    "authored_go_tests": 5,
+    "authored_python_tests": 0,
+    "tests": "NOT_RUN",
+    "build": "NOT_RUN",
+    "native": "NOT_RUN",
+    "formal_review": "DEFERRED"
+  },
+  "implemented": [
+    "reviewed_node_pool_inventory_and_site_rebind",
+    "exact_site_bound_contract_match_and_version_compare",
+    "contract_v3_prepared_published_and_cancel_recovery",
+    "scoped_frozen_coraza_request_phase_test",
+    "captured_rule_dependency_closure_admission",
+    "existing_clean_state_version_migration_path"
+  ],
+  "remaining": [
+    "site_create_delete_generation_and_listener_tls_profile",
+    "graphql_identity_positive_schema_authoring",
+    "scoped_full_proxy_jobs_exports",
+    "external_distributed_revocation",
+    "all_producer_receiver_durability",
+    "preprepared_orphan_other_store_recovery",
+    "full_semantic_migration_external_rule_custody_native_restore"
+  ],
+  "other_work_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "paired_installer": "NOT_BUILT_SOURCE_ONLY",
+  "ledger": {
+    "partial": 36,
+    "planned": 1,
+    "accepted": 0
+  }
+}

@@ -102,3 +102,24 @@ historical evidence.
 | `qualification/hsm/README.md` | current/canonical | Reviewed and synchronized to the 2026-09-29 current source truth where applicable. |
 | `qualification/performance/README.md` | current/canonical | Reviewed and synchronized to the 2026-09-29 current source truth where applicable. |
 | `MARKDOWN_REVIEW_2026-09-29.md` | current/canonical | Created as the complete 2026-09-29 Markdown review ledger. |
+
+2026-12-08 addendum: `E01.1_FIELD_POLICY_IMPLEMENTATION.md` is the scoped E01.1 corrective candidate and carries explicit deferred qualification.
+
+- 2026-12-08: `E01.1_R2_FIELD_LENGTH_IMPLEMENTATION.md` — development-only E01.1 R2 scope and limits.
+
+- `E02.1_R1_API_APPLICATION_IMPLEMENTATION.md` — bounded implementation and deferred evidence (2026-12-08).
+
+- `E03.1_R1_RATE_LIMIT_ISOLATION.md` — 2026-12-08 bounded implementation and evidence contract.
+
+- `E03.2_R1_RESOURCE_SATURATION.md` — 2026-12-08 bounded implementation and evidence contract.
+
+- `E04.1_R1_HA_STATE_AND_FAILURE_HANDLING.md` — 2026-12-08 current enterprise HA implementation and failure matrix; prior evidence retained.
+
+
+- 2026-12-08: `E06.1_R1_PERSISTENT_AUDIT_AND_NOTIFICATION_OUTBOX.md` — current/canonical scoped implementation and recovery contract.
+
+- `E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md` — 2026-12-08 current lifecycle authority.
+
+| `E05.1_R1_ADMIN_OIDC_MFA.md` | current/canonical | 2026-12-08 E05.1 management identity, security contract and qualification limitations. |
+
+| `E05.2_R1_SITE_RESOURCE_SCOPED_RBAC.md` | current/canonical | 2026-12-08 E05.2 authorization contract and qualification limitations. |

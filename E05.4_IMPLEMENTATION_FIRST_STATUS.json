@@ -1,0 +1,48 @@
+{
+  "schema": "waf.e054.implementation-first.v1",
+  "input_worktree_sha256": "3a075a94bb8bbb444284490e4400796aeeaef88ec0107b35b614c77708b76a7e",
+  "numbered_ancestor": "R33",
+  "original_scope": "集中機群 inventory、版本／健康漂移、分批套用、失敗暫停",
+  "original_dependencies": "E05.2、E05.3、E07.2",
+  "original_acceptance": "控制面失效時資料面行為確定；節點身分與權限獨立；套用結果逐節點可追查，不把單節點成功顯示全機群成功",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "delivery_status": "IMPLEMENTED_UNTESTED",
+  "tests": "NOT_RUN",
+  "authored_test_methods": 7,
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "fleet": {
+    "scope": "SCOPE_RETAINED_BY_USER",
+    "decision_sha256": "7e39b2ec91489512d47effb1d97a49d29b6e8cbbad61a5e6a98aad1221f5299d",
+    "implementation_authorized_this_turn": true,
+    "architecture": "OPTIONAL_LINUX_OPERATOR_CLI",
+    "central_dependency": false,
+    "new_mutation_route": false,
+    "actual_nodes": 0,
+    "actual_dispatches": 0,
+    "max_nodes": 16,
+    "max_serial_batch": 4,
+    "remote_package_mutation": false,
+    "ha_batch_apply": false,
+    "health_qualified": false,
+    "central_webui": false
+  },
+  "dependency_acceptance": {
+    "E05.2": "PARTIAL",
+    "E05.3": "PARTIAL",
+    "E07.2": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 36,
+    "planned": 1,
+    "accepted": 0
+  },
+  "remaining": "E05.2/E05.3/E07.2 PARTIAL unwaived; actual independent credentials/IdP/TLS provisioning, centralized WebUI and policy staging/distribution, remote package batch governance, health freshness and cross-node consistency, HA, local journal retention/recovery, real data-plane behavior on manager loss, node authorization, complete native and regression qualification OPEN; no central dependency or release approval",
+  "formal_accepted": false,
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false
+}

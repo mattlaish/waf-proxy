@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -13,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -36,7 +36,7 @@ func attackAlerts(n *notifier) []notification {
 func TestReviewRateLimitAndAllowlistResponsesDoNotRaiseAttackAlerts(t *testing.T) {
 	n := quietNotifier(NotifyConfig{OnAttack: true, AttackThreshold: 3, AttackWindowSeconds: 60})
 	s := &server{notify: n, metrics: newMetrics(), access: newAccessRing(16), syslog: newSyslogEngine(nil)}
-	l7 := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	l7 := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"shop"}, []string{})
 	h := s.logWrap("shop", l7.wrap("shop", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})))
 	for i := 0; i < 10; i++ { // one ordinary client bursting: 1 allowed, 9 rate-limited
 		req := httptest.NewRequest(http.MethodGet, "http://shop/", nil)
@@ -123,7 +123,7 @@ func TestReviewQuietIntegrationIsNotStaleAndDropsAgeOut(t *testing.T) {
 
 func TestReviewFailureReasonIsRecordedWithoutURL(t *testing.T) {
 	var h deliveryHealth
-	secret := &url.Error{Op: "Post", URL: "https://hooks.example.test/services/T000/SECRET?token=abc", Err: errors.New("dial tcp 203.0.113.9:443: connect: connection refused")}
+	secret := &url.Error{Op: "Post", URL: "https://hooks.example.test/services/T000/SECRET?token=abc", Err: &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}}
 	h.fail(h.current(), secret)
 	got := h.snapshot(true, 0, 1, 0)
 	reason, _ := got["last_error"].(string)
@@ -218,7 +218,7 @@ func TestReviewWebhookProxyIsUsedAndDestinationStillChecked(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
 	}
 	var dialer net.Dialer
-	policy := NotifyConfig{WebhookProxyURL: proxy.URL, WebhookAllowHTTP: true}
+	policy := NotifyConfig{WebhookProxyURL: proxy.URL, WebhookProxyTrusted: true, WebhookAllowHTTP: true}
 	send := func(lookup func(context.Context, string, string) ([]netip.Addr, error)) error {
 		client, transport := webhookClientWithNetwork(policy, lookup, dialer.DialContext)
 		defer transport.CloseIdleConnections()
@@ -238,7 +238,7 @@ func TestReviewWebhookProxyIsUsedAndDestinationStillChecked(t *testing.T) {
 }
 
 func TestReviewRateLimiterSaturationIsVisible(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"shop"}, []string{})
 	if c.saturationStats()["active"] != false {
 		t.Fatal("fresh limiter reported saturation")
 	}

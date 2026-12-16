@@ -3,6 +3,25 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 
+// Uses a locally provided Playwright installation; never downloads a browser.
+// All HTTP requests are intercepted. No running WAF, secrets or live writes.
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.WAF_PLAYWRIGHT_MODULE || 'playwright');
+const root = new URL('../../', import.meta.url);
+const source = readFileSync(new URL('static/admin.html', root), 'utf8');
+const theme = readFileSync(new URL('static/theme.css', root), 'utf8');
+const sample = JSON.parse(readFileSync(new URL('config.sample.json', root), 'utf8'));
+const clone = x => JSON.parse(JSON.stringify(x));
+let browser;
+before(async () => {
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.WAF_BROWSER_EXECUTABLE ? { executablePath: process.env.WAF_BROWSER_EXECUTABLE } : {}),
+  });
+});
+after(async () => { await browser?.close(); });
+
+
 test('webhook removal is cancellable, undoable and draft-only until reviewed Apply',async()=>{
  const s=await session();try{
   await tab(s.page,'setup');await s.page.locator('#nt_webhook_url').fill('https://new.example/hook');await s.page.locator('#nt_attack_threshold').fill('25');
@@ -107,23 +126,6 @@ test('delivery observations expose losses and never equate enabled with verified
   } finally {await s.close();}
 });
 
-// Uses a locally provided Playwright installation; never downloads a browser.
-// All HTTP requests are intercepted. No running WAF, secrets or live writes.
-const require = createRequire(import.meta.url);
-const { chromium } = require(process.env.WAF_PLAYWRIGHT_MODULE || 'playwright');
-const root = new URL('../../', import.meta.url);
-const source = readFileSync(new URL('static/admin.html', root), 'utf8');
-const theme = readFileSync(new URL('static/theme.css', root), 'utf8');
-const sample = JSON.parse(readFileSync(new URL('config.sample.json', root), 'utf8'));
-const clone = x => JSON.parse(JSON.stringify(x));
-let browser;
-before(async () => {
-  browser = await chromium.launch({
-    headless: true,
-    ...(process.env.WAF_BROWSER_EXECUTABLE ? { executablePath: process.env.WAF_BROWSER_EXECUTABLE } : {}),
-  });
-});
-after(async () => { await browser?.close(); });
 
 async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies = [] } = {}) {
   const active = { ...clone(sample), sites: [{
@@ -131,7 +133,7 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
     policy: sample.policies[0].name, preserve_host: false, ai_mode: 'off',
     page_policies: clone(pagePolicies),
   }] };
-  let draft = null, running = false, scanPolls = 0;
+  let draft = null, running = false, scanPolls = 0, proposal = {}, policyRevision = 0;
   const calls = [], errors = [];
   const context = await browser.newContext();
   const page = await context.newPage();
@@ -152,7 +154,7 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
     if (path === '/theme.css') return send(theme, 200, 'text/css');
     if (holds[path]) await holds[path];
     if (failures[path]) return send({ error: 'fixture unavailable' }, failures[path]);
-    if (path === '/api/whoami') return send({ user: 'operator', role, can_edit_config: ['admin', 'operator'].includes(role), can_review: role !== 'viewer', can_manage_users: role === 'admin' });
+    if (path === '/api/whoami') return send({ user: 'operator', role, auth_method:'oidc_mfa',scope:'global',scope_policy_required:true,can_edit_config: ['admin', 'operator'].includes(role), can_review: role !== 'viewer', can_manage_users: role === 'admin' });
     if (path.startsWith('/api/config')) {
       if (method === 'DELETE') {
         if (role !== 'admin' && role !== 'operator') return send({ error: 'forbidden' }, 403);
@@ -188,15 +190,20 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
       ] : []);
     }
     if (path.startsWith('/api/pagepolicy?')) return send(clone(active.sites[0].page_policies));
-    if (path === '/api/pagepolicy/upsert') {
-      const rows = active.sites[0].page_policies, i = rows.findIndex(p => p.path === body.policy.path && (p.match || 'prefix') === (body.policy.match || 'prefix'));
-      if (i < 0) rows.push(clone(body.policy)); else rows[i] = clone(body.policy);
-      return send({ ok: true });
+    const projection=()=>({engine_mode:active.engine_mode,policies:clone(active.policies),sites:active.sites.map(s=>({name:s.name,policy:s.policy,engine_mode:s.engine_mode||'',page_policies:clone(s.page_policies||[]),...(s.temporary_exception?{temporary_exception:s.temporary_exception}:{})}))});
+    if(path==='/api/policy-review/history')return send({journal_healthy:true,versions:[]});
+    if(path==='/api/policy-review'&&method==='GET')return send({active:projection(),base_sha256:'base-'+policyRevision,review:proposal,authorization_mode:'single_actor'});
+    if(path==='/api/policy-review'&&method==='POST'){
+      if(!['admin','operator'].includes(role)||body.base_sha256!=='base-'+policyRevision)return send({error:'forbidden or stale'},403);
+      proposal={version:'version-'+policyRevision,author:'operator',base_sha256:body.base_sha256,target_sha256:'target-'+policyRevision,state:'pending',expires_at:new Date(Date.now()+60000).toISOString(),after:clone(body.policy)};
+      return send(proposal);
     }
-    if (path === '/api/pagepolicy/delete') {
-      active.sites[0].page_policies = active.sites[0].page_policies.filter(p => p.path !== body.path || (body.match && (p.match || 'prefix') !== body.match));
-      return send({ ok: true });
+    if(path==='/api/policy-review/decision'&&method==='POST'){
+      if(body.action!=='apply'||body.version!==proposal.version||body.target_sha256!==proposal.target_sha256||proposal.state!=='pending')return send({error:'invalid'},409);
+      for(const site of proposal.after.sites)active.sites.find(s=>s.name===site.name).page_policies=clone(site.page_policies);
+      proposal.state='applied';policyRevision++;return send(proposal);
     }
+    if(path==='/api/pagepolicy/upsert'||path==='/api/pagepolicy/delete')return send({error:'legacy mutation blocked'},403);
     return send([]);
   });
   await page.goto('http://waf-console.test/');
@@ -298,7 +305,7 @@ test('event field-only exception review, active apply and session undo', async (
     await s.page.locator('#pp_save').click();
     await choice(s.page, 'apply');
     await s.page.locator('#pp[hidden]').waitFor({ state: 'attached' });
-    const saved = writes(s.calls).find(c => c.path === '/api/pagepolicy/upsert').body.policy;
+    const saved = writes(s.calls).find(c => c.path === '/api/policy-review').body.policy.sites.find(x=>x.name==='shop').page_policies[0];
     assert.deepEqual(saved.exclude_rule_ids, []);
     assert.equal(saved.match, 'exact');
     assert.deepEqual(saved.fields.find(f => f.name === 'password').exclude_rule_ids, [942100]);
@@ -413,7 +420,7 @@ test('page policy scope selection and delete preserve the other scope on the sam
     await s.page.locator('#pp_delete').click();await choice(s.page, 'apply');
     await s.page.locator('#pp[hidden]').waitFor({ state: 'attached' });
     assert.deepEqual(s.active.sites[0].page_policies, [prefix]);
-    assert.equal(writes(s.calls).find(c => c.path === '/api/pagepolicy/delete').body.match, 'exact');
+    assert.deepEqual(writes(s.calls).find(c=>c.path==='/api/policy-review').body.policy.sites.find(x=>x.name==='shop').page_policies,[prefix]);
     assert.deepEqual(s.errors, []);
   } finally { await s.close(); }
 });
@@ -427,7 +434,7 @@ test('a pending full configuration draft cannot overwrite a later page action', 
     await tab(s.page, 'logs');await s.page.locator('[data-event]').first().click();await choice(s.page, 'page');
     await s.page.locator('#pp_note').fill('page edit');await s.page.locator('#pp_save').click();
     await s.page.locator('#ux_page_errors').filter({ hasText: 'full configuration draft first' }).waitFor();
-    assert.equal(writes(s.calls).filter(c => c.path.startsWith('/api/pagepolicy')).length, 0);
+    assert.equal(writes(s.calls).filter(c => (c.path.startsWith('/api/pagepolicy')||c.path.startsWith('/api/policy-review'))).length, 0);
     assert.deepEqual(s.errors, []);
   } finally { await s.close(); }
 });
@@ -478,7 +485,7 @@ test('a single different form action opens its target and carries discovery cand
     assert.equal(await s.page.locator('#pp_fields [data-ff="name"]').inputValue(), 'username');
     await s.page.locator('#pp_save').click();await choice(s.page, 'apply');
     await s.page.locator('#pp[hidden]').waitFor({ state: 'attached' });
-    const policy = writes(s.calls).find(c => c.path === '/api/pagepolicy/upsert').body.policy;
+    const policy = writes(s.calls).find(c => c.path === '/api/policy-review').body.policy.sites.find(x=>x.name==='shop').page_policies[0];
     assert.equal(policy.path, '/authenticate');
     assert.deepEqual(policy.fields.map(f => f.name), ['username']);
     assert.deepEqual(s.errors, []);
@@ -494,7 +501,7 @@ test('discovery candidates never enable rules until the operator adds them', asy
     await s.page.locator('#pp_note').fill('note only');
     await s.page.locator('#pp_save').click();await choice(s.page, 'apply');
     await s.page.locator('#pp[hidden]').waitFor({ state: 'attached' });
-    const policy = writes(s.calls).find(c => c.path === '/api/pagepolicy/upsert').body.policy;
+    const policy = writes(s.calls).find(c => c.path === '/api/policy-review').body.policy.sites.find(x=>x.name==='shop').page_policies[0];
     assert.deepEqual(policy.fields, []);
     assert.deepEqual(s.errors, []);
   } finally { await s.close(); }
@@ -509,7 +516,7 @@ test('field-only exceptions preserve existing rules and never add discovered sib
     await s.page.waitForFunction(() => document.querySelector('#pp_fields [data-ff="name"][value="password"]'));
     await s.page.locator('#pp_save').click();await choice(s.page, 'apply');
     await s.page.locator('#pp[hidden]').waitFor({ state: 'attached' });
-    const policy = writes(s.calls).find(c => c.path === '/api/pagepolicy/upsert').body.policy;
+    const policy = writes(s.calls).find(c => c.path === '/api/policy-review').body.policy.sites.find(x=>x.name==='shop').page_policies[0];
     assert.deepEqual(policy.fields.find(f => f.name === 'username'), username);
     assert.deepEqual(policy.fields.find(f => f.name === 'password').exclude_rule_ids, [942100]);
     assert.equal(policy.fields.length, 2);

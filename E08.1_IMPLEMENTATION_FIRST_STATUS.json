@@ -1,0 +1,34 @@
+{
+  "schema": "waf.e081.implementation-first.v1",
+  "input_worktree_sha256": "e325c6a5eb2fb93fdcebf0e0b6cf817989b1b5d9d5f9da6083b79527feb8c1ab",
+  "numbered_ancestor": "R33",
+  "original_scope": "逐站登入 endpoint／帳號欄位／成功失敗信號契約；觀察帳號、來源與 session 關聯",
+  "original_dependencies": "E01.1、E03.1",
+  "original_acceptance": "可辨識分散式撞同帳號與單來源多帳號；303／200 不直接當登入成功；帳號用 purpose-separated keyed pseudonym，不記錄密碼／完整 token；不以封鎖受害帳號造成永久 lockout",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_login_observation": "IMPLEMENTED_UNTESTED",
+  "application_contract": "EXPLICIT_OPT_IN_NOT_CONFIGURED",
+  "source_scope": "NODE_LOCAL_STANDALONE",
+  "blocking": "NOT_IMPLEMENTED_NOT_AUTHORIZED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E01.1": "PARTIAL",
+    "E03.1": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "remaining": [
+    "application-specific approval and verified end-to-end outcomes",
+    "unsupported multiple login endpoints, nonstandard media and nested fields, app normalization and verified session identity",
+    "capacity, real NAT/IPv6/traffic, privacy and restart/HA qualification; no durable or cross-node observation",
+    "all prior historical gates and unresolved scope retained"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

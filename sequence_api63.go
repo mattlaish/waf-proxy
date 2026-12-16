@@ -515,5 +515,5 @@ func cloneSequenceExceptions(in []SequenceException) []SequenceException {
 func (a *adminServer) handleSequenceViolations(w http.ResponseWriter, r *http.Request) {
 	model := a.srv.sequence.snapshot()
 	a.audit.add(who(r).user, "api_sequence.violations_view", "count="+itoa(len(model.Violations)))
-	writeJSON(w, model.Violations)
+	writeJSON(w, a.srv.bolaPolicy.sequenceInvestigationViews(model.Violations))
 }

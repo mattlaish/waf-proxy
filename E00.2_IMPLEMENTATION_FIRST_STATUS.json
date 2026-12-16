@@ -1,0 +1,39 @@
+{
+  "schema": "waf.e002.implementation-first.v1",
+  "input_worktree_sha256": "da6d90dd96c5d48d42b2ecf5faf77027bd2a1be069e4376abefae9bdf1f95da7",
+  "numbered_ancestor": "R33",
+  "original_scope": "建立可重複的正常／惡意流量與工作負載、效能／誤判／故障測試方法",
+  "original_dependencies": "E00.1",
+  "original_acceptance": "測前約定 RPS、並發、p95／p99、CPU／RAM、body／upload 大小與誤擋／漏擋門檻；結果附環境與 corpus digest，不用虛構企業級數字",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "delivery_status": "METHOD_ASSETS_DELIVERED",
+  "tests": "NOT_RUN",
+  "benchmarks": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "matrix_rows": 31,
+  "matrix_slice_ids": 37,
+  "candidate_samples": 17,
+  "original_samples": 7,
+  "new_samples": 10,
+  "approved_labels": 0,
+  "approved_numeric_thresholds": 0,
+  "authorization_to_execute": false,
+  "product_code_changed": false,
+  "dependency_acceptance": {
+    "E00.1": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 34,
+    "planned": 3,
+    "accepted": 0
+  },
+  "remaining": "Original acceptance and all prior obligations remain OPEN. Real approved target, corpus, lab, same-version evidence and actual measurements; supplemental evidence and receipt harness require implementation/qualification. E04.2/E05.4/E07.3 untouched.",
+  "formal_accepted": false,
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false
+}

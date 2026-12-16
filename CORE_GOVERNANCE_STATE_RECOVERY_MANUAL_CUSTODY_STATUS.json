@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "630cb910b2194cd5739d9062545be110c09b9365abaafbec2cb8f20803e27f18",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "Explicit offline exact current managed backup custody receipt, no terminal, restore admission, replay or fence release"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    }
+  },
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_MANUAL_CUSTODY.md",
+  "authored_python_tests": 2
+}

@@ -1,0 +1,43 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "7d7f00e58f065b0ab55eefc12168a6b6dde92e224f5c3d32eee718dcc85d1fcc",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all obligations retained"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all obligations retained"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "SOC new operation Audit linkage and conservative exact predecessor protection; residuals retained"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all obligations retained"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "C5 exact SOC/Audit predecessor preservation; residuals retained"
+    }
+  },
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_SOC_CROSS_RESTART_LINKAGE.md",
+  "authored_go_test_methods": 2,
+  "authored_python_test_methods": 1
+}

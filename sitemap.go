@@ -40,15 +40,16 @@ const (
 // ── path tree ───────────────────────────────────────────────────────────
 
 type pathNode struct {
-	name     string
-	full     string
-	hits     int64
-	methods  map[string]struct{}
-	lastCode int
-	lastSeen time.Time
-	seen     bool // observed in live traffic
-	crawled  bool // discovered by the crawler
-	children map[string]*pathNode
+	name          string
+	full          string
+	hits          int64
+	methods       map[string]struct{}
+	lastCode      int
+	lastSeen      time.Time
+	lastSeenClock string // retained legacy clock display; no historical date is known
+	seen          bool   // observed in live traffic
+	crawled       bool   // discovered by the crawler
+	children      map[string]*pathNode
 }
 
 func newNode(name, full string) *pathNode {
@@ -151,6 +152,7 @@ func touch(n *pathNode, method string, code int, source string, isRoot bool) {
 		n.lastCode = code
 	}
 	n.lastSeen = time.Now()
+	n.lastSeenClock = ""
 	switch source {
 	case srcObserved:
 		n.seen = true
@@ -220,7 +222,7 @@ func (n *pathNode) toJSON() nodeJSON {
 	if name == "" {
 		name = "/"
 	}
-	ls := ""
+	ls := n.lastSeenClock
 	if !n.lastSeen.IsZero() {
 		ls = n.lastSeen.Format("15:04:05")
 	}

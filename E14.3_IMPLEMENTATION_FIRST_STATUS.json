@@ -1,0 +1,48 @@
+{
+  "schema": "waf.e143.implementation-first.v1",
+  "input_worktree_sha256": "23531189752d775980daf39755a8ecd49aecb1b307c9e284e4195fe78b8dd697",
+  "numbered_ancestor": "R33",
+  "original_scope": "LEARN／DETECT／ENFORCE、事件／session 關聯、斷線原因與長連線變更／HA 演練",
+  "original_dependencies": "E14.2、E06.1、E04.1",
+  "original_acceptance": "正常即時應用端到端驗收；政策更新對既有連線明確；未知 subprotocol 不默認已檢查；檢查失效不靜默降成 raw tunnel；close 原因不洩露敏感訊息",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "default_enabled": false,
+  "mode_default_when_inspection_configured": "ENFORCE",
+  "modes": [
+    "LEARN",
+    "DETECT",
+    "ENFORCE"
+  ],
+  "hard_limits_all_modes": true,
+  "raw_tunnel_fallback": false,
+  "ha_supported": false,
+  "reload_policy": "CLOSE_OLD_RUNTIME_RECONNECT",
+  "audit_admission": "DURABLE_REQUIRED",
+  "audit_end": "ATTEMPTED_NOT_GUARANTEED",
+  "copy_join_verified": false,
+  "actual_site_configured": false,
+  "full_protection_enabled": false,
+  "dependency_acceptance": {
+    "E14.2": "PARTIAL",
+    "E06.1": "PARTIAL",
+    "E04.1": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 33,
+    "planned": 4,
+    "formal_accepted": 0
+  },
+  "remaining": "Actual normal real-time application/browser/backend/Coraza, policy update/rollback/reconnect, drain/copy join/close and privacy, audit capacity/durability/recovery/latency, HA consistency/failover rehearsal, E14.2/E06.1/E04.1 acceptance OPEN. All prior obligations retained; original acceptance NOT_RUN. No other slice started.",
+  "historical_obligations": "Retained; see earlier status and original roadmap.",
+  "tests": "NOT_RUN",
+  "authored_test_methods": 6,
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "formal_accepted": false,
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false
+}

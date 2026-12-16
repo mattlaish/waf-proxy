@@ -1,0 +1,10 @@
+step,activity,required_evidence,existing_asset,dependencies,status,evidence_ref
+M01,Intake and scope,Private case + affected exact artifact/versions + owner,vulnerability-case.TEMPLATE.json,E07.1,NOT_RUN,
+M02,Risk and repair,"Reachability, severity, owner-approved targets, reviewed fix and disclosure plan",E07.1_IMPLEMENTATION_FIRST.md,E07.1,NOT_RUN,
+M03,Same-version build and test,"Exact source commit/binary/CRS/config, full required CI and E00.2 regression evidence",qualification/e00.2/README.md,E00.1;E00.2;E07.1,NOT_RUN,
+M04,SCA and provenance,"Raw scans, reachability/risk dispositions, SBOM, provenance, actual variant coverage",release-security-scan.sh; tools/release_evidence.py,E07.1,NOT_RUN,
+M05,Artifact and trust admission,"Exact current schema-3 packet, organization current pin and approved signature, review of uncovered variants",tools/release_admission.py; E07.1_IMPLEMENTATION_FIRST.md,E07.1,NOT_RUN,
+M06,Native lifecycle and rollback,"Exact predecessor/target native packages, backup, compatibility, isolated install/upgrade/interruption/restore",tools/waf_offline_maintenance.py; E07.2_IMPLEMENTATION_FIRST.md,E07.2,NOT_RUN,
+M07,Release decision and notes,"Explicit owner release decision; affected/fixed versions, limitations, upgrade and rollback instructions, protected evidence refs",RELEASE_PROCESS.md; release-notes.TEMPLATE.md,E07.1;E07.2;E07.3,NOT_RUN,
+M08,Controlled publication rehearsal,"Separate approved isolated publication destination, signed artifact verification, no public/production change by default",verify-release-signature.sh; verify-release-artifact.sh,E07.1;E07.3,NOT_RUN,
+M09,Recovery and closure,"Restore or reviewed reverse pair, service/backend checks, approved RTO/RPO, advisory follow-up and closure",E07.2_IMPLEMENTATION_FIRST.md; qualification/e00.2/README.md,E07.2;E07.3,NOT_RUN,

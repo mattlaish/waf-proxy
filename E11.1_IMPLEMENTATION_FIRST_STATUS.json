@@ -1,0 +1,44 @@
+{
+  "schema": "waf.e111.implementation-first.v1",
+  "input_worktree_sha256": "f99ed0231ab2a9a1f222975f5dac3c20396ee77f678978a5e433e215f56417d2",
+  "numbered_ancestor": "R33",
+  "original_scope": "掃描服務 adapter、health／版本／簽章庫狀態，CLEAN／INFECTED／UNKNOWN／ERROR 結果契約",
+  "original_dependencies": "E00.2",
+  "original_acceptance": "可用 mock 及實際所選引擎測試；引擎安裝／授權由使用者決定；掃描逾時、拒絕／部分掃描不能當 CLEAN；不因本 slice 對外傳送檔案",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_local_adapter": "IMPLEMENTED_UNTESTED",
+  "health_version_signatures": "IMPLEMENTED_UNTESTED",
+  "verdict_and_coverage": "IMPLEMENTED_UNTESTED",
+  "timeout_and_concurrency": "IMPLEMENTED_UNTESTED",
+  "read_only_status_api": "IMPLEMENTED_UNTESTED",
+  "selected_engine": "NOT_SELECTED_NOT_APPROVED",
+  "concrete_engine_binding": "NOT_IMPLEMENTED",
+  "default_enabled": false,
+  "enforcement": "NOT_AUTHORIZED_NOT_IMPLEMENTED",
+  "E11.2": "PLANNED",
+  "E11.3": "PLANNED",
+  "dependency_acceptance": {
+    "E00.2": "PLANNED"
+  },
+  "ledger": {
+    "partial": 24,
+    "planned": 13,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Actual owner-selected engine and license/local custody contract, concrete backend, native health/signature semantics, full mock and engine tests, bounded workload qualification E00.2, privacy/isolation and HA operation remain open; no enforcement or E11.2/E11.3 implementation.",
+    "All prior obligations and historical gaps retained; actual backend not sandboxed; stuck call may remain unavailable indefinitely."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 5,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}
