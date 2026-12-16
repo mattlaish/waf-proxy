@@ -1,0 +1,48 @@
+{
+  "date": "2026-12-10",
+  "parent_sha256": "4ed57a08382f5262265feb10e4aae28c567fea1892bbfa359d1d0ce2c61742ba",
+  "work_package": "A",
+  "new_slice": false,
+  "new_formal_substage": false,
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "qualification": {
+    "authored_go_tests": 5,
+    "authored_python_tests": 1,
+    "tests": "NOT_RUN",
+    "build": "NOT_RUN",
+    "native": "NOT_RUN",
+    "formal_review": "DEFERRED"
+  },
+  "implemented": [
+    "isolated_reviewed_existing_pool_traffic_and_equivalent_site_rebind",
+    "exact_advisory_json_contract_import_v2_pending",
+    "scoped_literal_route_preview",
+    "observed_published_state_missing_terminal_recovery",
+    "targeted_orphan_diagnostics_only",
+    "strict_outbox_and_uncertain_admission",
+    "direct_rule_entry_custody_and_managed_restore_admission"
+  ],
+  "remaining": [
+    "full_topology_and_api_authoring",
+    "scoped_live_tests_jobs_exports",
+    "external_distributed_revocation",
+    "all_producer_receiver_durability",
+    "orphan_missing_image_and_other_store_recovery",
+    "full_migration_and_transitive_external_rule_custody",
+    "native_qualification"
+  ],
+  "other_work_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "paired_installer": "NOT_BUILT_SOURCE_ONLY",
+  "ledger": {
+    "partial": 36,
+    "planned": 1,
+    "accepted": 0
+  }
+}

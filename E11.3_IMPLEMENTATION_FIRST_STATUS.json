@@ -1,0 +1,53 @@
+{
+  "schema": "waf.e113.implementation-first.v1",
+  "input_worktree_sha256": "853f7d89684d371ff566fa434e24ae9676346352b9418176011e2056bc813f02",
+  "numbered_ancestor": "R33",
+  "original_scope": "逐站故障策略、隔離／刪除／權限／稽核與上傳回饋",
+  "original_dependencies": "E11.2、E05.2、E06.1",
+  "original_acceptance": "測試 EICAR 安全測試檔與正常樣本、zip bomb fixture／大檔／引擎斷線；明確區分阻擋、放行但未掃描與掃描正常；隔離預設受限且有 TTL，不把檔案內容帶入通知／LLM",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "failure_policy": "IMPLEMENTED_UNTESTED_COMPILED_ONE_SITE",
+  "default_failure_mode": "BLOCK",
+  "availability_degradation": "EXPLICIT_COMPILED_ONLY_NOT_ACTIVATED",
+  "default_quarantine_enabled": false,
+  "quarantine": "VOLATILE_BOUNDED_IMPLEMENTED_UNTESTED",
+  "quarantine_max_items": 8,
+  "quarantine_max_owned_bytes": 16777216,
+  "quarantine_max_ttl_seconds": 86400,
+  "quarantine_durable": false,
+  "metadata_delete_api": "IMPLEMENTED_UNTESTED",
+  "audit": "IMPLEMENTED_UNTESTED",
+  "selected_engine": "NOT_SELECTED_NOT_APPROVED",
+  "runtime_activation": "NOT_IMPLEMENTED",
+  "default_enabled": false,
+  "production_enforcement": "NOT_AUTHORIZED",
+  "E12_1": "PLANNED",
+  "dependency_acceptance": {
+    "E11.2": "PARTIAL",
+    "E05.2": "PARTIAL",
+    "E06.1": "PARTIAL",
+    "E11.1": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "ledger": {
+    "partial": 26,
+    "planned": 11,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Concrete engine, approved site/endpoint activation and production policy/retention governance not implemented. E11.2, E05.2 and E06.1 PARTIAL; E11.1 PARTIAL, E00.2 PLANNED unwaived. Bounded compiled one-site policy and volatile infected-entity custody only; durable quarantine, restart/HA/physical erasure, complete privacy and audit availability/load qualification remain open. Original EICAR/normal, zip bomb/large file/engine-disconnect, outcome distinction, RBAC/TTL/deletion and notification/LLM isolation acceptance all NOT_RUN; E12.1 untouched; no release credit.",
+    "All historical obligations and prior intake gaps retained; no full privacy, audit capacity, persistence/HA, deletion erasure or runtime qualification."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 6,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

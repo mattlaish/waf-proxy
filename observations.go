@@ -173,25 +173,35 @@ func (p *observationPlane) process(ev observationEvent) {
 		if p.signals != nil {
 			p.signals.noteRequestShape(ev.site, ev.path, ev.method, ev.rawQuery, ev.contentType, ev.fields)
 		}
-		var op apiOperation
-		if p.apiOps != nil {
-			op = p.apiOps.note(ev.site, ev.meta.Host, ev.method, ev.path, ev.contentType, ev.meta.AuthScheme, ev.code)
-		}
-		if op.ID != "" && (p.schema != nil || p.objectLocators != nil) {
-			samples := collectSchemaSamplesFromObservation(ev.path, ev.rawQuery, ev.contentType, ev.meta)
-			if p.schema != nil {
-				p.schema.note(op, samples)
-			}
-			if p.objectLocators != nil {
-				p.objectLocators.noteObservation(op, samples)
-			}
-		}
+		noteOperationReferences(p.apiOps, p.schema, p.objectLocators, ev.site, ev.method, ev.path, ev.rawQuery, ev.contentType, ev.code, ev.meta)
 	case observationMatch:
 		if p.learn != nil {
 			p.learn.noteMatch(ev.site, ev.path, ev.ruleID, ev.client, ev.severity)
 		}
 	}
 	p.processed.Add(1)
+}
+
+// Keep the existing operation save boundary across discovery and the two
+// derived observations. Production invokes this only on the observation
+// consumer; request admission stays non-blocking. No new lock or queue.
+func noteOperationReferences(ops *apiOperationStore, schema *schemaStore, locators *objectLocatorStore, site, method, path, rawQuery, contentType string, code int, meta apiObservationMeta) {
+	if ops == nil {
+		return
+	}
+	ops.saveMu.Lock()
+	defer ops.saveMu.Unlock()
+	op := ops.note(site, meta.Host, method, path, contentType, meta.AuthScheme, code)
+	if op.ID == "" || (schema == nil && locators == nil) {
+		return
+	}
+	samples := collectSchemaSamplesFromObservation(path, rawQuery, contentType, meta)
+	if schema != nil {
+		schema.note(op, samples)
+	}
+	if locators != nil {
+		locators.noteObservation(op, samples)
+	}
 }
 
 func (p *observationPlane) reportDrops(last *uint64) {

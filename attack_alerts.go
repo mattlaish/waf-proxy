@@ -19,6 +19,7 @@ type attackSignals struct {
 	mu       sync.Mutex
 	blocked  bool
 	severity string // highest matched rule severity; "" when nothing matched
+	audit    auditRequestEvidence
 }
 
 // markAttackBlock records a block by a security control (WAF interruption or
@@ -54,7 +55,9 @@ func (a *attackSignals) snapshot() (blocked bool, severity string) {
 }
 
 func requestAttackSignals(r *http.Request) (*http.Request, *attackSignals) {
-	signals := &attackSignals{}
+	// Never trust X-Request-ID or debug IDs for audit correlation.
+	id, _ := newDeliveryEventID()
+	signals := &attackSignals{audit: auditRequestEvidence{RequestID: id}}
 	return r.WithContext(context.WithValue(r.Context(), attackSignalKey{}, signals)), signals
 }
 
@@ -62,13 +65,15 @@ func requestAttackSignals(r *http.Request) (*http.Request, *attackSignals) {
 // alert fires, the site is in an incident until activity stops for one full
 // window, with at most one follow-up per attackReminderInterval while it lasts.
 type attackWindow struct {
-	start         time.Time
-	requests      int
-	blocks        int
-	lastEvent     time.Time
-	incidentStart time.Time
-	alertedAt     time.Time
-	incidentTotal int
+	historyAdmission *historyAdmissionObservation // not part of the durable incident checkpoint
+	start            time.Time
+	requests         int
+	blocks           int
+	lastEvent        time.Time
+	incidentStart    time.Time
+	alertedAt        time.Time
+	incidentTotal    int
+	incidentID       string
 }
 
 const attackReminderInterval = time.Hour
@@ -99,6 +104,9 @@ func (c NotifyConfig) validate() error {
 	if err := validateWebhookURL(c.WebhookURL, c); err != nil {
 		return err
 	}
+	if err := validateSIEMDestination(c.WebhookURL, c); err != nil {
+		return err
+	}
 	if err := validateWebhookProxyURL(c.WebhookProxyURL); err != nil {
 		return err
 	}
@@ -119,7 +127,7 @@ func (c NotifyConfig) validate() error {
 // rule severity. It is called at most once per request, so the threshold
 // counts requests, not rule hits. No client, URL, rule ID or request content
 // is kept, and nothing here makes network calls.
-func (n *notifier) observeAttack(site, kind, severity string, now time.Time) {
+func (n *notifier) observeAttack(site, kind, severity string, now time.Time, stamp ...auditScopeStamp) (incidentID string) {
 	if n == nil || !n.attackOn.Load() {
 		return
 	}
@@ -127,7 +135,14 @@ func (n *notifier) observeAttack(site, kind, severity string, now time.Time) {
 		return
 	}
 	n.mu.Lock()
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
 	cfg := n.cfg
+	if !cfg.OnAttack {
+		n.mu.Unlock()
+		return
+	}
 	minimum := cfg.AttackMinSeverity
 	if minimum == "" {
 		minimum = "CRITICAL"
@@ -144,6 +159,11 @@ func (n *notifier) observeAttack(site, kind, severity string, now time.Time) {
 	if threshold == 0 {
 		threshold = 10
 	}
+	if !n.incidentAdmit(site, now, stamp) {
+		n.mu.Unlock()
+		return
+	}
+	epoch := n.incidentEpoch
 	if n.attacks == nil {
 		n.attacks = make(map[string]*attackWindow)
 	}
@@ -154,7 +174,7 @@ func (n *notifier) observeAttack(site, kind, severity string, now time.Time) {
 				delete(n.attacks, k)
 			}
 		}
-		if len(n.attacks) >= 4096 {
+		if len(n.attacks) >= incidentSiteLimit {
 			n.mu.Unlock()
 			return
 		}
@@ -167,21 +187,35 @@ func (n *notifier) observeAttack(site, kind, severity string, now time.Time) {
 		*state = attackWindow{start: now, lastEvent: now}
 	}
 	if !state.alertedAt.IsZero() {
+		incidentID = state.incidentID
 		state.lastEvent = now
+		if state.incidentTotal == int(^uint(0)>>1) {
+			n.fenceIncidentRecovery()
+			n.mu.Unlock()
+			return ""
+		}
 		state.incidentTotal++
 		if kind == "block" {
 			state.blocks++
 		}
 		if now.Sub(state.alertedAt) < attackReminderInterval {
+			if !n.checkpointIncident(now) {
+				n.mu.Unlock()
+				return ""
+			}
 			n.mu.Unlock()
 			return
 		}
 		state.alertedAt = now
+		if !n.checkpointIncident(now) {
+			n.mu.Unlock()
+			return ""
+		}
 		total, blocks, startedAt := state.incidentTotal, state.blocks, state.incidentStart
 		n.mu.Unlock()
-		n.pushContext(notifyAttack, "alert", "WAF activity still ongoing",
+		n.pushContextBound(notifyAttack, "alert", "WAF activity still ongoing",
 			fmt.Sprintf("Site %s: %d suspicious requests (%d blocked) since this incident started; matches at or above %s. Matches are not necessarily blocked requests.", site, total, blocks, minimum), "", "", nil,
-			&notificationContext{Site: site, Kind: attackContextKind(blocks), StartedAt: startedAt.UTC(), EndedAt: now.UTC()})
+			&notificationContext{Site: site, IncidentID: incidentID, Kind: attackContextKind(blocks), StartedAt: startedAt.UTC(), EndedAt: now.UTC()}, epoch)
 		return
 	}
 
@@ -194,19 +228,40 @@ func (n *notifier) observeAttack(site, kind, severity string, now time.Time) {
 		state.blocks++
 	}
 	if state.requests < threshold {
+		if !n.checkpointIncident(now) {
+			n.mu.Unlock()
+			return ""
+		}
 		n.mu.Unlock()
 		return
 	}
 	state.alertedAt = now
 	state.incidentStart = state.start
 	state.incidentTotal = state.requests
+	// Only requests at or after the actual threshold are assigned an incident.
+	// No retrospective association or fallback ID is invented.
+	state.incidentID, _ = newDeliveryEventID()
+	if !validDeliveryEventID(state.incidentID) {
+		*state = attackWindow{}
+		n.mu.Unlock()
+		return ""
+	}
+	if !n.checkpointIncident(now) {
+		n.mu.Unlock()
+		return ""
+	}
+	incidentID = state.incidentID
 	requests, blocks, startedAt := state.requests, state.blocks, state.start
+	observation := &historyAdmissionObservation{}
+	state.historyAdmission = observation
 	n.mu.Unlock()
+	n.securityHistory.recordIncident(site, incidentID, now, observation)
 	// Incident-level suppression above is authoritative; do not use the generic
 	// dedupe map, which could shorten a deliberately configured window.
-	n.pushContext(notifyAttack, "alert", "WAF activity threshold reached",
+	n.pushContextBound(notifyAttack, "alert", "WAF activity threshold reached",
 		fmt.Sprintf("Site %s: %d suspicious requests in %ds (%d blocked); matches at or above %s. One alert per incident; a follow-up is sent hourly while it continues. Matches are not necessarily blocked requests.", site, requests, int(window.Seconds()), blocks, minimum), "", "", nil,
-		&notificationContext{Site: site, Kind: attackContextKind(blocks), StartedAt: startedAt.UTC(), EndedAt: now.UTC()})
+		&notificationContext{Site: site, IncidentID: incidentID, Kind: attackContextKind(blocks), StartedAt: startedAt.UTC(), EndedAt: now.UTC()}, epoch)
+	return
 }
 
 func attackContextKind(blocks int) string {

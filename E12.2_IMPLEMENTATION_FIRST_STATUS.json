@@ -1,0 +1,47 @@
+{
+  "schema": "waf.e122.implementation-first.v1",
+  "input_worktree_sha256": "4215b205e051ba056662d5451dbf4fb6b0c5a326be59217651487ff1fcd4b4a0",
+  "numbered_ancestor": "R33",
+  "original_scope": "與應用合作的 token 驗證，必要時 opt-in response adapter、key rotation／HA 與安全例外",
+  "original_dependencies": "E12.1、E04.1",
+  "original_acceptance": "token 綁定 session 與適用動作；缺失／偽造／重播依契約處理；form／header、快取／壓縮／CSP、跨分頁與 session 更新相容；不盲目重寫所有 HTML／JSON；排除 webhook endpoint 需窄範圍審閱",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "default_enabled": false,
+  "mode": "OPTIONAL_STANDALONE_ENFORCE",
+  "session_binding_verified": false,
+  "full_protection_enabled": false,
+  "token_validation": "APPLICATION_ED25519_COOKIE_ACTION_PROOF",
+  "actual_issuer": "NOT_CONFIGURED",
+  "replay_capacity_per_site": 4096,
+  "token_max_ttl_sec": 300,
+  "form_limit_bytes": 65536,
+  "ha": "NOT_SUPPORTED",
+  "response_adapter": "NOT_IMPLEMENTED_NOT_REQUIRED_FOR_COOPERATIVE_ISSUER",
+  "webhook_exception": "NOT_IMPLEMENTED",
+  "E13_1": "PLANNED",
+  "dependency_acceptance": {
+    "E12.1": "PARTIAL",
+    "E04.1": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 28,
+    "planned": 9,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Original acceptance NOT_RUN: application owner signer/session lifecycle, cookie renewal/revocation, exact route and safe method semantics, form/header parser compatibility, SSO/login, cross-tab/session refresh, cache/compression/CSP, reviewed webhook exceptions, real key rotation/epoch distribution, reload/in-flight cutover, proxy/HA and performance/privacy qualification. No automatic response adapter or bypass; E12.1/E04.1 PARTIAL unwaived. All earlier obligations retained.",
+    "All historical obligations and gaps retained."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 7,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

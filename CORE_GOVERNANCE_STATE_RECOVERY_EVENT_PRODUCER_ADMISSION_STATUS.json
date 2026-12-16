@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "b1909ccea2c0a8d842aabad89d883e5d4e7afae55a90c639d69d6319e42c0cc2",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "Existing notifier producer paths now bind actual local webhook admission and initial attack-notification Security History admission to their existing process-local event rows; async outbox worker reports the real commit/refusal/uncertainty, with monotonic enqueue update. Existing notifications GET and Console correlate bounded retained outbox snapshot by event ID, without claiming receiver confirmation. Existing storage format, Retry/TTL, policy pins, capacity, Syslog and receiver assertions unchanged."
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "unchanged; all inherited obligations retained"
+    }
+  },
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_EVENT_PRODUCER_ADMISSION.md",
+  "authored_go_test_methods": 1
+}

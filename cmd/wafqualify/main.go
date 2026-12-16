@@ -24,7 +24,14 @@ import (
 	"github.com/corazawaf/coraza/v3"
 )
 
+type replayResponse struct {
+	Status  int               `json:"status"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    string            `json:"body,omitempty"`
+}
 type sample struct {
+	Host        string            `json:"host,omitempty"`
+	Response    *replayResponse   `json:"response,omitempty"`
 	Name        string            `json:"name"`
 	Method      string            `json:"method"`
 	URI         string            `json:"uri"`
@@ -59,6 +66,20 @@ type report struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "capture-rules" {
+		if err := runCaptureRules(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "CAPTURE_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "compare" {
+		if err := runCompare(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "COMPARE_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var rules, corpus, output, site string
 	var minEligible int
 	flag.StringVar(&rules, "rules", "", "production/representative Coraza/CRS rules file")

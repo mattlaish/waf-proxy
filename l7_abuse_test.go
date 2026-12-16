@@ -12,12 +12,21 @@ import (
 	"waf-proxy/internal/tlsfront"
 )
 
+func mustL7Controller(t testing.TB, cfg L7AbuseConfig, sites, listeners []string) *l7AbuseController {
+	t.Helper()
+	c, err := newL7AbuseController(cfg, sites, listeners)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func withClientIdentity(ctx context.Context, d ClientIdentityDecision) context.Context {
 	return context.WithValue(ctx, clientIdentityContextKey{}, d)
 }
 
 func TestL7AbuseUsesTrustedClientIdentity(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"site-a"}, []string{})
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
 	h := c.wrap("site-a", next)
 	req := httptest.NewRequest(http.MethodGet, "http://example/", nil)
@@ -35,7 +44,7 @@ func TestL7AbuseUsesTrustedClientIdentity(t *testing.T) {
 }
 
 func TestL7AbuseTokenBucketRefillsContinuously(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 2, WindowSeconds: 10})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 2, WindowSeconds: 10}, []string{"site-a"}, []string{})
 	t0 := time.Unix(1_700_000_000, 0)
 
 	for i := 0; i < 2; i++ {
@@ -61,7 +70,7 @@ func TestL7AbuseTokenBucketRefillsContinuously(t *testing.T) {
 }
 
 func TestL7AbuseReleaseRunsOnDownstreamPanic(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, MaxConcurrentConnections: 1})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, MaxConcurrentConnections: 1}, []string{"site-a"}, []string{})
 	panicking := c.wrap("site-a", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic("boom")
 	}))
@@ -88,7 +97,7 @@ func TestL7AbuseReleaseRunsOnDownstreamPanic(t *testing.T) {
 }
 
 func TestL7AbuseStateIsBoundedPerShard(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"site-a"}, []string{})
 	now := time.Unix(1_700_000_000, 0)
 	const targetShard = uint64(0)
 	// Drive more distinct identities at a single instant than one shard can
@@ -120,7 +129,7 @@ func TestL7AbuseStateIsBoundedPerShard(t *testing.T) {
 		t.Fatalf("shard admitted only %d distinct identities before saturation; want >= %d", admitted, l7AbuseMaxEntriesPerShard)
 	}
 
-	shard := &c.shards[targetShard]
+	shard := &c.httpScopes["site-a"].shards[targetShard]
 	shard.mu.Lock()
 	got := len(shard.clients)
 	shard.mu.Unlock()
@@ -130,7 +139,7 @@ func TestL7AbuseStateIsBoundedPerShard(t *testing.T) {
 }
 
 func TestL7AbuseBucketsAreSiteScoped(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"site-a", "site-b"}, []string{})
 	now := time.Unix(1_700_000_000, 0)
 	for _, site := range []string{"site-a", "site-b"} {
 		st, ok := c.allowAt(site, "203.0.113.30", now)
@@ -145,7 +154,7 @@ func TestL7AbuseBucketsAreSiteScoped(t *testing.T) {
 }
 
 func BenchmarkL7AbuseParallelSharded(b *testing.B) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true})
+	c := mustL7Controller(b, L7AbuseConfig{Enabled: true, MaxConcurrentConnections: 1000000}, []string{"site-a"}, []string{})
 	identities := make([]string, 1024)
 	for i := range identities {
 		identities[i] = fmt.Sprintf("198.51.100.%d", i)
@@ -165,7 +174,7 @@ func BenchmarkL7AbuseParallelSharded(b *testing.B) {
 }
 
 func TestL7TLSHandshakeBucketEnforcesAndRefills(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, TLSHandshakePerWindow: 2, WindowSeconds: 10})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, TLSHandshakePerWindow: 2, WindowSeconds: 10}, []string{}, []string{":443"})
 	t0 := time.Unix(1_700_000_000, 0)
 	if !c.allowTLSHandshakeAt(":443", "203.0.113.40", t0) || !c.allowTLSHandshakeAt(":443", "203.0.113.40", t0) {
 		t.Fatal("initial TLS handshake tokens rejected")
@@ -179,7 +188,7 @@ func TestL7TLSHandshakeBucketEnforcesAndRefills(t *testing.T) {
 }
 
 func TestL7TLSHandshakeBucketsAreListenerScoped(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, TLSHandshakePerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, TLSHandshakePerWindow: 1, WindowSeconds: 60}, []string{}, []string{":443", ":8443"})
 	now := time.Unix(1_700_000_000, 0)
 	if !c.allowTLSHandshakeAt(":443", "203.0.113.41", now) {
 		t.Fatal("first listener rejected")

@@ -19,7 +19,7 @@ import (
 )
 
 func TestSecurityIPv6RotationAndMappedAddresses(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, TLSHandshakePerWindow: 1})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, TLSHandshakePerWindow: 1}, []string{"a"}, []string{":443"})
 	now := time.Now()
 	st, ok := c.allowAt("a", "[2001:db8::1]:1000", now)
 	if !ok {
@@ -42,16 +42,22 @@ func TestSecurityIPv6RotationAndMappedAddresses(t *testing.T) {
 }
 
 func TestSecurityOverflowIsSiteAndListenerScoped(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, MaxConcurrentConnections: 1, TLSHandshakePerWindow: 1})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, MaxConcurrentConnections: 1, TLSHandshakePerWindow: 1}, []string{"a", "b"}, []string{":443", ":8443"})
 	now := time.Now()
-	// Saturate every shard with recent state; no eviction may reset allowances.
-	for i := range c.shards {
-		for j := 0; j < l7AbuseMaxEntriesPerShard; j++ {
-			key := abuseClientKey{site: "filled", identity: string(rune(j))}
-			c.shards[i].clients[key] = &abuseClientState{lastSeen: now}
-			c.tlsShards[i].clients[key] = &abuseClientState{lastSeen: now}
+	// Seed each configured scope at its own capacity; no other scope can occupy it.
+	for _, plane := range []map[string]*l7AbuseScope{c.httpScopes, c.tlsScopes} {
+		for name, scope := range plane {
+			for i := range scope.shards {
+				sh := &scope.shards[i]
+				sh.clients = make(map[abuseClientKey]*abuseClientState)
+				for j := 0; j < scope.perShard; j++ {
+					sh.clients[abuseClientKey{site: name, identity: string(rune(j))}] = &abuseClientState{lastSeen: now}
+				}
+				scope.entries.Add(int64(scope.perShard))
+			}
 		}
 	}
+
 	a, ok := c.allowAt("a", "192.0.2.1", now)
 	if !ok {
 		t.Fatal("first site overflow denied")
@@ -69,11 +75,14 @@ func TestSecurityOverflowIsSiteAndListenerScoped(t *testing.T) {
 		t.Fatal("TLS listener isolation")
 	}
 	for i := 0; i < 9000; i++ {
-		c.overflowState(string(rune(i)), "http")
+		if _, ok := c.allowAt("unknown"+string(rune(i)), "192.0.2.1", now); ok {
+			t.Fatal("unconfigured scope admitted")
+		}
 	}
-	if len(c.overflows) != 8192 || c.overflowState("new scope", "http") != nil {
-		t.Fatal("unbounded overflow memory")
+	if len(c.httpScopes) != 2 || len(c.tlsScopes) != 2 {
+		t.Fatal("unconfigured scope allocated state")
 	}
+
 }
 
 func TestSecurityWebhookDestinationPolicy(t *testing.T) {
@@ -277,7 +286,7 @@ func TestSecurityNotifyValidationAndHASettings(t *testing.T) {
 	peer.Notify.WebhookAllowPrivate = true
 	peer.Notify.WebhookURL = "https://peer.example/hook"
 	merged := mergePeerConfig(local, sharedConfigForPeer(peer))
-	if merged.Notify.OnAttack || !merged.Notify.WebhookAllowPrivate || merged.Notify.WebhookURL != local.Notify.WebhookURL {
+	if merged.Notify != local.Notify {
 		t.Fatal("HA setting scope differs from console explanation")
 	}
 }

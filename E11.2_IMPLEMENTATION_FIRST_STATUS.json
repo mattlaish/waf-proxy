@@ -1,0 +1,43 @@
+{
+  "schema": "waf.e112.implementation-first.v1",
+  "input_worktree_sha256": "53c42cc3ba969112fd32f5065efc227449c16542b58e3feee08c204e16a1b3f0",
+  "numbered_ancestor": "R33",
+  "original_scope": "有界 spool／stream、multipart 解碼、原檔 digest 與掃描後轉送 gate",
+  "original_dependencies": "E11.1",
+  "original_acceptance": "ENFORCE 下判定前後端收不到受保護檔案；驗證掃描與轉送的相同 bytes，避免 TOCTOU；大小／數量／archive depth／解壓比例／時間預算與清理有測試；加密壓縮檔明列 UNKNOWN",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_memory_spool": "IMPLEMENTED_UNTESTED",
+  "multipart_zip_subset": "IMPLEMENTED_UNTESTED",
+  "exact_forward_receipt": "IMPLEMENTED_UNTESTED",
+  "compiled_runtime_wiring": "IMPLEMENTED_UNTESTED",
+  "selected_engine": "NOT_SELECTED_NOT_APPROVED",
+  "runtime_activation": "NOT_IMPLEMENTED",
+  "default_enabled": false,
+  "production_enforcement": "NOT_AUTHORIZED",
+  "E11_3": "PLANNED",
+  "dependency_acceptance": {
+    "E11.1": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "ledger": {
+    "partial": 25,
+    "planned": 12,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Concrete approved local engine and governed site/endpoint activation not implemented; E11.1 PARTIAL and E00.2 PLANNED unwaived. Full runtime/Coraza/HTTP/HA and actual backend byte-receipt qualification, format/parser differential and archive coverage, encrypted/opaque formats, engine exclusions, signature changes, read/decode/cleanup limits, memory/throughput/privacy and failure-policy qualification remain open. E11.3 stays PLANNED; no release credit.",
+    "All prior obligations and historical gaps retained; no independent hard read deadline, total RAM ceiling, comprehensive encryption detection or production qualification."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 7,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

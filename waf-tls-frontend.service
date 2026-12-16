@@ -10,6 +10,7 @@ Type=simple
 User=waf
 Group=waf
 WorkingDirectory=/etc/waf
+ExecStartPre=+/usr/sbin/waf-offline-maintenance raw-activation-check
 ExecStart=/usr/local/bin/waf-tlsfront run --control /run/waf-proxy/tls-frontend-live.json --out-dir /run/waf-tls-frontend --poll 250ms
 EnvironmentFile=-/etc/waf/waf-tls-frontend.env
 

@@ -120,6 +120,22 @@ func groupRuntimeFingerprint(ruleFingerprint, nativeVersion string) string {
 }
 
 func (m *Manager) BuildSite(site, rulesPath string) (*SitePlan, error) {
+	return m.buildSite(site, rulesPath, "", false, nil)
+}
+
+// Live runtime builds cannot attest every externally referenced SecLang data
+// file or parser semantic. Never reuse positive learning across generations.
+// Persisted FAILSAFE for an unchanged group key remains a refusal, not approval.
+func (m *Manager) BuildSiteForRuntime(site, rulesPath, policyContext string) (*SitePlan, error) {
+	return m.buildSite(site, rulesPath, policyContext, true, nil)
+}
+
+// Runtime caller has already validated the self-contained single-line subset.
+func (m *Manager) BuildSiteForRuntimeSnapshot(site, text, policyContext string) (*SitePlan, error) {
+	return m.buildSite(site, "", policyContext, true, &text)
+}
+
+func (m *Manager) buildSite(site, rulesPath, policyContext string, fresh bool, snapshot *string) (*SitePlan, error) {
 	if m.cfg.Mode == ModeOff {
 		return &SitePlan{mgr: m, site: site, byRule: map[int]*groupRuntime{}}, nil
 	}
@@ -129,10 +145,33 @@ func (m *Manager) BuildSite(site, rulesPath string) (*SitePlan, error) {
 	if !m.factory.Available() {
 		return &SitePlan{mgr: m, site: site, byRule: map[int]*groupRuntime{}}, nil
 	}
-	specs, used, err := ParseRules(rulesPath)
+	var stmts []string
+	var err error
+	if snapshot != nil {
+		for _, line := range strings.Split(*snapshot, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && !strings.HasPrefix(line, "#") {
+				stmts = append(stmts, line)
+			}
+		}
+	} else {
+		stmts, err = loadStatements(rulesPath)
+	}
 	if err != nil {
 		return nil, err
 	}
+	specs, used, err := parseStatements(stmts)
+	if err != nil {
+		return nil, err
+	}
+	semanticBytes, err := json.Marshal(struct {
+		Statements []string
+		Policy     string
+	}{stmts, policyContext})
+	if err != nil {
+		return nil, err
+	}
+	semanticDigest := sha256.Sum256(semanticBytes)
 	p := &SitePlan{mgr: m, site: site, byRule: map[int]*groupRuntime{}}
 	nextID := 1000
 	allocID := func() int {
@@ -149,6 +188,9 @@ func (m *Manager) BuildSite(site, rulesPath string) (*SitePlan, error) {
 	var b strings.Builder
 	for i, spec := range specs {
 		runtimeFingerprint := groupRuntimeFingerprint(spec.Fingerprint, m.factory.Version())
+		if fresh {
+			runtimeFingerprint = groupRuntimeFingerprint(spec.Fingerprint+"|runtime-context-v1|"+hex.EncodeToString(semanticDigest[:]), m.factory.Version())
+		}
 		key := site + "|" + spec.Fingerprint
 		gr := &groupRuntime{spec: spec, fingerprint: runtimeFingerprint, token: fmt.Sprintf("g%04d", i+1)}
 		gr.started.Store(time.Now().Unix())
@@ -163,7 +205,10 @@ func (m *Manager) BuildSite(site, rulesPath string) (*SitePlan, error) {
 				gr.scanner = sc
 			}
 		}
-		if pg, ok := m.persisted[key]; ok && pg.Fingerprint == runtimeFingerprint && gr.scanner != nil {
+		if pg, ok := m.persisted[key]; fresh && ok && pg.State == StateFailsafe && gr.scanner != nil {
+			gr.falseNegatives.Store(pg.FalseNegatives)
+			gr.setState(StateFailsafe)
+		} else if pg, ok := m.persisted[key]; !fresh && ok && pg.Fingerprint == runtimeFingerprint && gr.scanner != nil {
 			gr.samples.Store(pg.Samples)
 			gr.corazaMatches.Store(pg.CorazaMatches)
 			gr.falseNegatives.Store(pg.FalseNegatives)

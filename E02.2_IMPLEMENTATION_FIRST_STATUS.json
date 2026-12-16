@@ -1,0 +1,31 @@
+{
+  "schema": "waf.e022.implementation-first.v1",
+  "input_worktree_sha256": "fe62c3a093f0a78fbfbef39b7ea71f13eec76d5c39d3d1c36fd5b0ae7b9bab8e",
+  "numbered_ancestor": "R33",
+  "original_scope": "釐清 sequence／BOLA 候選的調查流程，設計可選應用授權契約",
+  "original_dependencies": "E02.1",
+  "original_acceptance": "不能只用學習到的存取關係宣告 ownership；先交付候選解釋／確認／關閉流程。任何新物件授權 enforcement 都需另外批准契約與設計，不能默默提升 DETECT 權限",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_investigation": "IMPLEMENTED_UNTESTED",
+  "application_authorization_contract": "DESIGN_ONLY_NOT_APPROVED",
+  "application_authorization_enforcement": "NOT_AUTHORIZED_NOT_IMPLEMENTED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E02.1": "PARTIAL"
+  },
+  "remaining": [
+    "retained evidence and bounded latest-review metadata only; immutable cross-node/cross-store history not provided",
+    "application-specific authorization contract and enforcement require separate approval",
+    "all actual E02.1 and other historical gates remain",
+    "formal tests, code review, native and deployment deferred"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

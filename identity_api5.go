@@ -46,6 +46,7 @@ type JWTIssuerConfig struct {
 	Name         string    `json:"name"`
 	Issuer       string    `json:"issuer"`
 	JWKSURL      string    `json:"jwks_url"`
+	LocalJWKS    bool      `json:"local_jwks,omitempty"`
 	Audiences    []string  `json:"audiences"`
 	AllowedAlgs  []string  `json:"allowed_algs"`
 	ClockSkewSec int       `json:"clock_skew_sec,omitempty"`
@@ -114,6 +115,7 @@ type APIIdentityViolation struct {
 }
 
 type apiIdentityStateFile struct {
+	Pending    *coreIdentityPending         `json:"pending,omitempty"`
 	Version    int                          `json:"version"`
 	Saved      time.Time                    `json:"saved"`
 	Issuers    map[string]JWTIssuerConfig   `json:"issuers"`
@@ -138,6 +140,7 @@ type jwksPublicKey struct {
 }
 
 type jwksKeySet struct {
+	SourceSHA string
 	Keys      []jwksPublicKey
 	FetchedAt time.Time
 	ExpiresAt time.Time
@@ -160,14 +163,16 @@ type apiIdentityRuntimeSnapshot struct {
 }
 
 type apiIdentityStore struct {
-	mu         sync.RWMutex
-	issuers    map[string]JWTIssuerConfig
-	policies   map[string]APIIdentityPolicy
-	violations []APIIdentityViolation
-	seq        atomic.Uint64
-	runtimes   map[string]*jwtIssuerRuntime
-	runtime    atomic.Pointer[apiIdentityRuntimeSnapshot]
-	fetchJWKS  func(context.Context, string) ([]byte, error)
+	corePending *coreIdentityPending
+	coreVersion int
+	mu          sync.RWMutex
+	issuers     map[string]JWTIssuerConfig
+	policies    map[string]APIIdentityPolicy
+	violations  []APIIdentityViolation
+	seq         atomic.Uint64
+	runtimes    map[string]*jwtIssuerRuntime
+	runtime     atomic.Pointer[apiIdentityRuntimeSnapshot]
+	fetchJWKS   func(context.Context, string) ([]byte, error)
 }
 
 func newAPIIdentityStore() *apiIdentityStore {
@@ -226,9 +231,17 @@ func normalizeIssuerConfig(in JWTIssuerConfig, actor string, existing *JWTIssuer
 	if len(in.ID) > 128 || len(in.Issuer) > 2048 || len(in.JWKSURL) > 4096 {
 		return JWTIssuerConfig{}, errors.New("issuer configuration exceeds size limits")
 	}
-	u, err := url.Parse(in.JWKSURL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return JWTIssuerConfig{}, errors.New("jwks_url must be an absolute https URL without userinfo or fragment")
+	var err error
+	if in.LocalJWKS {
+		// Non-URL marker also makes the legacy HTTPS fetcher refuse this mode.
+		if in.JWKSURL != "local-jwks" {
+			return JWTIssuerConfig{}, errors.New("local issuer requires fixed local-jwks marker")
+		}
+	} else {
+		u, e := url.Parse(in.JWKSURL)
+		if e != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.Fragment != "" {
+			return JWTIssuerConfig{}, errors.New("jwks_url must be an absolute https URL without userinfo or fragment")
+		}
 	}
 	if len(in.Audiences) == 0 {
 		return JWTIssuerConfig{}, errors.New("at least one accepted audience is required")
@@ -347,6 +360,9 @@ func (s *apiIdentityStore) upsertIssuer(in JWTIssuerConfig, actor string) (JWTIs
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return JWTIssuerConfig{}, errInvestigationUncertain
+	}
 	var existing *JWTIssuerConfig
 	if old, ok := s.issuers[strings.TrimSpace(in.ID)]; ok {
 		copyOld := old
@@ -480,6 +496,9 @@ func (s *apiIdentityStore) upsertPolicy(in APIIdentityPolicy, actor string, opEx
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return APIIdentityPolicy{}, errInvestigationUncertain
+	}
 	issuer, ok := s.issuers[strings.TrimSpace(in.IssuerID)]
 	if !ok || !issuer.Enabled {
 		return APIIdentityPolicy{}, errors.New("enabled JWT issuer is required")
@@ -515,6 +534,9 @@ func (s *apiIdentityStore) setPolicyMode(operationID, mode, actor, reason string
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return APIIdentityPolicy{}, errInvestigationUncertain
+	}
 	p, ok := s.policies[strings.TrimSpace(operationID)]
 	if !ok {
 		return APIIdentityPolicy{}, errors.New("identity policy not found")
@@ -543,6 +565,9 @@ func (s *apiIdentityStore) deletePolicy(operationID string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return errInvestigationUncertain
+	}
 	if _, ok := s.policies[operationID]; !ok {
 		return errors.New("identity policy not found")
 	}
@@ -569,7 +594,7 @@ func (s *apiIdentityStore) listPolicies() []APIIdentityPolicy {
 }
 
 func sameIssuerRuntimeConfig(a, b JWTIssuerConfig) bool {
-	return a.ID == b.ID && a.Issuer == b.Issuer && a.JWKSURL == b.JWKSURL &&
+	return a.ID == b.ID && a.Issuer == b.Issuer && a.JWKSURL == b.JWKSURL && a.LocalJWKS == b.LocalJWKS &&
 		a.ClockSkewSec == b.ClockSkewSec && a.CacheTTLSec == b.CacheTTLSec &&
 		a.SubjectClaim == b.SubjectClaim && a.TenantClaim == b.TenantClaim &&
 		a.ClientClaim == b.ClientClaim && a.RolesClaim == b.RolesClaim &&
@@ -779,6 +804,12 @@ func (rt *jwtIssuerRuntime) refresh(ctx context.Context, fetch func(context.Cont
 	if rt == nil {
 		return nil, errors.New("issuer runtime unavailable")
 	}
+	if rt.config.LocalJWKS {
+		if current := rt.keys.Load(); current != nil && time.Now().UTC().Before(current.ExpiresAt) {
+			return current, nil
+		}
+		return nil, errors.New("reviewed local JWKS cache unavailable")
+	}
 	if !force {
 		if current := rt.keys.Load(); current != nil && time.Now().UTC().Before(current.ExpiresAt) {
 			return current, nil
@@ -811,6 +842,9 @@ func (rt *jwtIssuerRuntime) refresh(ctx context.Context, fetch func(context.Cont
 func (rt *jwtIssuerRuntime) refreshForKeyMiss(ctx context.Context, fetch func(context.Context, string) ([]byte, error), observed *jwksKeySet) (*jwksKeySet, error) {
 	if rt == nil {
 		return nil, errors.New("issuer runtime unavailable")
+	}
+	if rt.config.LocalJWKS {
+		return nil, errors.New("reviewed local JWKS key miss; explicit refresh required")
 	}
 	rt.refreshMu.Lock()
 	defer rt.refreshMu.Unlock()
@@ -1282,6 +1316,10 @@ func (s *apiIdentityStore) recordViolation(v APIIdentityViolation) {
 	seq := s.seq.Add(1)
 	v.ID = fmt.Sprintf("idv-%d-%d", v.Time.UnixNano(), seq)
 	s.mu.Lock()
+	if s.corePending != nil {
+		s.mu.Unlock()
+		return
+	}
 	s.violations = append(s.violations, v)
 	if len(s.violations) > apiIdentityMaxViolations {
 		s.violations = append([]APIIdentityViolation(nil), s.violations[len(s.violations)-apiIdentityMaxViolations:]...)
@@ -1411,16 +1449,18 @@ func (s *apiIdentityStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	s.mu.RLock()
-	state := apiIdentityStateFile{
-		Version:    apiSecurityStateVersion,
-		Saved:      time.Now().UTC(),
-		Issuers:    cloneMap(s.issuers),
-		Policies:   cloneMap(s.policies),
-		Violations: append([]APIIdentityViolation(nil), s.violations...),
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return errInvestigationUncertain
 	}
-	s.mu.RUnlock()
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-identity.json"), state)
+	state := s.coreSnapshotLocked()
+	if s.coreVersion != coreIdentityVersion {
+		state.Version = apiSecurityStateVersion
+	} else if validateCoreIdentityState(state) != nil {
+		return errInvestigationUncertain
+	}
+	return atomicWriteJSONMode(apiSecurityStatePath(configPath, "api-identity.json"), state, state.Version == coreIdentityVersion, packageAPIStateMax)
 }
 
 func (s *apiIdentityStore) load(configPath string) error {
@@ -1430,6 +1470,18 @@ func (s *apiIdentityStore) load(configPath string) error {
 	var state apiIdentityStateFile
 	if err := readJSONIfExists(apiSecurityStatePath(configPath, "api-identity.json"), &state); err != nil {
 		return err
+	}
+	if state.Version == coreIdentityVersion {
+		if validateCoreIdentityState(state) != nil {
+			return errInvestigationUncertain
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.coreAdoptLocked(state)
+		return nil
+	}
+	if state.Pending != nil {
+		return errInvestigationUncertain
 	}
 	if err := validateAPISecurityStateVersion("api-identity", state.Version); err != nil {
 		return err

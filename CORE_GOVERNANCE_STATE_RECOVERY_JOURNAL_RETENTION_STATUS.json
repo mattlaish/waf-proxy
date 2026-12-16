@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "ace0e92ca635170545c5631efaf115c3bdf82801bf33b5027f8731b69439a984",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "existing decision route exact Admin reconciliation only"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "exact missing policy outcome recovery; finite audit closure reserve"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "context-bounded ingress lock stop and drain result"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "derived identity and whole captured inventory digest reobservation"
+    }
+  },
+  "tests": "NOT_RUN",
+  "authored_go_tests": 6,
+  "authored_python_tests": 0,
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_JOURNAL_RETENTION.md"
+}

@@ -43,12 +43,15 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"waf-proxy/internal/hsm"
+	"waf-proxy/internal/rulebundle"
 	"waf-proxy/internal/tlsfront"
 	"waf-proxy/internal/vectoraccel"
 
 	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/experimental/plugins"
 	txhttp "github.com/corazawaf/coraza/v3/http"
 	"github.com/corazawaf/coraza/v3/types"
 )
@@ -163,8 +166,9 @@ type SiteConfig struct {
 	Pool           string        `json:"pool"`   // references PoolConfig.Name
 	Policy         string        `json:"policy"` // references PolicyConfig.Name (base ruleset)
 	PreserveHost   bool          `json:"preserve_host"`
-	EngineMode     string        `json:"engine_mode,omitempty"` // "" inherits global
-	AIMode         string        `json:"ai_mode,omitempty"`     // off | advisory | block ("" = off)
+	EngineMode     string        `json:"engine_mode,omitempty"`     // "" inherits global
+	AIMode         string        `json:"ai_mode,omitempty"`         // off | advisory | block ("" = off)
+	TLSLeafSHA256  string        `json:"tls_leaf_sha256,omitempty"` // exact native TLS leaf for reviewed site generation
 	TLSCert        string        `json:"tls_cert,omitempty"`
 	TLSKey         string        `json:"tls_key,omitempty"`
 	TLSKeyProvider hsm.KeyConfig `json:"tls_key_provider,omitempty"`
@@ -179,17 +183,30 @@ type SiteConfig struct {
 	// Zero means: inherit the selected interface's IPv4/IPv6 prefix.
 	ManagePrefixLen int `json:"manage_prefix_len,omitempty"`
 	// PagePolicies are URL-scoped overrides managed from the Site Map.
-	PagePolicies []PagePolicy `json:"page_policies,omitempty"`
+	PagePolicies       []PagePolicy             `json:"page_policies,omitempty"`
+	TemporaryException *reviewException         `json:"temporary_exception,omitempty"`
+	RuleVersion        *siteRuleVersion         `json:"rule_version,omitempty"`
+	LoginObservation   *loginObservationConfig  `json:"login_observation,omitempty"`
+	SignalObservation  *signalObservationConfig `json:"signal_observation,omitempty"`
+	ThreatPolicy       *threatPolicyConfig      `json:"threat_policy,omitempty"`
+	CSRFContract       *csrfContractConfig      `json:"csrf_contract,omitempty"`
+	CookieContract     *cookieContractConfig    `json:"cookie_contract,omitempty"`
+	WebSocketProtocol  *websocketProtocolConfig `json:"websocket_protocol,omitempty"`
+	UploadPolicy       *uploadSitePolicy        `json:"upload_policy,omitempty"`
 }
 
 type Config struct {
-	Rules                   string `json:"rules"`
-	EngineMode              string `json:"engine_mode"`
-	RequestBodyLimit        int    `json:"request_body_limit"`
-	ReadTimeoutSec          int    `json:"read_timeout_sec"`
-	IdleTimeoutSec          int    `json:"idle_timeout_sec"`
-	BackendTimeoutSec       int    `json:"backend_timeout_sec"`
-	PassiveDiscoveryEnabled bool   `json:"passive_discovery_enabled"`
+	UploadScanning                *uploadScanningConfig `json:"upload_scanning,omitempty"`
+	SiteLifecycleVersion          int                   `json:"site_lifecycle_version,omitempty"`
+	RetiredSiteNames              []string              `json:"retired_site_names,omitempty"`
+	Rules                         string                `json:"rules"`
+	EngineMode                    string                `json:"engine_mode"`
+	RequestBodyLimit              int                   `json:"request_body_limit"`
+	ReadTimeoutSec                int                   `json:"read_timeout_sec"`
+	IdleTimeoutSec                int                   `json:"idle_timeout_sec"`
+	BackendTimeoutSec             int                   `json:"backend_timeout_sec"`
+	PassiveDiscoveryEnabled       bool                  `json:"passive_discovery_enabled"`
+	DurableSecurityHistoryIngress bool                  `json:"durable_security_history_ingress,omitempty"`
 	// TrustedProxyCIDRs controls which immediate network peers may supply the
 	// X-Forwarded-For chain used as the authoritative client address.
 	TrustedProxyCIDRs []string `json:"trusted_proxy_cidrs,omitempty"`
@@ -396,6 +413,30 @@ func validFieldName(v string) bool {
 // rule, or that rules files exist on disk. That's what lets you build a config
 // incrementally and save at every step. Full validate() still gates apply.
 func (c Config) validateDraft() error {
+	if err := validateUploadScanning(c); err != nil {
+		return err
+	}
+	if err := validateWebSocketProtocols(c); err != nil {
+		return err
+	}
+	if err := validateCookieContracts(c); err != nil {
+		return err
+	}
+	if err := validateCSRFContracts(c); err != nil {
+		return err
+	}
+	if err := validateThreatPolicies(c); err != nil {
+		return err
+	}
+	if err := validateSignalObservations(c); err != nil {
+		return err
+	}
+	if err := validateLoginObservations(c); err != nil {
+		return err
+	}
+	if err := validateListenerTimeouts(c.ReadTimeoutSec, c.IdleTimeoutSec, c.BackendTimeoutSec, true); err != nil {
+		return err
+	}
 	if c.EngineMode != "" && !validEngineMode(c.EngineMode, false) {
 		return fmt.Errorf("engine_mode must be On, DetectionOnly, or Off (got %q)", c.EngineMode)
 	}
@@ -406,6 +447,9 @@ func (c Config) validateDraft() error {
 		return err
 	}
 	if err := validateL7AbuseConfig(c.L7Abuse, c.TLSAcceleration); err != nil {
+		return err
+	}
+	if err := validateL7ConfigScopes(c); err != nil {
 		return err
 	}
 	if err := tlsfront.Validate(c.TLSAcceleration); err != nil {
@@ -491,6 +535,39 @@ func (c Config) validateDraft() error {
 }
 
 func (c Config) validate() error {
+	if err := validateHAExternalAdmission(c); err != nil {
+		return err
+	}
+	if err := validateUploadScanning(c); err != nil {
+		return err
+	}
+	if err := validateSiteLifecycleState(c); err != nil {
+		return err
+	}
+	if (c.Notify.DurableIngress || c.DurableSecurityHistoryIngress) && c.HA.Enabled {
+		return errors.New("durable ingress requires standalone mode")
+	}
+	if err := validateWebSocketProtocols(c); err != nil {
+		return err
+	}
+	if err := validateCookieContracts(c); err != nil {
+		return err
+	}
+	if err := validateCSRFContracts(c); err != nil {
+		return err
+	}
+	if err := validateThreatPolicies(c); err != nil {
+		return err
+	}
+	if err := validateSignalObservations(c); err != nil {
+		return err
+	}
+	if err := validateLoginObservations(c); err != nil {
+		return err
+	}
+	if err := validateRuleVersions(c); err != nil {
+		return err
+	}
 	if !validEngineMode(c.EngineMode, false) {
 		return fmt.Errorf("engine_mode must be On, DetectionOnly, or Off (got %q)", c.EngineMode)
 	}
@@ -503,6 +580,9 @@ func (c Config) validate() error {
 	if err := validateL7AbuseConfig(c.L7Abuse, c.TLSAcceleration); err != nil {
 		return err
 	}
+	if err := validateL7ConfigScopes(c); err != nil {
+		return err
+	}
 	if err := tlsfront.Validate(c.TLSAcceleration); err != nil {
 		return err
 	}
@@ -512,8 +592,8 @@ func (c Config) validate() error {
 	if err := vectoraccel.Validate(c.VectorAcceleration); err != nil {
 		return err
 	}
-	if c.ReadTimeoutSec < 1 || c.IdleTimeoutSec < 1 || c.BackendTimeoutSec < 1 {
-		return errors.New("timeouts must be >= 1 second")
+	if err := validateListenerTimeouts(c.ReadTimeoutSec, c.IdleTimeoutSec, c.BackendTimeoutSec, false); err != nil {
+		return err
 	}
 	if c.RequestBodyLimit < 0 {
 		return errors.New("request_body_limit must be >= 0")
@@ -652,6 +732,9 @@ func (c Config) validate() error {
 		if !validEngineMode(s.EngineMode, true) {
 			return fmt.Errorf("%s: engine_mode must be On, DetectionOnly, Off, or empty to inherit", where)
 		}
+		if err := s.TemporaryException.validate(); err != nil {
+			return fmt.Errorf("%s: %w", where, err)
+		}
 		if !validAIMode(s.AIMode) {
 			return fmt.Errorf("%s: ai_mode must be off, advisory, block, or empty", where)
 		}
@@ -705,7 +788,7 @@ func (c Config) validate() error {
 				if !validFieldName(fp.Name) {
 					return fmt.Errorf("%s: name must use only letters, digits, dot, underscore, or hyphen", fw)
 				}
-				key := fp.Source + ":" + fp.Name
+				key := fieldTarget(fp)
 				if fieldNames[key] {
 					return fmt.Errorf("%s: duplicate field %q", pw, fp.Name)
 				}
@@ -719,11 +802,8 @@ func (c Config) validate() error {
 				if err := validateFieldPattern(fp.AllowPattern); err != nil {
 					return fmt.Errorf("%s: allow_pattern: %w", fw, err)
 				}
-				if fp.MinLength < 0 || fp.MaxLength < 0 || fp.MaxLength > 1048576 {
-					return fmt.Errorf("%s: lengths must be between 0 and 1048576", fw)
-				}
-				if fp.MaxLength > 0 && fp.MinLength > fp.MaxLength {
-					return fmt.Errorf("%s: min_length cannot exceed max_length", fw)
+				if err := validateFieldLengths(fp); err != nil {
+					return fmt.Errorf("%s: %w", fw, err)
 				}
 				for _, rid := range fp.ExcludeRuleIDs {
 					if rid <= 0 {
@@ -835,6 +915,10 @@ func stageConfig(path string, c Config) (*stagedConfigWrite, error) {
 		return nil, err
 	}
 	b = append(b, '\n')
+	return stagePrivateConfigBytes(path, b)
+}
+
+func stagePrivateConfigBytes(path string, b []byte) (*stagedConfigWrite, error) {
 	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -1038,20 +1122,46 @@ func (lr *listenerRuntime) lookup(host string) *siteRuntime {
 }
 
 type runtimeState struct {
-	listeners  map[string]*listenerRuntime
-	pools      map[string]*poolRuntime
-	cfg        Config
-	builtAt    time.Time
-	cancel     context.CancelFunc // stops this runtime's health monitors
-	vector     *vectoraccel.Manager
-	l7Abuse    *l7AbuseController
-	hsmSigners []hsm.Signer
+	haAdmission          *haAdmissionEvidence
+	haAdmissionCommitted atomic.Bool
+	wsLifecycle          *wsLifecycle
+	auditScopeEpoch      *auditScopeEpoch
+	listeners            map[string]*listenerRuntime
+	pools                map[string]*poolRuntime
+	cfg                  Config
+	builtAt              time.Time
+	cancel               context.CancelFunc // stops this runtime's health monitors
+	vector               *vectoraccel.Manager
+	l7Abuse              *l7AbuseController
+	hsmSigners           []hsm.Signer
+	reviewExceptions     *exceptionActivation
+	ruleSnapshots        map[string]ruleSnapshot
+	loginObservers       map[string]*loginObserver
+	signalObservers      map[string]*signalObserver
+	threatObservers      map[string]*threatPolicyObserver
+	botObservers         map[string]*botObserver
+	csrfObservers        map[string]*csrfObserver
+	cookieObservers      map[string]*cookieObserver
 }
 
 func (rt *runtimeState) close() {
 	if rt == nil {
 		return
 	}
+	rt.wsLifecycle.drain(wsEndDrain)
+	for _, o := range rt.botObservers {
+		o.close()
+	}
+	for _, o := range rt.threatObservers {
+		o.close()
+	}
+	for _, o := range rt.signalObservers {
+		o.close()
+	}
+	for _, o := range rt.loginObservers {
+		o.close()
+	}
+	rt.reviewExceptions.revoke()
 	if rt.cancel != nil {
 		rt.cancel()
 	}
@@ -1071,10 +1181,12 @@ func (rt *runtimeState) close() {
 }
 
 type server struct {
+	wsAudit             atomic.Pointer[auditLog]
 	applyMu             sync.Mutex
 	rt                  atomic.Pointer[runtimeState]
 	matches             *matchRing
 	access              *accessRing
+	securityHistory     *securityHistory
 	maps                *siteMaps
 	signals             *signalStore
 	ai                  *aiEngine
@@ -1104,33 +1216,65 @@ type server struct {
 	draining            atomic.Bool
 	log                 *slog.Logger
 	configPath          string
+	adminListen         string
+	adminTLS            bool
 	tlsBrowseRoot       string
 	tlsFrontend         *tlsFrontendPublisher
 	tlsTickets          *tlsSessionTicketManager
 	bootCfg             Config
 	dashboard           *owiConnector
+	scanner             *scannerAdapter // immutable local startup scanner, nil when OFF
+	uploadGate          *uploadScanGate // immutable eligible-site startup gate, nil when scanner OFF
 }
 
-// restartPending is retained for API compatibility but is always false now:
-// data-plane listeners are opened/closed live on apply (see listenerManager),
-// so changing a listen address or flipping HTTP<->TLS no longer needs a restart.
+// Listener address/protocol changes reconcile live; immutable bound-server
+// deadline changes require an explicit restart/rebind to become effective.
 func (s *server) restartPending(cfg Config) bool {
-	return false
+	return s.listenMgr.timeoutsPending(cfg)
 }
 
 func (s *server) apply(cfg Config) error {
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
-	return s.applyEx(cfg, false)
+	if s.rt.Load() != nil {
+		return errors.New("runtime reload requires authorized policy transaction")
+	}
+	var startupOff []*uploadRequestDrain
+	for _, row := range uploadPolicyInventory(cfg) {
+		if row.Policy.Mode != "OFF" {
+			continue
+		}
+		g := s.uploadGate.forSite(row.Site)
+		if g == nil || g.drain == nil || !g.drain.hold() {
+			return errors.New("upload OFF startup admission unavailable")
+		}
+		startupOff = append(startupOff, g.drain)
+	}
+	if err := s.applyEx(cfg, false); err != nil {
+		return err
+	}
+	if len(startupOff) != 0 && s.confirmUploadOffStartup(cfg) {
+		releaseUploadDrains(startupOff)
+	}
+	if rt := s.rt.Load(); rt != nil && rt.haAdmission != nil && s.confirmHAStartupAdmission(rt) {
+		rt.haAdmissionCommitted.Store(true)
+	}
+	return nil
 }
 
 // applyEx applies config; when fromSync is true the change originated from the
 // HA peer, so we don't push it back (loop guard).
-func (s *server) applyEx(cfg Config, fromSync bool) error {
+func (s *server) applyEx(cfg Config, fromSync bool, activation ...*exceptionActivation) error {
+	return s.applyExWithRulePins(cfg, fromSync, nil, activation...)
+}
+func (s *server) applyExWithRulePins(cfg Config, fromSync bool, pins map[string]ruleSnapshot, activation ...*exceptionActivation) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	rt, err := s.buildRuntime(cfg)
+	if cfg.DurableSecurityHistoryIngress && s.securityHistory == nil {
+		return errors.New("durable history store unavailable")
+	}
+	rt, err := s.buildRuntimeWithRulePins(cfg, pins, activation...)
 	if err != nil {
 		return err
 	}
@@ -1237,12 +1381,20 @@ func (s *server) applyEx(cfg Config, fromSync bool) error {
 		}
 	}
 
+	// Bind incident state before publishing the new runtime. Retired request stamps are refused.
+	s.notify.configureIncidentRuntime(cfg, rt.auditScopeEpoch, time.Time{})
+	// Fence old WebSocket admission and close old tunnels before publishing replacement.
+	if old := s.rt.Load(); old != nil {
+		old.wsLifecycle.drain(wsEndDrain)
+	}
+	if s.securityHistory != nil {
+		s.securityHistory.syncIngress.Store(cfg.DurableSecurityHistoryIngress)
+	}
 	old := s.rt.Swap(rt)
 	if old != nil {
 		old.close()
 	}
 	s.ai.configure(cfg.AI)
-	s.notify.configure(cfg.Notify)
 	s.ha.configure(cfg.HA)
 	s.syslog.configure(cfg.Syslog)
 	_ = fromSync // loop prevention is handled by applyPersisted after durable commit.
@@ -1264,12 +1416,36 @@ func (s *server) applyPersisted(cfg Config, fromSync bool) error {
 // lock across stage -> live reconcile -> rename -> HA enqueue prevents a second
 // mutation from rolling back or publishing across the first transaction.
 func (s *server) applyPersistedLocked(cfg Config, fromSync bool) error {
+	return errors.New("direct config mutation requires authorized policy transaction")
+}
+
+// Only the reviewed decision handler may call this transaction under applyMu.
+func (s *server) applyReviewedPersistedLocked(cfg Config, activation ...*exceptionActivation) error {
+	return s.applyReviewedPersistedWithPeerLocked(cfg, false, activation...)
+}
+
+// Only the dedicated sender/receiver journal paths may call this entry,
+// while holding Apply and the existing review journal lock.
+func (s *server) applyHAPeerReviewedLocked(cfg Config, activation ...*exceptionActivation) error {
+	old := s.rt.Load()
+	if old == nil || !haPeerLaneConfig(cfg.HA) || !haPeerPolicyOnly(old.cfg, cfg) {
+		return errors.New("HA peer mutation not admitted")
+	}
+	return s.applyReviewedPersistedWithPeerLocked(cfg, true, activation...)
+}
+
+func (s *server) applyReviewedPersistedWithPeerLocked(cfg Config, peerAdmitted bool, activation ...*exceptionActivation) error {
+	if cfg.HA.Enabled && cfg.HA.SyncConfig && !peerAdmitted {
+		return errors.New("HA policy replication unavailable")
+	}
 	if cfg.Notify.ClearWebhook {
-		cfg.Notify.WebhookURL = ""
-		cfg.Notify.ClearWebhook = false
+		return errors.New("unresolved configuration intent")
 	}
 	if err := cfg.validate(); err != nil {
 		return err
+	}
+	if old := s.rt.Load(); old != nil && !s.uploadModeChangesQuiesced(old.cfg, cfg) {
+		return errors.New("upload mode change requires quiesced site admission")
 	}
 	staged, err := stageConfig(s.configPath, cfg)
 	if err != nil {
@@ -1280,22 +1456,54 @@ func (s *server) applyPersistedLocked(cfg Config, fromSync bool) error {
 	if old := s.rt.Load(); old != nil {
 		oldCfg = old.cfg
 	}
-	if err := s.applyEx(cfg, fromSync); err != nil {
+	// A new reviewed runtime never silently carries over a temporary grant.
+	if old := s.rt.Load(); old != nil {
+		old.reviewExceptions.revoke()
+	}
+	// A rule-only batch rebuilds the whole runtime. Bind every site's loaded
+	// rule bytes, including unchanged legacy sites, to avoid accidental rollout.
+	var targetPins, rollbackPins map[string]ruleSnapshot
+	ruleBatch := false
+	if old := s.rt.Load(); old != nil {
+		ruleBatch = ruleVersionsChanged(old.cfg, cfg)
+		// An isolated policy inventory change is not a rule rollout. Still
+		// pin every site's loaded rule bytes through rebuild and rollback.
+		if peerAdmitted || ruleBatch || len(old.cfg.Policies) != len(cfg.Policies) || reviewedRuntimeSettingsChanged(old.cfg, cfg) || reviewAdminOnlyChanged(old.cfg, cfg) || scopedDenyChanged(old.cfg, cfg) {
+			targetPins, rollbackPins, err = ruleTransitionPins(old, cfg)
+		}
+		if err == nil && ruleBatch {
+			if healthErr := checkRuleBatchHealth(old, cfg); healthErr != nil {
+				err = fmt.Errorf("%w: before apply: %v", errRuleBatchHealth, healthErr)
+			}
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err := s.reviewedListenerBoundary(oldCfg, cfg); err != nil {
+		return err
+	}
+	if err := s.applyExWithRulePins(cfg, true, targetPins, activation...); err != nil {
 		return err
 	}
 	committed, err := staged.commit()
 	if err != nil && !committed {
-		if rbErr := s.applyEx(oldCfg, true); rbErr != nil {
+		if rbErr := s.applyExWithRulePins(oldCfg, true, rollbackPins); rbErr != nil {
 			return fmt.Errorf("persist config: %v; live rollback also failed: %v", err, rbErr)
 		}
 		return fmt.Errorf("persist config: %w", err)
 	}
 	if err != nil && committed {
-		s.log.Warn("config renamed but directory fsync failed", "err", err)
+		return fmt.Errorf("config renamed but directory fsync failed: %w", err)
 	}
-	if !fromSync {
-		s.ha.pushConfig(cfg)
+	// After durable publication a fresh health failure is intentionally an
+	// unresolved intent, not a fabricated successful batch or auto-rollback.
+	if ruleBatch {
+		if err := checkRuleBatchHealth(s.rt.Load(), cfg); err != nil {
+			return fmt.Errorf("%w: after commit: %v", errRuleBatchHealth, err)
+		}
 	}
+
 	return nil
 }
 
@@ -1337,8 +1545,63 @@ func (s *server) mutatePersisted(fromSync bool, mutate func(*Config) error) (Con
 	return cfg, nil
 }
 
-func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
-	l7Abuse := newL7AbuseController(cfg.L7Abuse)
+func (c Config) reviewExceptionRuntimeAllowed() bool {
+	return vectoraccel.Effective(c.VectorAcceleration).Mode == vectoraccel.ModeOff
+}
+
+func (s *server) buildRuntime(cfg Config, activation ...*exceptionActivation) (*runtimeState, error) {
+	return s.buildRuntimeWithRulePins(cfg, nil, activation...)
+}
+func (s *server) buildRuntimeWithRulePins(cfg Config, pins map[string]ruleSnapshot, activation ...*exceptionActivation) (*runtimeState, error) {
+	if (s.bootCfg.HA.RequireExternalAdmission || cfg.HA.RequireExternalAdmission) && cfg.HA != s.bootCfg.HA {
+		return nil, errors.New("external HA admission binding requires restart")
+	}
+	if err := validateHAExternalAdmission(cfg); err != nil {
+		return nil, err
+	}
+	if err := s.uploadStartupBoundary(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateWebSocketProtocols(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateCookieContracts(cfg); err != nil {
+		return nil, err
+	}
+	if err := validateCSRFContracts(cfg); err != nil {
+		return nil, err
+	}
+	// An immutable startup binding may not silently disappear on reload or
+	// enable AI transmission on the protected site.
+	if g := s.uploadGate; g != nil {
+		if g.scanner != s.scanner || !g.scanner.configured() || g.slot == nil || g.failure == nil {
+			return nil, errors.New("invalid upload gate binding")
+		}
+		found := 0
+		for _, site := range cfg.Sites {
+			if g.matches(site.Name) {
+				found++
+				if site.AIMode != "" && site.AIMode != "off" {
+					return nil, errors.New("upload gate requires AI off on protected site")
+				}
+			}
+		}
+		if found != len(g.siteNames()) {
+			return nil, errors.New("upload gate site binding missing or ambiguous")
+		}
+	}
+	var grants *exceptionActivation
+	if len(activation) == 1 {
+		grants = activation[0]
+	}
+	if grants != nil && len(grants.leases) > 0 && !cfg.reviewExceptionRuntimeAllowed() {
+		return nil, errors.New("temporary exceptions require vector acceleration off")
+	}
+	sites, tlsListeners := l7ConfiguredScopes(cfg)
+	l7Abuse, err := newL7AbuseController(cfg.L7Abuse, sites, tlsListeners)
+	if err != nil {
+		return nil, err
+	}
 	cidrEngine, err := newCIDRPolicyEngine(cfg.CIDRPolicy)
 	if err != nil {
 		return nil, err
@@ -1354,14 +1617,25 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 		cancel()
 		return nil, fmt.Errorf("vector acceleration: %w", err)
 	}
+	historyEpoch, _ := newDeliveryEventID()
 	rt := &runtimeState{
-		listeners: map[string]*listenerRuntime{},
-		pools:     map[string]*poolRuntime{},
-		cfg:       cfg,
-		builtAt:   time.Now(),
-		cancel:    cancel,
-		vector:    vectorMgr,
-		l7Abuse:   l7Abuse,
+		auditScopeEpoch:  &auditScopeEpoch{marker: 1, id: historyEpoch},
+		wsLifecycle:      newWSLifecycle(historyEpoch, &s.wsAudit),
+		listeners:        map[string]*listenerRuntime{},
+		pools:            map[string]*poolRuntime{},
+		cfg:              cfg,
+		builtAt:          time.Now(),
+		cancel:           cancel,
+		vector:           vectorMgr,
+		l7Abuse:          l7Abuse,
+		reviewExceptions: grants,
+		ruleSnapshots:    map[string]ruleSnapshot{},
+		loginObservers:   map[string]*loginObserver{},
+		signalObservers:  map[string]*signalObserver{},
+		threatObservers:  map[string]*threatPolicyObserver{},
+		botObservers:     map[string]*botObserver{},
+		csrfObservers:    map[string]*csrfObserver{},
+		cookieObservers:  map[string]*cookieObserver{},
 	}
 
 	nodeHost := map[string]string{}
@@ -1400,18 +1674,72 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 	}
 
 	// Build sites onto their listeners.
+	capturedBytes := 0
+	legacyRules := map[string]*ruleSnapshot{}
 	for _, sc := range cfg.Sites {
 		mode := sc.EngineMode
 		if mode == "" {
 			mode = cfg.EngineMode
 		}
 		policy := policyByName[sc.Policy]
-		vectorPlan, err := vectorMgr.BuildSite(sc.Name, policy.RulesPath)
+		var snapshot *ruleSnapshot
+		if sc.RuleVersion != nil {
+			if !validRuleVersion(sc.RuleVersion) {
+				rt.close()
+				return nil, errors.New("invalid managed rule version")
+			}
+			snapshot = &sc.RuleVersion.Current
+		} else {
+			var found bool
+			snapshot, found = legacyRules[policy.RulesPath]
+			if !found {
+				snapshot = captureEffectiveRules(policy.RulesPath)
+				legacyRules[policy.RulesPath] = snapshot
+			}
+		}
+		if pins != nil {
+			expected, ok := pins[sc.Name]
+			if !ok || snapshot == nil || *snapshot != expected {
+				rt.close()
+				return nil, errors.New("rule bytes changed during batch runtime construction")
+			}
+		}
+		if snapshot != nil {
+			capturedBytes += len(snapshot.Text)
+			if capturedBytes > ruleVersionMaxTotal && sc.RuleVersion == nil && pins == nil {
+				snapshot = nil
+			}
+		}
+		var vectorPlan *vectoraccel.SitePlan
+		var err error
+		var snapshotText []string
+		context := policyDirectives(policy, mode) + pagePolicyDirectives(sc.PagePolicies)
+		if snapshot != nil {
+			snapshotText = []string{snapshot.Text}
+			vectorText := snapshot.Text
+			if rulebundle.Is(snapshot.Text) {
+				b, e := rulebundle.Decode(snapshot.Text)
+				if e != nil {
+					rt.close()
+					return nil, errors.New("invalid captured rule bundle")
+				}
+				vectorText, e = b.VectorText()
+				if e != nil {
+					rt.close()
+					return nil, errors.New("ambiguous bundled vector rule expansion")
+				}
+				context += "\nrule-bundle-sha256=" + snapshot.SHA
+			}
+			vectorPlan, err = vectorMgr.BuildSiteForRuntimeSnapshot(sc.Name, vectorText, context)
+			rt.ruleSnapshots[sc.Name] = *snapshot
+		} else {
+			vectorPlan, err = vectorMgr.BuildSiteForRuntime(sc.Name, policy.RulesPath, context)
+		}
 		if err != nil {
 			rt.close()
 			return nil, fmt.Errorf("site %q: vector acceleration: %w", sc.Name, err)
 		}
-		waf, err := s.buildWAF(policy, sc.PagePolicies, mode, sc.AIMode, sc.Name, vectorPlan.ControlDirectives())
+		waf, err := s.buildWAF(policy, sc.PagePolicies, mode, sc.AIMode, sc.Name, vectorPlan.ControlDirectives(), snapshotText...)
 		if err != nil {
 			rt.close()
 			return nil, fmt.Errorf("site %q: %w", sc.Name, err)
@@ -1419,12 +1747,75 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 		waf = observeCorazaWAF(waf, vectorPlan)
 		pool := rt.pools[sc.Pool]
 		siteName := sc.Name
+		siteUploadGate := runtimeUploadGate(s.uploadGate.forSite(siteName), sc.UploadPolicy)
 		record := func(method, path, rawQuery, contentType string, code int, fields []DiscoveredField, meta apiObservationMeta) {
 			s.observeRequest(siteName, method, path, rawQuery, contentType, code, fields, meta)
 		}
-		proxyHandler := vectoraccel.StripEgress(buildProxy(pool, sc, cfg, s.log, record))
-		baseHandler := txhttp.WrapHandler(waf, proxyHandler)
-		baseHandler = vectorPlan.Wrap(baseHandler)
+		var login *loginObserver
+		if sc.LoginObservation != nil {
+			login = newLoginObserver(sc.Name, *sc.LoginObservation)
+			rt.loginObservers[sc.Name] = login
+		}
+		var csrf *csrfObserver
+		if sc.CSRFContract != nil {
+			csrf = newCSRFObserver(sc.Name, sc.CSRFContract)
+			if sc.CSRFContract.Mode == "ENFORCE" {
+				if s.uploadGate.matches(siteName) {
+					rt.close()
+					return nil, errors.New("CSRF enforcement and upload gate co-binding not qualified")
+				}
+				v, err := newCSRFTokenVerifier(sc.Name, sc.CSRFContract)
+				if err != nil {
+					rt.close()
+					return nil, err
+				}
+				csrf.verifier = v
+			}
+			rt.csrfObservers[sc.Name] = csrf
+		}
+		if sc.WebSocketProtocol != nil && s.uploadGate.matches(siteName) {
+			rt.close()
+			return nil, errors.New("websocket and upload gate co-binding not qualified")
+		}
+		proxy := buildProxy(pool, sc, cfg, s.log, record, login)
+		var proxyTarget http.Handler = proxy
+		if sc.CookieContract != nil {
+			if sc.CookieContract.Mode == "ENFORCE" && s.uploadGate.matches(siteName) {
+				rt.close()
+				return nil, errors.New("cookie integrity and upload gate co-binding not qualified")
+			}
+			observer := newCookieObserver(sc.Name, sc.CookieContract)
+			rt.cookieObservers[sc.Name] = observer
+			proxyTarget = observer.bindProxy(proxy)
+		}
+		var proxyHandler http.Handler = vectoraccel.StripEgress(wsBindProxy(ctx, sc.WebSocketProtocol, proxy, proxyTarget, wsGovernanceBinding{lifecycle: rt.wsLifecycle, site: sc.Name, shutdown: &s.draining}))
+		if csrf != nil && csrf.verifier != nil {
+			proxyHandler = csrf.verifier.forward(proxyHandler)
+		}
+		if g := siteUploadGate; g != nil {
+			proxyHandler = g.forward(proxyHandler)
+		}
+		if login != nil {
+			proxyHandler = login.wrap(proxyHandler)
+		}
+		if sc.SignalObservation != nil && sc.SignalObservation.Challenge != nil {
+			proxyHandler = observationChallengeWrap(proxyHandler)
+		}
+		var baseHandler http.Handler = vectorPlan.Wrap(txhttp.WrapHandler(waf, proxyHandler))
+		if grants.matches(sc.Name, sc.TemporaryException) {
+			e := sc.TemporaryException
+			if mode != "On" || e.validate() != nil {
+				rt.close()
+				return nil, errors.New("temporary exception requires enforced baseline")
+			}
+			pages := append(append([]PagePolicy(nil), sc.PagePolicies...), PagePolicy{Path: e.Path, Match: "exact", ExcludeTargets: []PageExcludeTarget{{RuleID: e.RuleID, Target: e.Target}}})
+			exceptionWAF, err := s.buildWAF(policy, pages, mode, sc.AIMode, sc.Name, "", snapshotText...)
+			if err != nil {
+				rt.close()
+				return nil, fmt.Errorf("site %q temporary exception: %w", sc.Name, err)
+			}
+			baseHandler = grants.wrap(sc.Name, baseHandler, txhttp.WrapHandler(observeCorazaWAF(exceptionWAF, nil), proxyHandler))
+		}
 		aiHandler := s.ai.wrap(sc, baseHandler)
 		passiveHandler := passiveDiscoveryWrap(cfg.PassiveDiscoveryEnabled, aiHandler)
 		positiveHandler := passiveHandler
@@ -1460,6 +1851,9 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 		if s.identity != nil {
 			handler = s.identity.wrap(siteName, handler)
 		}
+		if g := siteUploadGate; g != nil {
+			handler = g.capture(handler)
+		}
 		if l7Abuse != nil {
 			handler = l7Abuse.wrap(siteName, handler)
 		}
@@ -1468,11 +1862,46 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 		}
 		handler = vectoraccel.SanitizeIngress(handler)
 		handler = correlationWrap(handler)
-		handler = debugEvidenceWrap(s.debug, sc.Name, handler)
+		if !s.uploadGate.matches(siteName) {
+			handler = debugEvidenceWrap(s.debug, sc.Name, handler)
+		}
+		_, auditBinding, _ := siteScopeBinding(cfg, sc.Name)
+		handler = s.logWrap(sc.Name, handler, auditScopeStamp{auditBinding, rt.auditScopeEpoch})
+		var threat *threatPolicyObserver
+		if sc.ThreatPolicy != nil {
+			threat = newThreatPolicyObserver(ctx, sc.Name, sc.ThreatPolicy)
+			rt.threatObservers[sc.Name] = threat
+		}
+		if sc.SignalObservation != nil {
+			if sc.SignalObservation.Bot != nil {
+				b := newBotObserver(sc, threat)
+				rt.botObservers[sc.Name] = b
+				handler = b.wrap(handler)
+			}
+			observer := newSignalObserver(sc)
+			rt.signalObservers[sc.Name] = observer
+			handler = observer.wrap(handler)
+		}
+		if threat != nil {
+			handler = threat.wrap(handler)
+		}
+		if csrf != nil {
+			if csrf.verifier != nil {
+				handler = csrf.verifier.capture(handler)
+			}
+			handler = csrf.wrap(handler)
+		}
 		sr := &siteRuntime{
-			handler: clientIPs.wrap(s.logWrap(sc.Name, handler)),
+			handler: clientIPs.wrap(wsIngress(sc.WebSocketProtocol, handler)),
 			cfg:     sc,
 			mode:    mode,
+		}
+		if g := s.uploadGate.forSite(siteName); g != nil {
+			if g.drain == nil {
+				rt.close()
+				return nil, errors.New("upload admission tracker unavailable")
+			}
+			sr.handler = g.drain.wrap(func() bool { return s.rt.Load() == rt }, sr.handler)
 		}
 		if sc.TLSCert != "" {
 			if sc.TLSKeyProvider.Configured() {
@@ -1484,7 +1913,25 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 				rt.hsmSigners = append(rt.hsmSigners, signer)
 				sr.cert = cert
 			} else {
-				cert, err := tls.LoadX509KeyPair(sc.TLSCert, sc.TLSKey)
+				var cert tls.Certificate
+				var err error
+				if sc.TLSLeafSHA256 != "" {
+					root, e := os.OpenRoot("/etc/waf")
+					if e != nil {
+						rt.close()
+						return nil, e
+					}
+					cert, err = lifecycleTLSLoad(root, sc)
+					root.Close()
+					if err == nil {
+						pin, e := lifecycleTLSLeaf(cert, sc.Hostnames, time.Now())
+						if e != nil || pin != sc.TLSLeafSHA256 {
+							err = errors.New("reviewed TLS leaf identity refused")
+						}
+					}
+				} else {
+					cert, err = tls.LoadX509KeyPair(sc.TLSCert, sc.TLSKey)
+				}
 				if err != nil {
 					rt.close()
 					return nil, fmt.Errorf("site %q: tls: %w", sc.Name, err)
@@ -1523,6 +1970,14 @@ func (s *server) buildRuntime(cfg Config) (*runtimeState, error) {
 				lr.exact[key] = sr
 			}
 		}
+	}
+	if cfg.HA.RequireExternalAdmission {
+		evidence, err := buildHAAdmissionEvidence(rt, s.tlsTickets, time.Now())
+		if err != nil {
+			rt.close()
+			return nil, err
+		}
+		rt.haAdmission = evidence
 	}
 	return rt, nil
 }
@@ -1664,18 +2119,7 @@ func (s *server) observeRequest(site, method, path, rawQuery, contentType string
 	if s.signals != nil {
 		s.signals.noteRequestShape(site, path, method, rawQuery, contentType, fields)
 	}
-	if s.apiOps != nil {
-		op := s.apiOps.note(site, meta.Host, method, path, contentType, meta.AuthScheme, code)
-		if op.ID != "" && (s.schema != nil || s.objectLocators != nil) {
-			samples := collectSchemaSamplesFromObservation(path, rawQuery, contentType, meta)
-			if s.schema != nil {
-				s.schema.note(op, samples)
-			}
-			if s.objectLocators != nil {
-				s.objectLocators.noteObservation(op, samples)
-			}
-		}
-	}
+	noteOperationReferences(s.apiOps, s.schema, s.objectLocators, site, method, path, rawQuery, contentType, code, meta)
 }
 
 func (s *server) observeMatch(site, path string, ruleID int, client, severity string) {
@@ -1688,17 +2132,22 @@ func (s *server) observeMatch(site, path string, ruleID int, client, severity st
 	}
 }
 
-func (s *server) logWrap(siteName string, next http.Handler) http.Handler {
+func (s *server) logWrap(siteName string, next http.Handler, binding ...auditScopeStamp) http.Handler {
+	var auditBinding auditScopeStamp
+	if len(binding) == 1 {
+		auditBinding = binding[0]
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sw := &statusRecorder{ResponseWriter: w, code: 200}
 		r, signals := requestAttackSignals(r)
 		next.ServeHTTP(sw, r)
 		// One observation per request: blocked requests count as blocks, other
 		// requests by their highest matched rule severity.
+		var incidentID string
 		if blocked, severity := signals.snapshot(); blocked {
-			s.notify.observeAttack(siteName, "block", "", time.Now().UTC())
+			incidentID = s.notify.observeAttack(siteName, "block", "", time.Time{}, auditBinding)
 		} else if severity != "" {
-			s.notify.observeAttack(siteName, "match", severity, time.Now().UTC())
+			incidentID = s.notify.observeAttack(siteName, "match", severity, time.Time{}, auditBinding)
 		}
 		// metrics: count the request, approximate in/out bytes
 		s.metrics.addReq()
@@ -1708,57 +2157,94 @@ func (s *server) logWrap(siteName string, next http.Handler) http.Handler {
 		s.metrics.addOut(sw.nbytes)
 		client := clientIP(r)
 		rec := accessRec{
-			At:     time.Now(),
-			Site:   siteName,
-			Client: client,
-			Method: r.Method,
-			Path:   r.URL.Path,
-			Status: sw.code,
+			AuditSiteBinding: auditBinding.binding,
+			AuditSiteEpoch:   auditBinding.epoch,
+			Audit:            signals.auditEvidence(incidentID),
+			At:               time.Now(),
+			Site:             siteName,
+			Client:           client,
+			Method:           r.Method,
+			Path:             r.URL.Path,
+			Status:           sw.code,
+		}
+		if validDeliveryEventID(rec.Audit.RequestID) {
+			rec.historyAdmission = &historyAdmissionObservation{}
 		}
 		s.access.add(rec)
+		s.securityHistory.recordAccess(rec)
 		s.syslog.forwardAccess(rec)
 	})
 }
 
-func (s *server) buildWAF(policy PolicyConfig, pages []PagePolicy, mode, aiMode, siteName, vectorControl string) (coraza.WAF, error) {
+func (s *server) buildWAF(policy PolicyConfig, pages []PagePolicy, mode, aiMode, siteName, vectorControl string, snapshot ...string) (coraza.WAF, error) {
 	// Load directives from an absolute path (e.g. /etc/waf/coraza.conf) using
 	// Coraza's default OS filesystem, which resolves absolute paths and their
 	// absolute Include lines (the CRS files). Do NOT set WithRootFS(os.DirFS("/")):
 	// os.DirFS follows io/fs rules that reject any leading slash as
 	// "invalid argument", which breaks both this file and its CRS includes.
-	wc := coraza.NewWAFConfig().
-		WithDirectives(vectorControl).
-		WithDirectivesFromFile(policy.RulesPath).
-		WithErrorCallback(func(rule types.MatchedRule) {
-			matchAt := time.Now().UTC()
-			rec := matchRec{
-				OccurredAt: matchAt.Format(time.RFC3339Nano),
-				Time:       matchAt.Format("15:04:05"),
-				Site:       siteName,
-				RuleID:     rule.Rule().ID(),
-				Severity:   rule.Rule().Severity().String(),
-				Phase:      int(rule.Rule().Phase()),
-				Client:     rule.ClientIPAddress(),
-				URI:        rule.URI(),
-				Msg:        rule.Message(),
-				Data:       rule.Data(),
-			}
-			s.matches.add(rec)
-			s.observeMatch(siteName, rec.URI, rec.RuleID, rec.Client, rec.Severity)
-			s.syslog.forwardMatch(rec)
-			if s.matchLogs != nil {
-				s.matchLogs.enqueue(rec)
-			}
-			if s.dashboard != nil {
-				s.dashboard.noteWAFMatch(rec, matchAt)
-			}
-			// Join the match to the live request so DetectionOnly analysis gets
-			// method/query/headers/body as well as the rule and matched value.
+	wc := coraza.NewWAFConfig().WithDirectives(vectorControl)
+	var frozen *rulebundle.Filesystem
+	if len(snapshot) == 1 && rulebundle.Is(snapshot[0]) {
+		b, err := rulebundle.Decode(snapshot[0])
+		if err != nil {
+			return nil, err
+		}
+		frozen = b.FS()
+		wc = wc.WithRootFS(frozen).WithDirectivesFromFile(b.Entry)
+	} else if len(snapshot) == 1 {
+		wc = wc.WithDirectives(snapshot[0])
+	} else {
+		wc = wc.WithDirectivesFromFile(policy.RulesPath)
+	}
+	wc = wc.WithErrorCallback(func(rule types.MatchedRule) {
+		matchAt := time.Now().UTC()
+		rec := matchRec{
+			OccurredAt: matchAt.Format(time.RFC3339Nano),
+			Time:       matchAt.Format("15:04:05"),
+			Site:       siteName,
+			RuleID:     rule.Rule().ID(),
+			Severity:   rule.Rule().Severity().String(),
+			Phase:      int(rule.Rule().Phase()),
+			Client:     rule.ClientIPAddress(),
+			URI:        rule.URI(),
+			Msg:        rule.Message(),
+			Data:       rule.Data(),
+		}
+		if s.uploadGate.matches(siteName) {
+			// Do not expose upload bytes through Coraza match details.
+			rec.Data = ""
+			rec.Msg = ""
+		}
+		s.matches.add(rec)
+		s.observeMatch(siteName, rec.URI, rec.RuleID, rec.Client, rec.Severity)
+		s.syslog.forwardMatch(rec)
+		if s.matchLogs != nil {
+			s.matchLogs.enqueue(rec)
+		}
+		if s.dashboard != nil {
+			s.dashboard.noteWAFMatch(rec, matchAt)
+		}
+		// Join the match to the live request so DetectionOnly analysis gets
+		// method/query/headers/body as well as the rule and matched value.
+		if !s.uploadGate.matches(siteName) {
 			s.ai.enqueueMatch(siteName, aiMode, rec.Client, rec.URI, rec.RuleID, rec.Data)
-		})
+		}
+	})
 
 	wc = wc.WithDirectives(policyDirectives(policy, mode) + pagePolicyDirectives(pages))
-	return coraza.NewWAF(wc)
+	waf, err := coraza.NewWAF(wc)
+	if err != nil {
+		return nil, err
+	}
+	if frozen != nil {
+		if err = frozen.Check(); err != nil {
+			if c, ok := waf.(interface{ Close() error }); ok {
+				_ = c.Close()
+			}
+			return nil, err
+		}
+	}
+	return waf, nil
 }
 
 // pagePolicyDirectives compiles URL-scoped page policies into path-gated
@@ -1815,12 +2301,6 @@ func pagePolicyDirectives(pages []PagePolicy) string {
 			}
 			fmt.Fprintf(&acts, ",ctl:ruleRemoveTargetById=%d;%s", et.RuleID, t)
 		}
-		for _, fp := range pp.Fields {
-			target := fieldTarget(fp)
-			for _, rid := range sanitizeIDs(fp.ExcludeRuleIDs) {
-				fmt.Fprintf(&acts, ",ctl:ruleRemoveTargetById=%d;%s", rid, target)
-			}
-		}
 		if pp.ParanoiaLevel >= 1 && pp.ParanoiaLevel <= 4 {
 			fmt.Fprintf(&acts, ",setvar:tx.paranoia_level=%d,setvar:tx.blocking_paranoia_level=%d,setvar:tx.detection_paranoia_level=%d",
 				pp.ParanoiaLevel, pp.ParanoiaLevel, pp.ParanoiaLevel)
@@ -1834,18 +2314,61 @@ func pagePolicyDirectives(pages []PagePolicy) string {
 			id++
 		}
 
+		// Field exceptions must use the same method scope as validation. Keep
+		// page-wide controls above unchanged; execute field target removals
+		// only on the terminal link of a path+method chain in phase 1.
+		methods := policyMethods(pp)
+		if len(methods) == 0 {
+			continue // invalid explicit methods must never broaden exceptions
+		}
+		methodRX := "^(?:" + strings.Join(methods, "|") + ")$"
+		var fieldActs strings.Builder
+		for _, fp := range pp.Fields {
+			for _, rid := range sanitizeIDs(fp.ExcludeRuleIDs) {
+				fmt.Fprintf(&fieldActs, ",ctl:ruleRemoveTargetById=%d;%s", rid, fieldTarget(fp))
+			}
+		}
+		if fieldActs.Len() > 0 {
+			fmt.Fprintf(&b, "SecRule REQUEST_FILENAME \"%s %s\" \"id:%d,phase:1,pass,nolog,chain\"\n", op, path, id)
+			fmt.Fprintf(&b, " SecRule REQUEST_METHOD \"@rx %s\" \"t:none%s\"\n", methodRX, fieldActs.String())
+			id++
+		}
+
+		// A partial argument collection must not be treated as a successful field
+		// validation. Keep this guard inside the same page and method scope.
+		if len(pp.Fields) > 0 {
+			fmt.Fprintf(&b, "SecRule REQUEST_FILENAME \"%s %s\" \"id:%d,phase:2,deny,status:400,log,t:none,msg:'field policy parse incomplete',chain\"\n", op, path, id)
+			fmt.Fprintf(&b, " SecRule REQUEST_METHOD \"@rx %s\" \"t:none,chain\"\n", methodRX)
+			b.WriteString("  SecRule REQBODY_ERROR|INBOUND_DATA_ERROR|ARGUMENTS_LIMIT_REACHED|MULTIPART_STRICT_ERROR \"@gt 0\" \"t:none\"\n")
+			id++
+		}
+
 		// Field validation runs in phase 2, after URL-encoded, multipart, and
 		// supported structured request bodies have been parsed into ARGS.
 		for _, fp := range pp.Fields {
-			methods := policyMethods(pp)
 			variable := fieldTarget(fp)
-			methodRX := "^(?:" + strings.Join(methods, "|") + ")$"
 			if fp.Required {
 				fmt.Fprintf(&b, "SecRule REQUEST_FILENAME \"%s %s\" \"id:%d,phase:2,deny,status:403,log,msg:'required field missing: %s',chain\"\n",
 					op, path, id, fp.Name)
 				fmt.Fprintf(&b, " SecRule REQUEST_METHOD \"@rx %s\" \"chain\"\n", methodRX)
 				fmt.Fprintf(&b, "  SecRule &%s \"@eq 0\"\n", variable)
 				id++
+			}
+			if minLen, maxLen, enabled := fieldLengthBounds(fp); enabled {
+				// Numeric comparisons avoid RE2's repeat ceiling and regex programs
+				// proportional to configured limits. Compare each decoded value.
+				for _, bound := range []struct {
+					operator string
+					value    int
+				}{{"@lt", minLen}, {"@gt", maxLen}} {
+					if bound.operator == "@lt" && bound.value == 0 {
+						continue
+					}
+					fmt.Fprintf(&b, "SecRule REQUEST_FILENAME \"%s %s\" \"id:%d,phase:2,deny,status:403,log,t:none,msg:'field policy violation: %s',chain\"\n", op, path, id, fp.Name)
+					fmt.Fprintf(&b, " SecRule REQUEST_METHOD \"@rx %s\" \"t:none,chain\"\n", methodRX)
+					fmt.Fprintf(&b, "  SecRule %s \"%s %d\" \"t:none,t:waffieldrunelength\"\n", variable, bound.operator, bound.value)
+					id++
+				}
 			}
 			for _, pattern := range fieldPatterns(fp) {
 				fmt.Fprintf(&b, "SecRule REQUEST_FILENAME \"%s %s\" \"id:%d,phase:2,deny,status:403,log,msg:'field policy violation: %s',chain\"\n",
@@ -1883,19 +2406,50 @@ func policyMethods(pp PagePolicy) []string {
 	return out
 }
 
-func fieldPatterns(fp FieldPolicy) []string {
-	var patterns []string
-	minLen := fp.MinLength
+const maxFieldLength = 1048576
+
+// Register only our namespaced, deterministic transformation before any WAF
+// construction. Coraza v3.8.1's experimental plugin API is version-pinned.
+func init() {
+	plugins.RegisterTransformation("waffieldrunelength", fieldRuneLength)
+}
+
+func fieldRuneLength(value string) (string, bool, error) {
+	// An invalid UTF-8 value cannot satisfy any enabled length policy. A
+	// numeric out-of-range sentinel is used instead of a transformation error
+	// (Coraza logs transformation errors but does not abort rule evaluation).
+	n := maxFieldLength + 1
+	if utf8.ValidString(value) {
+		n = utf8.RuneCountInString(value)
+	}
+	result := strconv.Itoa(n)
+	return result, result != value, nil
+}
+
+func validateFieldLengths(fp FieldPolicy) error {
+	if fp.MinLength < 0 || fp.MinLength > maxFieldLength || fp.MaxLength < 0 || fp.MaxLength > maxFieldLength {
+		return fmt.Errorf("lengths must be between 0 and %d", maxFieldLength)
+	}
+	if fp.MaxLength > 0 && fp.MinLength > fp.MaxLength {
+		return errors.New("min_length cannot exceed max_length")
+	}
+	return nil
+}
+
+func fieldLengthBounds(fp FieldPolicy) (minLen, maxLen int, enabled bool) {
+	minLen, maxLen = fp.MinLength, fp.MaxLength
+	enabled = fp.Required || minLen > 0 || maxLen > 0
 	if fp.Required && minLen < 1 {
 		minLen = 1
 	}
-	maxLen := fp.MaxLength
 	if maxLen == 0 {
-		maxLen = 1048576
+		maxLen = maxFieldLength
 	}
-	if fp.Required || fp.MinLength > 0 || fp.MaxLength > 0 {
-		patterns = append(patterns, "(?s)^."+fmt.Sprintf("{%d,%d}", minLen, maxLen)+"$")
-	}
+	return
+}
+
+func fieldPatterns(fp FieldPolicy) []string {
+	var patterns []string
 	switch fp.Profile {
 	case "identifier":
 		patterns = append(patterns, "^[A-Za-z0-9._-]*$")
@@ -2066,7 +2620,11 @@ func buildBackendTransport(pool *poolRuntime, cfg Config) *http.Transport {
 	}
 }
 
-func buildProxy(pool *poolRuntime, site SiteConfig, cfg Config, log *slog.Logger, record func(method, path, rawQuery, contentType string, code int, fields []DiscoveredField, meta apiObservationMeta)) *httputil.ReverseProxy {
+func buildProxy(pool *poolRuntime, site SiteConfig, cfg Config, log *slog.Logger, record func(method, path, rawQuery, contentType string, code int, fields []DiscoveredField, meta apiObservationMeta), observers ...*loginObserver) *httputil.ReverseProxy {
+	var login *loginObserver
+	if len(observers) == 1 {
+		login = observers[0]
+	}
 	base := (*http.Transport)(nil)
 	if pool != nil {
 		base = pool.httpTransport
@@ -2076,6 +2634,10 @@ func buildProxy(pool *poolRuntime, site SiteConfig, cfg Config, log *slog.Logger
 	}
 	return &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
+			if login != nil {
+				pr.Out.Header.Del(loginOutcomeHeader)
+				pr.Out.Trailer.Del(loginOutcomeHeader)
+			}
 			ip := clientIP(pr.In)
 			// Do not append to a client-supplied chain. The outer client-IP
 			// resolver has already reduced it to the one authoritative address.
@@ -2094,11 +2656,18 @@ func buildProxy(pool *poolRuntime, site SiteConfig, cfg Config, log *slog.Logger
 		},
 		Transport: lbTransport{base: base, pool: pool, preserveHost: site.PreserveHost},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if login != nil {
+				login.record(r, "UNKNOWN", time.Now())
+			}
 			log.Error("backend error", "site", site.Name, "pool", pool.name,
 				"err", err, "uri", r.URL.RequestURI(), "client", clientIP(r))
 			http.Error(w, "backend unavailable", http.StatusBadGateway)
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			signalResponse(resp, time.Now())
+			if login != nil {
+				login.response(resp, time.Now())
+			}
 			resp.Header.Del("Server")
 			resp.Header.Del("X-Powered-By")
 			if resp.Header.Get("X-Content-Type-Options") == "" {
@@ -2159,20 +2728,249 @@ func (s *server) getCertificate(addr string) func(*tls.ClientHelloInfo) (*tls.Ce
 // ── main ────────────────────────────────────────────────────────────────
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "threat-policy-preview" {
+		if err := runThreatPolicyPreview(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "THREAT_PREVIEW_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "threat-feed" {
+		if err := runThreatFeed(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "FEED_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
-		configPath  = flag.String("config", "config.json", "path to JSON config (created with defaults if missing)")
-		adminAddr   = flag.String("admin", envOr("WAF_ADMIN_ADDR", "127.0.0.1:9090"), "admin console listen address, e.g. 127.0.0.1:9090, 0.0.0.0:9090, or a mgmt IP")
-		adminCert   = flag.String("admin-cert", os.Getenv("WAF_ADMIN_TLS_CERT"), "TLS cert for the admin console (recommended when binding off-loopback)")
-		adminKey    = flag.String("admin-key", os.Getenv("WAF_ADMIN_TLS_KEY"), "TLS key for the admin console")
-		adminToken  = flag.String("admin-token", os.Getenv("WAF_ADMIN_TOKEN"), "bearer token for the admin API (random if empty)")
-		haPeerToken = flag.String("ha-peer-token", os.Getenv("WAF_HA_PEER_TOKEN"), "dedicated bearer token accepted only by the HA replication endpoint")
-		browseRoot  = flag.String("tls-browse-root", "/etc", "directory the console's cert/key file browser is allowed to list (read-only)")
+		packageCapability         = flag.Bool("package-lifecycle-capability", false, "read-only managed package compatibility capability")
+		packageRuleDependencies   = flag.String("verify-package-rule-dependencies-dir", "", "read-only captured rule dependency closure; no activation")
+		packageReviewCheck        = flag.String("verify-package-review-journal-dir", "", "read-only policy journal compatibility; no activation")
+		packageHAPeerCheck        = flag.String("verify-package-ha-peer-dir", "", "read-only HA peer transaction compatibility; no activation")
+		packageHAAuditCheck       = flag.String("verify-package-ha-audit-dirs", "", "read-only captured HA and Audit linkage; no activation")
+		packageLocalIdentityCheck = flag.String("verify-package-local-identity-dir", "", "read-only stable local account compatibility; no activation")
+		packageEvidenceLinksCheck = flag.String("verify-package-evidence-links-dir", "", "read-only captured preservation receipt and audit compatibility; no activation")
+		packageHistoryCheck       = flag.String("verify-package-history-dir", "", "read-only committed history compatibility; no activation")
+		packageIncidentCheck      = flag.String("verify-package-incident-dir", "", "read-only committed incident compatibility; no activation")
+		packageGovernanceCheck    = flag.String("verify-package-governance-dir", "", "read-only committed retention/preservation compatibility; no activation")
+		packageAPIStateCheck      = flag.String("verify-package-api-state-dir", "", "read-only API state format compatibility; no activation")
+		packageAPILocalCheck      = flag.String("verify-package-api-local-actors-dir", "", "read-only API local actor compatibility; no activation")
+		packageOutboxCheck        = flag.String("verify-package-outbox", "", "read-only committed outbox compatibility; no activation")
+		ruleVersionCheck          = flag.String("verify-rule-version-config", "", "read-only managed rule compatibility; no activation")
+		socWorkflowCheck          = flag.String("verify-soc-workflow-dir", "", "read-only SOC journal verification; no activation")
+		metadataRetentionCheck    = flag.String("plan-metadata-retention-dir", "", "read-only active metadata TTL admission; no activation")
+		retentionRehearsalCheck   = flag.String("plan-evidence-retention-dir", "", "read-only isolated evidence retention rehearsal plan; no activation")
+		deliveryEvidenceCheck     = flag.String("verify-delivery-evidence-dir", "", "read-only incident and delivery evidence admission; replay prohibited")
+		evidenceCheck             = flag.String("verify-evidence-dir", "", "read-only offline evidence image admission; no service activation")
+		configPath                = flag.String("config", "config.json", "path to JSON config (created with defaults if missing)")
+		adminAddr                 = flag.String("admin", envOr("WAF_ADMIN_ADDR", "127.0.0.1:9090"), "admin console listen address, e.g. 127.0.0.1:9090, 0.0.0.0:9090, or a mgmt IP")
+		adminCert                 = flag.String("admin-cert", os.Getenv("WAF_ADMIN_TLS_CERT"), "TLS cert for the admin console (recommended when binding off-loopback)")
+		adminKey                  = flag.String("admin-key", os.Getenv("WAF_ADMIN_TLS_KEY"), "TLS key for the admin console")
+		adminToken                = flag.String("admin-token", os.Getenv("WAF_ADMIN_TOKEN"), "bearer token for the admin API (random if empty)")
+		haPeerToken               = flag.String("ha-peer-token", os.Getenv("WAF_HA_PEER_TOKEN"), "dedicated bearer token accepted only by the HA replication endpoint")
+		browseRoot                = flag.String("tls-browse-root", "/etc", "directory the console's cert/key file browser is allowed to list (read-only)")
 	)
 	flag.Parse()
+	packageRequested := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "package-lifecycle-capability" || f.Name == "verify-package-outbox" || f.Name == "verify-package-api-state-dir" || f.Name == "verify-package-api-local-actors-dir" || f.Name == "verify-package-review-journal-dir" || f.Name == "verify-package-local-identity-dir" || f.Name == "verify-package-governance-dir" || f.Name == "verify-package-history-dir" || f.Name == "verify-package-evidence-links-dir" || f.Name == "verify-package-incident-dir" || f.Name == "verify-package-ha-peer-dir" || f.Name == "verify-package-ha-audit-dirs" || f.Name == "verify-package-rule-dependencies-dir" {
+			packageRequested = true
+		}
+	})
+	if packageRequested {
+		if flag.NFlag() != 1 || flag.NArg() != 0 || (!*packageCapability && *packageOutboxCheck == "" && *packageAPIStateCheck == "" && *packageAPILocalCheck == "" && *packageReviewCheck == "" && *packageLocalIdentityCheck == "" && *packageGovernanceCheck == "" && *packageHistoryCheck == "" && *packageEvidenceLinksCheck == "" && *packageIncidentCheck == "" && *packageHAPeerCheck == "" && *packageHAAuditCheck == "" && *packageRuleDependencies == "") {
+			fmt.Fprintln(os.Stderr, "PACKAGE_COMPATIBILITY_REFUSED")
+			os.Exit(1)
+		}
+		if *packageCapability {
+			fmt.Println("PACKAGE_LIFECYCLE_V1_NO_ACTIVATION")
+			return
+		}
+		if *packageRuleDependencies != "" {
+			var lifecycle, pinnedTLS bool
+			if verifyPackageRuleDependencies(*packageRuleDependencies, &lifecycle, &pinnedTLS) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_RULE_DEPENDENCIES_REFUSED")
+				os.Exit(1)
+			}
+			if pinnedTLS {
+				fmt.Println("PACKAGE_RULE_DEPENDENCIES_CORE_A_TLS_V1_VERIFIED_NO_ACTIVATION")
+			} else if lifecycle {
+				fmt.Println("PACKAGE_RULE_DEPENDENCIES_CORE_A_STATE_V1_VERIFIED_NO_ACTIVATION")
+			} else {
+				fmt.Println("PACKAGE_RULE_DEPENDENCIES_VERIFIED_NO_ACTIVATION")
+			}
+			return
+		}
+		if *packageHAAuditCheck != "" {
+			if verifyPackageHAAuditDirs(*packageHAAuditCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_HA_AUDIT_LINKS_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_HA_AUDIT_LINKS_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageHAPeerCheck != "" {
+			if verifyPackageHAPeerDir(*packageHAPeerCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_HA_PEER_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_HA_PEER_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageEvidenceLinksCheck != "" {
+			if verifyPackageEvidenceLinks(*packageEvidenceLinksCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_EVIDENCE_LINKS_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_EVIDENCE_LINKS_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageHistoryCheck != "" {
+			if verifyPackageHistoryDir(*packageHistoryCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_HISTORY_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_HISTORY_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageIncidentCheck != "" {
+			if verifyPackageIncidentDir(*packageIncidentCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_INCIDENT_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_INCIDENT_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageGovernanceCheck != "" {
+			if verifyPackageGovernanceDir(*packageGovernanceCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_GOVERNANCE_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_GOVERNANCE_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageLocalIdentityCheck != "" {
+			if verifyPackageLocalIdentityDir(*packageLocalIdentityCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_LOCAL_IDENTITY_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_LOCAL_IDENTITY_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageReviewCheck != "" {
+			if verifyPackageReviewJournalDir(*packageReviewCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_REVIEW_JOURNAL_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_REVIEW_JOURNAL_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageAPILocalCheck != "" {
+			if verifyPackageAPIStateDir(*packageAPILocalCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_API_LOCAL_ACTORS_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_API_LOCAL_ACTORS_V1_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *packageAPIStateCheck != "" {
+			if verifyPackageAPIStateDir(*packageAPIStateCheck) != nil {
+				fmt.Fprintln(os.Stderr, "PACKAGE_API_STATE_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("PACKAGE_API_STATE_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if verifyPackageOutbox(*packageOutboxCheck) != nil {
+			fmt.Fprintln(os.Stderr, "PACKAGE_COMPATIBILITY_REFUSED")
+			os.Exit(1)
+		}
+		fmt.Println("PACKAGE_OUTBOX_VERIFIED_NO_ACTIVATION")
+		return
+	}
+	if *ruleVersionCheck != "" {
+		if flag.NFlag() != 1 || flag.NArg() != 0 || verifyRuleVersionConfig(*ruleVersionCheck) != nil {
+			fmt.Fprintln(os.Stderr, "RULE_VERSION_CONFIG_REFUSED")
+			os.Exit(1)
+		}
+		fmt.Println("RULE_VERSION_CONFIG_VERIFIED_NO_ACTIVATION")
+		return
+	}
+	// An explicit empty capability request must never fall through to startup.
+	emptyRuleCheck := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "verify-rule-version-config" {
+			emptyRuleCheck = true
+		}
+	})
+	if emptyRuleCheck {
+		fmt.Fprintln(os.Stderr, "RULE_VERSION_CONFIG_REFUSED")
+		os.Exit(1)
+	}
+	evidenceRequested := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "verify-soc-workflow-dir" || f.Name == "verify-evidence-dir" || f.Name == "verify-delivery-evidence-dir" || f.Name == "plan-evidence-retention-dir" || f.Name == "plan-metadata-retention-dir" {
+			evidenceRequested = true
+		}
+	})
+	if evidenceRequested {
+		if (*socWorkflowCheck == "" && *evidenceCheck == "" && *deliveryEvidenceCheck == "" && *retentionRehearsalCheck == "" && *metadataRetentionCheck == "") || flag.NArg() != 0 || flag.NFlag() != 1 {
+			fmt.Fprintln(os.Stderr, "EVIDENCE_ADMISSION_REFUSED")
+			os.Exit(1)
+		}
+		if *socWorkflowCheck != "" {
+			if verifySOCWorkflowImage(*socWorkflowCheck) != nil {
+				fmt.Fprintln(os.Stderr, "SOC_JOURNAL_REFUSED")
+				os.Exit(1)
+			}
+			fmt.Println("SOC_JOURNAL_VERIFIED_NO_ACTIVATION")
+			return
+		}
+		if *retentionRehearsalCheck != "" || *metadataRetentionCheck != "" {
+			var p retentionRehearsalPlan
+			var e error
+			if *metadataRetentionCheck != "" {
+				p, e = planMetadataRetention(*metadataRetentionCheck)
+			} else {
+				p, e = planEvidenceRetention(*retentionRehearsalCheck)
+			}
+			if e != nil {
+				fmt.Fprintln(os.Stderr, "EVIDENCE_RETENTION_REFUSED")
+				os.Exit(1)
+			}
+			if json.NewEncoder(os.Stdout).Encode(p) != nil {
+				os.Exit(1)
+			}
+			return
+		}
+		root := *evidenceCheck
+		if *deliveryEvidenceCheck != "" {
+			root = *deliveryEvidenceCheck
+		}
+		v, e := verifyEvidenceProfile(root, *deliveryEvidenceCheck != "")
+		if e != nil {
+			fmt.Fprintln(os.Stderr, "EVIDENCE_ADMISSION_REFUSED")
+			os.Exit(1)
+		}
+		if json.NewEncoder(os.Stdout).Encode(v) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 
 	log := slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
+	outboxPath, err := guardedRuntimeOutboxPath(*configPath, os.Getenv("WAF_NOTIFICATION_OUTBOX_DIR"))
+	if err != nil {
+		log.Error("invalid notification state path or restored evidence activation HOLD; runtime not started")
+		os.Exit(1)
+	}
+
+	if err := verifyAPIStateDir(filepath.Dir(*configPath), true); err != nil {
+		log.Error("persisted API state compatibility HOLD; runtime not started", "err", err)
+		os.Exit(1)
+	}
 	cfg, err := loadConfig(*configPath)
 	if errors.Is(err, os.ErrNotExist) {
 		cfg = defaultConfig()
@@ -2207,7 +3005,7 @@ func main() {
 	if err != nil {
 		root = "/etc"
 	}
-	notifier := newNotifier(log)
+	notifier := newPersistentNotifier(log, outboxPath)
 	aiEng := newAIEngine(log)
 	aiEng.notify = notifier
 	s := &server{
@@ -2238,60 +3036,86 @@ func main() {
 		ipmgr:               newIPManager(log, *adminAddr, os.Getenv("WAF_DATA_INTERFACE")),
 		log:                 log,
 		configPath:          *configPath,
+		adminListen:         *adminAddr,
+		adminTLS:            *adminCert != "" && *adminKey != "",
 		tlsBrowseRoot:       filepath.Clean(root),
 		tlsFrontend:         newTLSFrontendPublisher(log),
 		tlsTickets:          tlsTickets,
 		bootCfg:             cfg,
 	}
+	s.scanner, s.uploadGate, err = configuredUploadScanning(cfg)
+	if err != nil {
+		log.Error("invalid local upload scanning startup contract", "err", err)
+		os.Exit(1)
+	}
+	history, historyErr := openSecurityHistory(filepath.Join(filepath.Dir(outboxPath), "security-event-history"))
+	if historyErr != nil {
+		log.Error("persistent security event history unavailable")
+	}
+	s.securityHistory = history
+	notifier.securityHistory = history
+	notifier.startIncidentRecovery(filepath.Join(filepath.Dir(outboxPath), "active-incidents"))
 	notifier.sink = s.syslog.forwardNotify // fan notifications out to syslog
 	s.objectRelationships.locators = s.objectLocators
 	s.objectRelationships.detector = s.bolaCandidates
 	s.graphql.objectLocators = s.objectLocators
 	s.graphql.objectRelationships = s.objectRelationships
 	SetDebugEvidenceStore(s.debug)
+	// ── persisted discovery/API intelligence: restore before traffic mutates it ──
+	if err := s.maps.load(*configPath); err != nil {
+		log.Error("could not load saved site map")
+		os.Exit(1)
+	}
+	if err := s.apiOps.load(*configPath); err != nil {
+		log.Error("could not load saved API operations")
+		os.Exit(1)
+	}
+	if err := s.schema.load(*configPath); err != nil {
+		log.Error("could not load saved API schema learning state")
+		os.Exit(1)
+	}
+	if err := s.contracts.load(*configPath); err != nil {
+		log.Error("could not load saved API contracts")
+		os.Exit(1)
+	}
+	if err := s.positiveSchema.load(*configPath); err != nil {
+		log.Error("could not load saved positive schema enforcement state")
+		os.Exit(1)
+	}
+	if err := s.identity.load(*configPath); err != nil {
+		log.Error("could not load saved API identity state")
+		os.Exit(1)
+	}
+	if err := s.sequence.load(*configPath); err != nil {
+		log.Error("could not load saved API sequence state")
+		os.Exit(1)
+	}
+	if err := s.objectLocators.load(*configPath); err != nil {
+		log.Error("could not load saved API object locator state")
+		os.Exit(1)
+	}
+	s.objectLocators.refreshContractSources(s.contracts)
+	if err := s.objectRelationships.load(*configPath); err != nil {
+		log.Error("could not load saved API object relationship state")
+		os.Exit(1)
+	}
+	if err := s.bolaCandidates.load(*configPath); err != nil {
+		log.Error("could not load saved API BOLA candidate state")
+		os.Exit(1)
+	}
+	if err := s.bolaPolicy.load(*configPath); err != nil {
+		log.Error("could not load saved API BOLA policy/evidence state")
+		os.Exit(1)
+	}
+	if err := s.graphql.load(*configPath); err != nil {
+		log.Error("could not load saved GraphQL security state")
+		os.Exit(1)
+	}
 	if err := s.apply(cfg); err != nil {
 		log.Error("initial build failed", "err", err)
 		os.Exit(1)
 	}
 
-	// ── persisted discovery/API intelligence: restore before traffic mutates it ──
-	if err := s.maps.load(*configPath); err != nil {
-		log.Warn("could not load saved site map", "err", err)
-	}
-	if err := s.apiOps.load(*configPath); err != nil {
-		log.Warn("could not load saved API operations", "err", err)
-	}
-	if err := s.schema.load(*configPath); err != nil {
-		log.Warn("could not load saved API schema learning state", "err", err)
-	}
-	if err := s.contracts.load(*configPath); err != nil {
-		log.Warn("could not load saved API contracts", "err", err)
-	}
-	if err := s.positiveSchema.load(*configPath); err != nil {
-		log.Warn("could not load saved positive schema enforcement state", "err", err)
-	}
-	if err := s.identity.load(*configPath); err != nil {
-		log.Warn("could not load saved API identity state", "err", err)
-	}
-	if err := s.sequence.load(*configPath); err != nil {
-		log.Warn("could not load saved API sequence state", "err", err)
-	}
-	if err := s.objectLocators.load(*configPath); err != nil {
-		log.Warn("could not load saved API object locator state", "err", err)
-	}
-	s.objectLocators.refreshContractSources(s.contracts)
-	if err := s.objectRelationships.load(*configPath); err != nil {
-		log.Warn("could not load saved API object relationship state", "err", err)
-	}
-	if err := s.bolaCandidates.load(*configPath); err != nil {
-		log.Warn("could not load saved API BOLA candidate state", "err", err)
-	}
-	if err := s.bolaPolicy.load(*configPath); err != nil {
-		log.Warn("could not load saved API BOLA policy/evidence state", "err", err)
-	}
-	if err := s.graphql.load(*configPath); err != nil {
-		log.Warn("could not load saved GraphQL security state", "err", err)
-	}
 	s.sequence.start()
 	s.objectRelationships.start()
 	s.graphql.start()
@@ -2358,10 +3182,10 @@ func main() {
 	// ── discovery/API intelligence autosave ──
 	sitemapStop := make(chan struct{})
 	var sitemapWG sync.WaitGroup
-	s.maps.startAutosave(*configPath, 60*time.Second, sitemapStop, &sitemapWG)
+	sitemapFinal := s.maps.startAutosave(*configPath, 60*time.Second, sitemapStop, &sitemapWG)
 	apiStateStop := make(chan struct{})
 	var apiStateWG sync.WaitGroup
-	startAPISecurityAutosave(*configPath, 60*time.Second, apiStateStop, &apiStateWG, s.apiOps, s.schema, s.contracts, s.positiveSchema, s.identity, s.sequence, s.objectLocators, s.objectRelationships, s.bolaCandidates, s.bolaPolicy, s.graphql)
+	apiStateFinal := startAPISecurityAutosave(*configPath, 60*time.Second, apiStateStop, &apiStateWG, s.apiOps, s.schema, s.contracts, s.positiveSchema, s.identity, s.sequence, s.objectLocators, s.objectRelationships, s.bolaCandidates, s.bolaPolicy, s.graphql)
 
 	// ── metrics sampler (CPU/mem/throughput/rates for the dashboard) ──
 	metricsStop := make(chan struct{})
@@ -2373,12 +3197,17 @@ func main() {
 
 	// ── admin listener ──
 	admin := newAdminServer(s, *adminToken, *haPeerToken, log)
+	admin.socDir = filepath.Join(filepath.Dir(outboxPath), "soc-workflow")
+	admin.socOutbox = outboxPath
 	adminSrv := &http.Server{
 		Addr:              *adminAddr,
 		Handler:           admin.handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	adminTLS := *adminCert != "" && *adminKey != ""
+	admin.configureOIDC(strings.TrimSpace(*adminToken) != "", adminTLS)
+	admin.configureScope(strings.TrimSpace(*adminToken) != "", adminTLS)
+	admin.configureBreakGlass(strings.TrimSpace(*adminToken) != "", adminTLS, *adminAddr)
 	if err := adminPlaneCheck(*adminAddr, adminTLS, cfg.Sites); err != nil {
 		log.Error("refusing to start: management/data-plane separation violated", "err", err)
 		os.Exit(1)
@@ -2433,6 +3262,9 @@ func main() {
 	// Mark unhealthy first and pause so keepalived/VRRP / a bypass NIC poller
 	// sees /healthz go 503 and fails over BEFORE we stop accepting connections.
 	s.draining.Store(true)
+	if rt := s.rt.Load(); rt != nil {
+		rt.wsLifecycle.drain(wsEndShutdown)
+	}
 	close(wdStop) // stop feeding the hardware watchdog on clean shutdown
 	if d := drainDelay(); d > 0 {
 		log.Info("draining", "seconds", int(d.Seconds()))
@@ -2440,22 +3272,30 @@ func main() {
 	}
 	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	_ = adminSrv.Shutdown(shutCtx)
-	if dashboardSrv != nil {
-		_ = dashboardSrv.Shutdown(shutCtx)
-	}
-	s.listenMgr.shutdown(shutCtx)
-	if s.dashboard != nil {
-		if err := s.dashboard.close(); err != nil {
-			log.Error("Dashboard reader final persistence failed", "err", err)
+	// Preserve the existing cleanup sequence even when an individual component
+	// cannot confirm shutdown. A completed wait is not a persistence receipt.
+	shutdownIncomplete := false
+	recordShutdownResult := func(component string, err error) {
+		if err != nil {
+			shutdownIncomplete = true
+			log.Error("shutdown component incomplete", "component", component, "err", err)
 		}
+	}
+	recordShutdownResult("admin listener", adminSrv.Shutdown(shutCtx))
+	if dashboardSrv != nil {
+		recordShutdownResult("dashboard listener", dashboardSrv.Shutdown(shutCtx))
+	}
+	recordShutdownResult("data-plane listeners", s.listenMgr.shutdown(shutCtx))
+	if s.dashboard != nil {
+		recordShutdownResult("dashboard final persistence", s.dashboard.close())
 	}
 	close(tlsTicketStop)
 	if rt := s.rt.Load(); rt != nil {
 		rt.close()
 	}
-	// No data-plane request can enqueue after listeners are down. Drain every
-	// accepted observation before the site's final persistence snapshot.
+	// Drain existing observation queues before the final persistence snapshots.
+	// If listener shutdown timed out, active producers may still exist; the
+	// incomplete outcome above must not be represented as a complete drain.
 	if s.observations != nil {
 		s.observations.stopAndDrain()
 	}
@@ -2475,7 +3315,39 @@ func main() {
 	close(apiStateStop) // final API intelligence flush includes drained observations
 	sitemapWG.Wait()
 	apiStateWG.Wait()
-	log.Info("stopped cleanly")
+	recordShutdownResult("site map final snapshot", <-sitemapFinal)
+	recordShutdownResult("API state final snapshots", <-apiStateFinal)
+	// Persist accepted ingress without making additional delivery attempts on shutdown.
+	recordShutdownResult("active incident final custody", notifier.finishIncidentRecovery(shutCtx))
+	drained := true
+	if err := notifier.stopOutbox(shutCtx); err != nil {
+		drained = false
+		log.Error("notification ingress drain or accepted queue durability incomplete; uncommitted events may be lost", "reason", err.Error())
+	}
+	if err := s.securityHistory.stop(shutCtx); err != nil {
+		drained = false
+		log.Error("security history drain or accepted queue durability incomplete; queued events may be lost", "reason", err.Error())
+	}
+	if !drained {
+		shutdownIncomplete = true
+	}
+	// Standard Syslog has only a volatile queue; do not silently describe
+	// pending lines as sent or durable, and do not retry them on shutdown.
+	if discarded, err := s.syslog.stop(shutCtx); err != nil {
+		recordShutdownResult("syslog worker stop", err)
+		log.Warn("syslog shutdown observation incomplete; volatile lines may be lost", "discarded_observed", discarded)
+	} else if discarded != 0 {
+		log.Warn("syslog volatile lines discarded on shutdown; receiver delivery unconfirmed", "discarded", discarded)
+	}
+	if shutdownIncomplete {
+		log.Error("stopped with incomplete tracked shutdown or persistence; retained state requires review")
+		// main has finished its existing cleanup path. Report an unsuccessful
+		// tracked shutdown to the caller/supervisor, not a clean process exit.
+		cancel()
+		stop()
+		os.Exit(1)
+	}
+	log.Info("stopped; tracked shutdown operations confirmed; pre-enqueue refusals, synchronous admissions and external delivery remain separate")
 }
 
 // learnScanner periodically checks each site for actionable policy-fit

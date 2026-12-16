@@ -1,0 +1,36 @@
+{
+  "schema": "waf.e092.implementation-first.v1",
+  "input_worktree_sha256": "6748e8f071043ec42659b7fc2da5f4053d77b54d0d603a32280928920f85349e",
+  "numbered_ancestor": "R33",
+  "original_scope": "時序／速率／session 變化、可解釋風險聚合及調查 UI",
+  "original_dependencies": "E09.1",
+  "original_acceptance": "有界狀態、飽和與重啟語意；顯示原因與信號缺失；相同匿名輸入可重現決策；LLM 不持有即時阻擋權限；單一弱信號不能自動永久封鎖",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_risk_aggregation": "IMPLEMENTED_UNTESTED",
+  "rule_version": "e092-observation-v1",
+  "investigation_ui": "IMPLEMENTED_UNTESTED",
+  "site_configuration": "DEFAULT_OFF_NOT_CONFIGURED",
+  "source_scope": "NODE_LOCAL_STANDALONE",
+  "enforcement": "NOT_IMPLEMENTED_NOT_AUTHORIZED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E09.1": "PARTIAL",
+    "E08.1": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "remaining": [
+    "real application/session, corpus/calibration, browser and concurrency/performance/privacy qualification",
+    "unsigned/proxy-only individual correlation unsupported; session changes only observed login completion; no cross-window/HA persistence",
+    "copied-token replay and generic log/E08.1 privacy obligations retained",
+    "all prior historical gates and unresolved scope retained"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

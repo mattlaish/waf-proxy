@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "74b9f0010ec782b33a3c40285cb3786e7bbce433cc4c7e932cd6d3fcd34ec9a3",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "Existing reviewed local issuer retirement derives exact enabled row, refuses any references or trust change"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "Console full issuer field management and reviewed retirement, existing authority"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "unchanged, all inherited obligations retained"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    }
+  },
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_ISSUER_LOCAL_RETIREMENT.md",
+  "authored_go_test_methods": 1
+}

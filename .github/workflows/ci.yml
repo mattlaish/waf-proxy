@@ -12,88 +12,160 @@ permissions:
 jobs:
   build-test:
     name: build, vet, test (portable)
+    needs: source-gates
+    # Run portable behavior even after a source-gate failure. Propagate the
+    # source result at the end so the pre-existing check cannot turn green
+    # merely because the source gates moved to a separate job.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
-          check-latest: true
+          go-version: '1.26.9'
+          check-latest: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # Tidy drift remains a required failure. Run the remaining checks too
+      # so a failed check cannot conceal unrelated behavioral failures.
+      - name: go.mod/go.sum tidy drift
+        if: success() || failure()
+        run: python3 -B tools/release_ci_evidence.py --root . --out "$RUNNER_TEMP/waf-ci-evidence" tidy
+
+      # Portable Coraza-only path: GitHub runners have no libhs, which matches
+      # build.sh's fallback when pkg-config/libhs is absent. The native
+      # vectorscan+cgo path is qualified on a prepared host, not here.
+      - name: go build
+        if: success() || failure()
+        run: python3 -B tools/release_ci_evidence.py --root . --out "$RUNNER_TEMP/waf-ci-evidence" build
+
+      - name: go vet
+        if: success() || failure()
+        run: python3 -B tools/release_ci_evidence.py --root . --out "$RUNNER_TEMP/waf-ci-evidence" vet
+
+      - name: go test
+        if: success() || failure()
+        run: python3 -B tools/release_ci_evidence.py --root . --out "$RUNNER_TEMP/waf-ci-evidence" test
+
+      - name: go test -race
+        if: success() || failure()
+        run: python3 -B tools/release_ci_evidence.py --root . --out "$RUNNER_TEMP/waf-ci-evidence" race
+
+      - name: real Coraza transaction truth gate
+        if: success() || failure()
+        run: python3 -B tools/release_ci_evidence.py --root . --out "$RUNNER_TEMP/waf-ci-evidence" real-coraza
+
+      - name: Preserve exact-source CI check records (not release approval)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: waf-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/waf-ci-evidence/
+          if-no-files-found: warn
+
+      - name: Require source and documentation gate success
+        if: always()
+        env:
+          SOURCE_GATE_RESULT: ${{ needs.source-gates.result }}
+        run: test "$SOURCE_GATE_RESULT" = success
+
+  # Source-shape and documentation checks remain required, but cannot
+  # prevent the independent portable Go job from exposing behavior failures.
+  source-gates:
+    name: source and documentation gates
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.9'
+          check-latest: false
 
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
 
       - name: Console startup, product wording, and unchanged setting values
+        if: success() || failure()
         run: node --test tools/tests/test-console-copy.mjs
 
       - name: dependency-free root source-shape gate
+        if: success() || failure()
         run: ./tools/tests/test-go-root-shape.sh
 
       - name: API-1/API-2 source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api12-source.py
 
       - name: API-3 OpenAPI source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api3-source.py
 
       - name: API-4 positive-schema source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api4-source.py
 
       - name: API-5 JWT identity source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api5-source.py
 
       - name: API-6.1 sequence foundation source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api61-source.py
       - name: API-6.2 workflow learning source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api62-source.py
       - name: API-6.3 sequence anomaly detection source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api63-source.py
       - name: API-6.4 sequence operations hardening source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api64-source.py
       - name: API-7.1 object locator discovery source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api71-source.py
       - name: API-7.2 identity/object relationship source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api72-source.py
       - name: API-7.3 BOLA detection source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api73-source.py
       - name: API-7.4 BOLA policy/evidence/console source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api74-source.py
       - name: API-8 GraphQL security source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api8-source.py
       - name: API-8 post-audit hardening source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-api8-post-audit-hardening-source.py
       - name: Production correctness and control-plane hardening source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-production-control-plane-hardening-source.py
       - name: Code duplication review source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-code-duplication-review-source.py
       - name: Build/startup blocker fix source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-build-startup-blocker-fix-source.py
       - name: Markdown review source gate
+        if: success() || failure()
         run: python3 ./tools/tests/test-markdown-review-source.py
 
-      # Fail before compilation if committed module metadata is not canonical.
-      # -diff never mutates go.mod/go.sum and exits non-zero when tidy would.
-      - name: go.mod/go.sum tidy drift
-        run: GOTOOLCHAIN=local go mod tidy -diff
-
-      # Portable Coraza-only path: GitHub runners have no libhs, which matches
-      # build.sh's fallback when pkg-config/libhs is absent. The native
-      # vectorscan+cgo path is qualified on a prepared host, not here.
-      - name: go build
-        run: GOTOOLCHAIN=local CGO_ENABLED=0 go build ./...
-
-      - name: go vet
-        run: GOTOOLCHAIN=local CGO_ENABLED=0 go vet ./...
-
-      - name: go test
-        run: GOTOOLCHAIN=local CGO_ENABLED=0 go test ./...
-
-      - name: go test -race
-        run: GOTOOLCHAIN=local CGO_ENABLED=1 go test -race ./...
-
-      - name: real Coraza transaction truth gate
-        run: GOTOOLCHAIN=local CGO_ENABLED=1 go test -tags realcoraza -run 'TestRealCoraza' ./...
+      - name: Offline maintenance and package admission components
+        if: success() || failure()
+        run: |
+          python3 -B tools/tests/test-e071-release-admission.py
+          python3 -B tools/tests/test-e072-offline-maintenance.py
+          python3 -B tools/tests/test-e072-package-admission.py
+          bash packaging/qualification/tests/test-qualification-source.sh
+          bash packaging/deb/tests/test-deb-packaging.sh
+          bash packaging/rpm/tests/test-rpm-source.sh
 
   # Browser workflow tests run in their own job so a browser-install problem can
   # never skip the Go build, test and source gates above.
@@ -111,7 +183,7 @@ jobs:
           npm init -y >/dev/null
           npm install --no-audit --no-fund playwright@1.56.1
           npx playwright install --with-deps chromium
-      - name: Console browser workflows (draft/apply, guided setup, permissions, keyboard)
+      - name: Console browser fixture workflows (draft/apply, guided setup, permissions, keyboard)
         run: WAF_PLAYWRIGHT_MODULE="$RUNNER_TEMP/pw/node_modules/playwright" node --test tools/tests/test-console-workflows.mjs
 
   govulncheck:
@@ -121,9 +193,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26'
-          check-latest: true
+          go-version: '1.26.9'
+          check-latest: false
       - name: Install govulncheck
         run: GOTOOLCHAIN=local go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
       - name: Run govulncheck
-        run: GOTOOLCHAIN=local govulncheck ./...
+        run: ./release-security-scan.sh --mode required --output "$RUNNER_TEMP/waf-vuln-evidence/govulncheck.json"
+      - name: Preserve exact-source vulnerability evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: waf-vuln-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/waf-vuln-evidence/
+          if-no-files-found: warn

@@ -148,6 +148,25 @@ def state_marker_preserved(expected_digest: str, root: pathlib.Path = pathlib.Pa
     return p.is_file() and sha256_file(p) == expected_digest
 
 
+def persistent_tree(root: pathlib.Path = pathlib.Path('/')) -> dict:
+    # Shared maintenance inventory: fail on unsafe aliases; do not expose file
+    # hashes, names, secrets or xattrs in qualification evidence.
+    import importlib.util
+    helper = pathlib.Path(__file__).resolve().parents[2] / 'tools/waf_offline_maintenance.py'
+    spec = importlib.util.spec_from_file_location('waf_maintenance_inventory', helper)
+    if spec is None or spec.loader is None:
+        raise Blocked('maintenance inventory helper unavailable')
+    module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+    entries = module.inventory(root, ('var/lib/waf-proxy', 'var/log/waf'))
+    if not all(entries.get(rel, {}).get('kind') == 'dir' for rel in ('var/lib/waf-proxy','var/log/waf')):
+        raise Blocked('persistent tree roots missing')
+    # Directory timestamps can change as a result of native package extraction;
+    # all file bytes, file metadata and directory permission/ownership/xattrs matter.
+    for row in entries.values():
+        if row['kind'] == 'dir': row.pop('mtime_ns', None)
+    return entries
+
+
 def service_states() -> dict[str, bool | str]:
     if shutil.which("systemctl") is None:
         return {"available": False, "waf-proxy.service": False, "waf-tls-frontend.service": False}
@@ -160,8 +179,16 @@ def service_states() -> dict[str, bool | str]:
 
 def service_state_preserved(before: dict[str, bool | str], after: dict[str, bool | str]) -> bool:
     if before.get("available") is not True or after.get("available") is not True:
-        return True
+        return False
     return all(before.get(k) == after.get(k) for k in ("waf-proxy.service", "waf-tls-frontend.service"))
+
+
+def require_offline_services() -> None:
+    require_commands(["systemctl"])
+    for name in ("waf-proxy.service", "waf-tls-frontend.service"):
+        result = run(["systemctl", "show", "--property=ActiveState", "--value", name], check=False)
+        if result.returncode != 0 or result.stdout.strip() != "inactive":
+            raise Blocked(f"offline fenced lifecycle required; cannot prove {name} inactive")
 
 
 def package_config_hashes(fmt: str, package: pathlib.Path) -> dict[str, str]:
@@ -388,27 +415,40 @@ def execute(args: argparse.Namespace) -> int:
             raise Blocked(f"--execute requires --ack {ACK}")
         if os.geteuid() != 0:
             raise Blocked("real package lifecycle qualification requires root on a disposable host")
+        for path in [baseline,candidate]+([failure] if failure else []):
+            command=(["dpkg-deb","-I",str(path),"preinst"] if args.format=="deb" else ["rpm","-qp","--qf","%{PREIN}",str(path)])
+            if "WAF_MANAGED_PACKAGE_ADMISSION_V1" in run(command).stdout:
+                raise Blocked("guarded package requires managed replacement qualification; legacy direct lifecycle execution is not applicable")
         report["host"]["os_release"] = validate_distro(args.format)
+        require_offline_services()
         current = backend.installed_version()
         if current is not None:
             if not args.allow_installed_baseline or current != metas["baseline"].version:  # type: ignore[union-attr]
                 raise Blocked(f"{PACKAGE} already installed as {current}; expected clean host or --allow-installed-baseline matching baseline")
         else:
+            report["real_package_manager_execution"] = True
             backend.install_baseline(baseline)
+        if backend.installed_version() != metas["baseline"].version:
+            raise QualificationError("baseline installed version mismatch")
         report["criteria"].append(criterion("baseline_install", "PASS"))
         report["real_package_manager_execution"] = True
 
+        require_offline_services()
         before_services = service_states()
         run_id = f"{int(time.time())}-{os.getpid()}"
         wanted_cfg = mutate_operator_configs(run_id=run_id)
         secret = read_secret()
         state_digest = write_state_marker(run_id=run_id)
+        before_tree = persistent_tree()
 
         backend.upgrade(candidate)
+        require_offline_services()
+        if backend.installed_version() != metas["candidate"].version:
+            raise QualificationError("candidate installed version mismatch")
         report["criteria"].append(criterion("candidate_upgrade", "PASS"))
         cfg_ok = config_hashes() == wanted_cfg
         secret_ok = compare_secret(secret)
-        state_ok = state_marker_preserved(state_digest)
+        state_ok = state_marker_preserved(state_digest) and persistent_tree() == before_tree
         service_ok = service_state_preserved(before_services, service_states())
         report["criteria"].extend([
             criterion("operator_config_preserved_on_upgrade", "PASS" if cfg_ok else "FAIL"),
@@ -435,11 +475,13 @@ def execute(args: argparse.Namespace) -> int:
             report["criteria"].append(criterion("native_config_conflict_semantics", "NOT_RUN", "requires intentionally changed packaged default"))
 
         if failure is not None:
+            require_offline_services()
             rc = backend.upgrade(failure, expect_failure=True)
+            require_offline_services()
             report["failed_upgrade_return_code"] = rc
             fail_cfg = config_hashes() == wanted_cfg
             fail_secret = compare_secret(secret)
-            fail_state = state_marker_preserved(state_digest)
+            fail_state = state_marker_preserved(state_digest) and persistent_tree() == before_tree
             report["criteria"].extend([
                 criterion("failure_fixture_rejected", "PASS"),
                 criterion("operator_config_preserved_after_failed_upgrade", "PASS" if fail_cfg else "FAIL"),
@@ -451,14 +493,19 @@ def execute(args: argparse.Namespace) -> int:
             # Recover to the known candidate before the rollback phase. Both backends
             # may have advanced package metadata/payload before a post-install failure.
             backend.rollback(candidate)
+            require_offline_services()
+            if backend.installed_version() != metas["candidate"].version or persistent_tree() != before_tree:
+                raise QualificationError("failed-upgrade recovery version/state mismatch")
             report["criteria"].append(criterion("failed_upgrade_recovery_to_candidate", "PASS"))
         else:
             report["criteria"].append(criterion("failed_upgrade_behavior", "NOT_RUN", "no --failure-fixture supplied"))
 
+        require_offline_services()
         backend.rollback(baseline)
+        require_offline_services()
         rollback_cfg = config_hashes() == wanted_cfg
         rollback_secret = compare_secret(secret)
-        rollback_state = state_marker_preserved(state_digest)
+        rollback_state = state_marker_preserved(state_digest) and persistent_tree() == before_tree
         final_version = backend.installed_version()
         version_ok = final_version == metas["baseline"].version  # type: ignore[union-attr]
         report["final_installed_version"] = final_version
@@ -472,11 +519,11 @@ def execute(args: argparse.Namespace) -> int:
         if not all((version_ok, rollback_cfg, rollback_secret, rollback_state)):
             raise QualificationError("rollback invariant failed")
 
-        report["status"] = "PASS"
+        report["status"] = "PASS" if all(x["status"] == "PASS" for x in report["criteria"]) else "PARTIAL"
         report["completed_at_unix"] = int(time.time())
         write_report(out, report)
-        print(f"PACKAGE_LIFECYCLE_QUALIFICATION_PASS format={args.format} report={out}")
-        return 0
+        print(f"PACKAGE_LIFECYCLE_QUALIFICATION_{report['status']} format={args.format} report={out}")
+        return 0 if report["status"] == "PASS" else 77
     except Blocked as e:
         report["status"] = "BLOCKED"
         report["criteria"].append(criterion("execution_environment", "BLOCKED", str(e)))

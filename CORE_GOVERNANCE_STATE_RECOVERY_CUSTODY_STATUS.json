@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "ddebc84ea4e74a55dafef0fe49e87f11a92d0a66c72162822b1fae0c0a929d2a",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "unchanged catalogue and authority"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "remaining three stores reserved predecessor; exact audit and disk recovery; current restore admission"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "security history synchronous lock contention refusal"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "captured graph and known operation-binding consistency"
+    }
+  },
+  "tests": "NOT_RUN",
+  "authored_go_tests": 6,
+  "authored_python_tests": 1,
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_CUSTODY.md"
+}

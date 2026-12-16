@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-func TestSchemaReviewHandlerRejectsLearningPromotion(t *testing.T) {
+func TestSchemaReviewHandlerRequiresNamedAuthority(t *testing.T) {
 	store := newSchemaStore()
 	op := apiOperation{ID: "op-learning", Method: "POST", Path: "/api/learning"}
 	store.note(op, []schemaFieldSample{{Path: "kind", Location: "body", Type: "string", EnumValue: "A", ValueHash: "a"}})
@@ -21,8 +21,8 @@ func TestSchemaReviewHandlerRejectsLearningPromotion(t *testing.T) {
 	req.SetPathValue("id", candidate.ID)
 	rr := httptest.NewRecorder()
 	a.handleSchemaReview(rr, req)
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status=%d body=%q, want 409", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("status=%d body=%q, want 403", rr.Code, rr.Body.String())
 	}
 	unchanged, _ := store.get(candidate.ID)
 	if unchanged.Status != "LEARNING" || unchanged.Review != nil {

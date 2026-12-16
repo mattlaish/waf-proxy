@@ -84,6 +84,7 @@ type bolaRelationshipContext struct {
 }
 
 type bolaDetectionStore struct {
+	saveMu sync.Mutex // serializes capture through publication of the existing snapshot
 	mu         sync.RWMutex
 	candidates map[string]*BOLACandidate
 	now        func() time.Time
@@ -313,8 +314,10 @@ func (s *bolaDetectionStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	state := bolaCandidateStateFile{Version: bolaCandidateStateVersion, Saved: time.Now().UTC(), Candidates: s.snapshot()}
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-bola-candidates.json"), state)
+	return atomicWriteJSONMode(apiSecurityStatePath(configPath, "api-bola-candidates.json"), state, true, packageAPIStateMax)
 }
 
 func (s *bolaDetectionStore) load(configPath string) error {
@@ -328,16 +331,49 @@ func (s *bolaDetectionStore) load(configPath string) error {
 	if state.Version != 0 && state.Version != bolaCandidateStateVersion {
 		return fmt.Errorf("unsupported BOLA candidate state version %d", state.Version)
 	}
+	// Expiry is the existing retention boundary. Invalid live rows or
+	// capacity conflicts must not silently become a partial restored image.
+	if !uniqueCapturedKeys(state.Candidates, func(v BOLACandidate) string { return v.ID }) {
+		return fmt.Errorf("duplicate retained candidates identity")
+	}
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, row := range state.Candidates {
-		if len(s.candidates) >= bolaCandidateMaxCandidates || !validBOLACandidate(row, now) || s.countIdentityLocked(row.IdentityFingerprint) >= bolaCandidateMaxPerIdentity || s.countObjectLocked(row.LocatorID, row.ObjectFingerprint) >= bolaCandidateMaxPerObject {
+	staged := make(map[string]*BOLACandidate, len(s.candidates))
+	type objectKey struct{ locator, fingerprint string }
+	identityCounts := make(map[string]int)
+	objectCounts := make(map[objectKey]int)
+	for id, v := range s.candidates {
+		if v == nil {
+			return fmt.Errorf("invalid existing candidates row")
+		}
+		staged[id] = v
+		identityCounts[v.IdentityFingerprint]++
+		objectCounts[objectKey{v.LocatorID, v.ObjectFingerprint}]++
+	}
+	for _, v := range state.Candidates {
+		if !v.ExpiresAt.IsZero() && !v.ExpiresAt.After(now) {
 			continue
 		}
-		cp := cloneBOLACandidate(row)
-		s.candidates[row.ID] = &cp
+		if !validBOLACandidate(v, now) {
+			return fmt.Errorf("invalid live retained candidates row")
+		}
+		if _, exists := staged[v.ID]; exists {
+			return fmt.Errorf("retained candidates identity already present")
+		}
+		if len(staged) >= bolaCandidateMaxCandidates {
+			return fmt.Errorf("retained candidates capacity exceeded")
+		}
+		key := objectKey{v.LocatorID, v.ObjectFingerprint}
+		if identityCounts[v.IdentityFingerprint] >= bolaCandidateMaxPerIdentity || objectCounts[key] >= bolaCandidateMaxPerObject {
+			return fmt.Errorf("retained candidates group capacity exceeded")
+		}
+		identityCounts[v.IdentityFingerprint]++
+		objectCounts[key]++
+		cp := cloneBOLACandidate(v)
+		staged[v.ID] = &cp
 	}
+	s.candidates = staged
 	return nil
 }
 

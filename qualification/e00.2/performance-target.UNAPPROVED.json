@@ -1,0 +1,86 @@
+{
+  "format": "waf-proxy-performance-target-v1",
+  "profile": "UNAPPROVED_DO_NOT_EXECUTE",
+  "requirements": [
+    {
+      "role": "coraza_crs",
+      "scenario": "clean-get",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "json-1k",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "json-16k",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "json-64k",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "json-256k",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "sqli-64k",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "xss-64k",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    },
+    {
+      "role": "coraza_crs",
+      "scenario": "traversal",
+      "min_rps": null,
+      "min_app_gbps": null,
+      "max_p99_ms": null,
+      "max_error_rate_percent": null,
+      "max_process_cpu_percent": null,
+      "max_rss_mib": null
+    }
+  ]
+}

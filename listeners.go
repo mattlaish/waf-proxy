@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -41,6 +42,7 @@ type managedListener struct {
 	socketPath string
 	ln         net.Listener
 	done       chan struct{}
+	resources  *listenerResources
 }
 
 type originalSchemeContextKey struct{}
@@ -92,14 +94,15 @@ func prepareTLSFrontendRequest(r *http.Request) (*http.Request, error) {
 }
 
 type listenerManager struct {
-	mu   sync.Mutex
-	srv  *server
-	log  *slog.Logger
-	live map[string]*managedListener // addr -> running server
+	mu        sync.Mutex
+	srv       *server
+	log       *slog.Logger
+	live      map[string]*managedListener // addr -> running server
+	resources *dataPlaneResources
 }
 
 func newListenerManager(s *server, log *slog.Logger) *listenerManager {
-	return &listenerManager{srv: s, log: log, live: map[string]*managedListener{}}
+	return &listenerManager{srv: s, log: log, live: map[string]*managedListener{}, resources: newDataPlaneResources(dataPlaneConnectionLimit, dataPlaneHandlerLimit)}
 }
 
 // buildServer constructs (but does not start) the *http.Server for one address.
@@ -112,7 +115,7 @@ func (m *listenerManager) buildServer(addr string, isTLS bool, cfg Config) *http
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		rt := s.rt.Load()
-		healthy := rt != nil && !s.draining.Load()
+		healthy := rt != nil && !s.draining.Load() && s.haNewRequestAllowed(rt)
 		role := "solo"
 		if h := s.ha.status(); h.Role != "" {
 			role = h.Role
@@ -138,6 +141,10 @@ func (m *listenerManager) buildServer(addr string, isTLS bool, cfg Config) *http
 		rt := s.rt.Load()
 		if rt == nil {
 			http.Error(w, "starting", http.StatusServiceUnavailable)
+			return
+		}
+		if !s.haNewRequestAllowed(rt) {
+			http.Error(w, "external HA admission unavailable", http.StatusServiceUnavailable)
 			return
 		}
 		lr := rt.listeners[addr]
@@ -242,7 +249,9 @@ func (m *listenerManager) prepare(addr string, isTLS bool, cfg Config) (*managed
 		}
 		return nil, err
 	}
-	ml.ln = ln
+	ml.resources = newListenerResources(m.resources, listenerConnectionLimit, listenerHandlerLimit)
+	ml.ln = ml.resources.wrapListener(ln)
+	ml.srv.Handler = ml.resources.wrapHandler(ml.srv.Handler)
 	if ml.isTLS && m.srv.tlsTickets != nil {
 		m.srv.tlsTickets.attach(ml.srv.TLSConfig)
 	}
@@ -463,7 +472,7 @@ func (m *listenerManager) startAll(cfg Config) {
 }
 
 // shutdown closes every listener (process exit).
-func (m *listenerManager) shutdown(ctx context.Context) {
+func (m *listenerManager) shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	srvs := make([]*http.Server, 0, len(m.live))
 	for _, ml := range m.live {
@@ -471,9 +480,13 @@ func (m *listenerManager) shutdown(ctx context.Context) {
 	}
 	m.live = map[string]*managedListener{}
 	m.mu.Unlock()
+	var errs []error
 	for _, srv := range srvs {
-		_ = srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			errs = append(errs, err)
+		}
 	}
+	return errors.Join(errs...)
 }
 
 func (m *listenerManager) count() int {
@@ -502,7 +515,9 @@ func releaseForFrontendOwnership(ml *managedListener) {
 func gracefulClose(srv *http.Server) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	_ = srv.Shutdown(ctx)
+	if err := srv.Shutdown(ctx); err != nil {
+		_ = srv.Close()
+	}
 }
 
 func writeHealth(w http.ResponseWriter, ok bool, draining bool, role string) {
@@ -515,4 +530,58 @@ func writeHealth(w http.ResponseWriter, ok bool, draining bool, role string) {
 		"draining": draining,
 		"role":     role,
 	})
+}
+
+// Only authenticated status consumers see configured addresses; never client IDs.
+// Old draining listeners remain in the global gauges until their slots release.
+func (m *listenerManager) resourceStatus(cfg Config) map[string]any {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := make([]map[string]any, 0, len(m.live))
+	keys := make([]string, 0, len(m.live))
+	for addr := range m.live {
+		keys = append(keys, addr)
+	}
+	sort.Strings(keys)
+	for _, addr := range keys {
+		ml := m.live[addr]
+		if ml.resources == nil {
+			continue
+		}
+		plane := "go_http"
+		if ml.isTLS {
+			plane = "go_tls"
+		}
+		if ml.socketPath != "" {
+			plane = "private_frontend_hop"
+		}
+		read := int64(ml.srv.ReadTimeout / time.Second)
+		idle := int64(ml.srv.IdleTimeout / time.Second)
+		write := int64(ml.srv.WriteTimeout / time.Second)
+		rows = append(rows, map[string]any{"listener": addr, "plane": plane, "connections": ml.resources.connections.status(), "handlers": ml.resources.handlers.status(), "read_seconds": read, "idle_seconds": idle, "write_seconds": write, "header_bytes": ml.srv.MaxHeaderBytes, "timeout_config_mismatch": listenerTimeoutMismatch(ml.srv, cfg)})
+	}
+	return map[string]any{"scope": "node_local_data_plane", "connections": m.resources.connections.status(), "handlers": m.resources.handlers.status(), "listeners": rows, "external_public_tls_connection_cap_covered": false, "external_frontend_configured": tlsfront.FrontendEnabled(cfg.TLSAcceleration), "external_frontend_request_ceiling": tlsfront.FrontendRequestLimit}
+}
+
+// Server deadline fields are immutable after Serve starts. A policy apply keeps
+// unrelated sockets alive; report a pending listener restart instead of claiming
+// that a changed timeout is effective. No automatic restart is performed.
+func listenerTimeoutMismatch(srv *http.Server, cfg Config) bool {
+	return srv.ReadHeaderTimeout != time.Duration(cfg.ReadTimeoutSec)*time.Second || srv.ReadTimeout != time.Duration(cfg.ReadTimeoutSec)*time.Second || srv.IdleTimeout != time.Duration(cfg.IdleTimeoutSec)*time.Second || srv.WriteTimeout != time.Duration(cfg.BackendTimeoutSec+10)*time.Second
+}
+func (m *listenerManager) timeoutsPending(cfg Config) bool {
+	if m == nil {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, ml := range m.live {
+		if listenerTimeoutMismatch(ml.srv, cfg) {
+			return true
+		}
+	}
+	return false
 }

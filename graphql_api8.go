@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	graphqlStateVersion          = 1
+	graphqlStateVersion          = 2
 	graphqlQueueCapacity         = 1024
 	graphqlMaxOperations         = 4096
 	graphqlMaxPersistedQueries   = 4096
@@ -170,6 +171,7 @@ type graphqlStateFile struct {
 	Contracts  []GraphQLSchemaContract   `json:"schema_contracts"`
 	Policies   []GraphQLPolicy           `json:"policies"`
 	Violations []GraphQLViolation        `json:"violations,omitempty"`
+	Pending    *coreGraphQLPending       `json:"pending,omitempty"`
 }
 
 type graphqlRuntimeSnapshot struct {
@@ -194,13 +196,14 @@ type graphqlObservation struct {
 }
 
 type graphqlStore struct {
-	mu         sync.RWMutex
-	operations map[string]*GraphQLOperation
-	persisted  map[string]*GraphQLPersistedProfile
-	contracts  map[string]*GraphQLSchemaContract
-	policies   map[string]*GraphQLPolicy
-	violations []GraphQLViolation
-	now        func() time.Time
+	mu          sync.RWMutex
+	corePending *coreGraphQLPending
+	operations  map[string]*GraphQLOperation
+	persisted   map[string]*GraphQLPersistedProfile
+	contracts   map[string]*GraphQLSchemaContract
+	policies    map[string]*GraphQLPolicy
+	violations  []GraphQLViolation
+	now         func() time.Time
 
 	runtime atomic.Pointer[graphqlRuntimeSnapshot]
 	queue   chan graphqlObservation
@@ -286,6 +289,11 @@ func (s *graphqlStore) processObservation(ev graphqlObservation) {
 		now = s.now().UTC()
 	}
 	s.mu.Lock()
+	if s.corePending != nil {
+		s.mu.Unlock()
+		s.dropped.Add(1)
+		return
+	}
 	s.pruneLocked(now)
 	op := s.operations[ev.Operation.ID]
 	if op == nil && len(s.operations) < graphqlMaxOperations {
@@ -381,6 +389,9 @@ func cloneGraphQLPolicy(v GraphQLPolicy) GraphQLPolicy {
 }
 
 func (s *graphqlStore) pruneLocked(now time.Time) {
+	if s.corePending != nil {
+		return
+	}
 	for id, v := range s.operations {
 		if v == nil || !v.ExpiresAt.After(now) {
 			delete(s.operations, id)
@@ -888,7 +899,7 @@ func (s *graphqlStore) persistedProfile(hash string) (GraphQLPersistedProfile, b
 		return GraphQLPersistedProfile{}, false
 	}
 	p, ok := snap.Persisted[strings.ToLower(hash)]
-	return p, ok
+	return p, ok && p.ExpiresAt.After(s.now().UTC())
 }
 
 func (s *graphqlStore) operationsSnapshot() []GraphQLOperation {
@@ -968,6 +979,9 @@ func (s *graphqlStore) recordViolations(rows []GraphQLViolation) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return
+	}
 	for i := range rows {
 		if rows[i].Time.IsZero() {
 			rows[i].Time = s.now().UTC()
@@ -1811,7 +1825,15 @@ func decodeGraphQLEnvelope(r *http.Request) (graphqlEnvelope, bool, error) {
 	}
 	ct := strings.ToLower(normalizeMediaType(r.Header.Get("Content-Type")))
 	if r.Method == http.MethodGet {
-		q := r.URL.Query()
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		if err != nil {
+			return graphqlEnvelope{}, false, errors.New("invalid GraphQL query parameters")
+		}
+		for _, name := range []string{"query", "extensions", "variables", "operationName"} {
+			if len(q[name]) > 1 {
+				return graphqlEnvelope{}, true, errors.New("duplicate GraphQL query parameter")
+			}
+		}
 		query := q.Get("query")
 		ext := q.Get("extensions")
 		if query == "" && ext == "" {
@@ -1822,7 +1844,7 @@ func decodeGraphQLEnvelope(r *http.Request) (graphqlEnvelope, bool, error) {
 			if len(raw) > graphqlMaxQueryBytes {
 				return env, true, errors.New("GraphQL variables exceed limit")
 			}
-			if err := json.Unmarshal([]byte(raw), &env.Variables); err != nil {
+			if err := decodeUniqueGraphQLJSON([]byte(raw), &env.Variables, false); err != nil {
 				return env, true, errors.New("invalid GraphQL variables JSON")
 			}
 		}
@@ -1860,8 +1882,7 @@ func decodeGraphQLEnvelope(r *http.Request) (graphqlEnvelope, bool, error) {
 		Variables     map[string]json.RawMessage `json:"variables"`
 		Extensions    json.RawMessage            `json:"extensions"`
 	}
-	dec := json.NewDecoder(strings.NewReader(string(prefix)))
-	if err := dec.Decode(&raw); err != nil {
+	if err := decodeUniqueGraphQLJSON(prefix, &raw, true); err != nil {
 		return graphqlEnvelope{}, false, nil
 	}
 	if raw.Query == "" && len(raw.Extensions) == 0 {
@@ -1883,7 +1904,7 @@ func decodePersistedExtension(raw []byte, env *graphqlEnvelope) error {
 			SHA256Hash string `json:"sha256Hash"`
 		} `json:"persistedQuery"`
 	}
-	if json.Unmarshal(raw, &x) != nil {
+	if decodeUniqueGraphQLJSON(raw, &x, true) != nil {
 		return errors.New("invalid GraphQL extensions")
 	}
 	if x.PersistedQuery == nil {
@@ -2012,12 +2033,13 @@ func (s *graphqlStore) wrap(site string, next http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			ct := strings.ToLower(normalizeMediaType(r.Header.Get("Content-Type")))
-			if r.Method != http.MethodPost || (ct != "application/json" && ct != "application/graphql+json") {
-				next.ServeHTTP(w, r)
-				return
+			// An explicit endpoint policy must not be bypassed by an envelope
+			// that cannot be classified (including unsupported media types).
+			// The endpoint ID includes the method; unrelated methods/sites remain
+			// outside this policy. Existing fallback mode determines the action.
+			if decodeErr == nil {
+				decodeErr = errors.New("invalid or unsupported GraphQL envelope")
 			}
-			decodeErr = errors.New("invalid GraphQL JSON envelope")
 		}
 		at := s.now().UTC()
 		var analysis graphqlAnalysis
@@ -2142,24 +2164,13 @@ func (s *graphqlStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	now := s.now().UTC()
 	s.mu.Lock()
-	s.pruneLocked(now)
-	state := graphqlStateFile{Version: graphqlStateVersion, Saved: now, Operations: make([]GraphQLOperation, 0, len(s.operations)), Persisted: make([]GraphQLPersistedProfile, 0, len(s.persisted)), Contracts: make([]GraphQLSchemaContract, 0, len(s.contracts)), Policies: make([]GraphQLPolicy, 0, len(s.policies)), Violations: append([]GraphQLViolation(nil), s.violations...)}
-	for _, v := range s.operations {
-		state.Operations = append(state.Operations, cloneGraphQLOperation(*v))
+	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return errInvestigationUncertain
 	}
-	for _, v := range s.persisted {
-		state.Persisted = append(state.Persisted, cloneGraphQLPersisted(*v))
-	}
-	for _, v := range s.contracts {
-		state.Contracts = append(state.Contracts, cloneGraphQLContract(*v))
-	}
-	for _, v := range s.policies {
-		state.Policies = append(state.Policies, cloneGraphQLPolicy(*v))
-	}
-	s.mu.Unlock()
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-graphql.json"), state)
+	s.pruneLocked(s.now().UTC())
+	return atomicWriteJSONMode(apiSecurityStatePath(configPath, "api-graphql.json"), s.coreSnapshotLocked(), true, packageAPIStateMax)
 }
 func (s *graphqlStore) load(configPath string) error {
 	if s == nil {
@@ -2169,12 +2180,19 @@ func (s *graphqlStore) load(configPath string) error {
 	if err := readJSONIfExists(apiSecurityStatePath(configPath, "api-graphql.json"), &state); err != nil {
 		return err
 	}
-	if state.Version != 0 && state.Version != graphqlStateVersion {
+	if state.Version != 0 && state.Version != 1 && state.Version != graphqlStateVersion {
 		return fmt.Errorf("unsupported GraphQL state version %d", state.Version)
 	}
 	now := s.now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if state.Pending != nil {
+		if validateCoreGraphQLPending(state) != nil {
+			return errInvestigationUncertain
+		}
+		s.coreAdoptLocked(state)
+		return nil
+	}
 	for _, v := range state.Operations {
 		if len(s.operations) >= graphqlMaxOperations || !validGraphQLOperation(v, now) {
 			continue

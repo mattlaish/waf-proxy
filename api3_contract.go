@@ -131,7 +131,10 @@ type parsedContractDocument struct {
 }
 
 type contractStore struct {
-	mu sync.RWMutex
+	saveMu sync.Mutex // serializes capture through publication of the existing snapshot
+	mu              sync.RWMutex
+	pending         *contractImportPending
+	importUncertain bool
 
 	contracts        map[string]APIContract
 	versions         map[string]APIContractVersion
@@ -1381,30 +1384,7 @@ func newDriftEvent(contractID, versionID, bindingID, location, typ, severity, de
 }
 
 func (a *adminServer) handleContractImport(w http.ResponseWriter, r *http.Request) {
-	if a == nil || a.srv == nil || a.srv.contracts == nil {
-		http.Error(w, "contract store unavailable", http.StatusServiceUnavailable)
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
-	var req struct {
-		Name        string `json:"name"`
-		Application string `json:"application"`
-		Document    string `json:"document"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid contract request", http.StatusBadRequest)
-		return
-	}
-	version, err := a.srv.contracts.importDocument(req.Name, req.Application, req.Document)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	if err := a.srv.contracts.save(a.srv.configPath); err != nil {
-		http.Error(w, "contract imported but persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSONCode(w, http.StatusCreated, version)
+	a.handleReviewedContractImport(w, r)
 }
 
 func (a *adminServer) handleContracts(w http.ResponseWriter, _ *http.Request) {
@@ -1435,26 +1415,7 @@ func (a *adminServer) handleContractVersions(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *adminServer) handleContractMatch(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	version, ops, ok := a.srv.contracts.latestVersion(id)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	var observed []apiOperation
-	if a.srv.apiOps != nil {
-		observed = a.srv.apiOps.snapshot()
-	}
-	bindings := matchContractOperations(version, ops, observed)
-	a.srv.contracts.saveBindings(version.ID, bindings)
-	if a.srv.objectLocators != nil {
-		a.srv.objectLocators.refreshContractSources(a.srv.contracts)
-	}
-	if err := a.srv.contracts.save(a.srv.configPath); err != nil {
-		http.Error(w, "binding persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, bindings)
+	a.handleReviewedContractDerived(w, r, "match")
 }
 
 func (a *adminServer) handleContractBindings(w http.ResponseWriter, r *http.Request) {
@@ -1467,32 +1428,7 @@ func (a *adminServer) handleContractBindings(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *adminServer) handleContractCompare(w http.ResponseWriter, r *http.Request) {
-	contractID := r.PathValue("id")
-	var req struct {
-		FromVersionID string `json:"from_version_id"`
-		ToVersionID   string `json:"to_version_id"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid compare request", http.StatusBadRequest)
-		return
-	}
-	from, fromOps, ok := a.srv.contracts.version(req.FromVersionID)
-	if !ok || from.ContractID != contractID {
-		http.Error(w, "unknown from_version_id", http.StatusBadRequest)
-		return
-	}
-	to, toOps, ok := a.srv.contracts.version(req.ToVersionID)
-	if !ok || to.ContractID != contractID {
-		http.Error(w, "unknown to_version_id", http.StatusBadRequest)
-		return
-	}
-	diffs := compareContractVersions(contractID, from, fromOps, to, toOps)
-	a.srv.contracts.saveDiffs(contractID, diffs)
-	if err := a.srv.contracts.save(a.srv.configPath); err != nil {
-		http.Error(w, "diff persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, diffs)
+	a.handleReviewedContractDerived(w, r, "compare")
 }
 
 func (a *adminServer) handleContractDiffs(w http.ResponseWriter, r *http.Request) {
@@ -1516,13 +1452,5 @@ func (a *adminServer) handleContractDrift(w http.ResponseWriter, r *http.Request
 		observed = a.srv.apiOps.snapshot()
 	}
 	bindings := matchContractOperations(version, ops, observed)
-	a.srv.contracts.saveBindings(version.ID, bindings)
-	if a.srv.objectLocators != nil {
-		a.srv.objectLocators.refreshContractSources(a.srv.contracts)
-	}
-	if err := a.srv.contracts.save(a.srv.configPath); err != nil {
-		http.Error(w, "binding persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
 	writeJSON(w, driftAgainstLearnedSchema(id, version, ops, bindings, a.srv.schema, observed))
 }

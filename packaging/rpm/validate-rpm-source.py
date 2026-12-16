@@ -26,7 +26,8 @@ need(r'^%dir\s+%attr\(0750,waf,waf\)\s+/var/lib/waf-proxy\s*$', 'persistent stat
 need(r'^/usr/lib/systemd/system/waf-proxy\.service\s*$', 'main systemd unit not packaged under /usr/lib/systemd/system', re.M)
 need(r'^/usr/lib/systemd/system/waf-tls-frontend\.service\s*$', 'TLS systemd unit not packaged under /usr/lib/systemd/system', re.M)
 need(r'if \[ ! -e /etc/waf/waf-proxy\.env \]; then', 'one-time admin secret creation missing')
-need(r'try-restart waf-proxy\.service', 'controlled main-service upgrade restart missing')
+need(r'offline fenced maintenance required', 'offline admission missing')
+forbid(r'\bsystemctl\s+(?:try-restart|restart)\b', 'implicit activation forbidden')
 need(r'if \[ "\$1" -eq 0 \].*systemctl', 'erase-only stop semantics missing', re.S)
 need(r'preserved /etc/waf/waf-proxy\.env', 'explicit secret/state preservation notice missing')
 
@@ -67,7 +68,7 @@ for token,label in [
     if token not in build: errors.append(f'missing builder invariant: {label}')
 for token,label in [
     ('%{FILEFLAGS}','RPM config flag verification'),
-    ('try-restart waf-proxy.service','upgrade restart verification'),
+    ('offline fenced maintenance required','offline admission verification'),
     ('StateDirectory=waf-proxy','persistent state verification'),
     ('admin secret must not be packaged','secret exclusion verification')]:
     if token not in verify: errors.append(f'missing verifier invariant: {label}')

@@ -1,0 +1,92 @@
+{
+  "schema": "waf.e072.implementation-first.v1",
+  "input_worktree_sha256": "71b13bb89aac00a22ce4d27463e1f054904e6aafe7e0093acf86db424843123a",
+  "numbered_ancestor": "R33",
+  "original_scope": "乾淨目標 OS 安裝／升級／schema migration／降版限制／回滾／還原矩陣",
+  "original_dependencies": "E07.1",
+  "original_acceptance": "有狀態與資料相容性測試；更新任一階段中斷可恢復；舊 schema 不被靜默破壞；測試實際服務、listen IP、權限及後端流量",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "managed_native_package_lifecycle": "IMPLEMENTED_UNTESTED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E07.1": "PARTIAL"
+  },
+  "implemented": [
+    "independently pinned native package approval and exact backup",
+    "fixed package identity and eight selected runtime payload pins",
+    "private stage and native target compatibility capability, managed CRS, SOC and committed outbox",
+    "guarded DEB/RPM pre-replacement and installed DEB prerm",
+    "durable package intent and private manager log; managed activation and maintenance HOLD",
+    "explicit inspect/reconcile of exact predecessor or target without replay",
+    "packaged restore stage compatibility and existing HOLD",
+    "managed rules blocked on in-process update/rollback and opt-in direct update mode",
+    "12 persisted API/sitemap formats and 3 existing keys checked read-only; fail closed startup/load",
+    "target API-state compatibility on managed source and package, direct updater refuses known state",
+    "10 known legacy 0/missing-version state types: independently pinned single-file migration, exact predecessor recovery, durable HOLD",
+    "fixed config-side restore HOLD and source restore target format check"
+  ],
+  "remaining": [
+    "old RPM/direct root or old helper bypass; no universal host fence",
+    "arbitrary interrupted native package database repair",
+    "complete semantic state coverage and non-legacy migrations beyond existing loader semantics",
+    "full live restore and custom paths; actual OS/service/backend and SELinux matrix",
+    "E07.1 full supply-chain coverage and dependency acceptance",
+    "guarded native lifecycle qualification campaign and all formal tests/review",
+    "all E01.2 original unresolved obligations retained in prior status"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "api_state_format_compatibility": "IMPLEMENTED_UNTESTED",
+  "legacy_v0_to_v1_single_file_migration": "IMPLEMENTED_UNTESTED",
+  "interrupted_migration_recovery": "IMPLEMENTED_UNTESTED",
+  "config_restore_hold": "IMPLEMENTED_UNTESTED",
+  "previous_checkpoint": {
+    "schema": "waf.e072.implementation-first.v1",
+    "input_worktree_sha256": "3af624720336e8632799e714b5c574bb932c7d2641b9bba1cfd7223e6c810300",
+    "numbered_ancestor": "R33",
+    "original_scope": "乾淨目標 OS 安裝／升級／schema migration／降版限制／回滾／還原矩陣",
+    "original_dependencies": "E07.1",
+    "original_acceptance": "有狀態與資料相容性測試；更新任一階段中斷可恢復；舊 schema 不被靜默破壞；測試實際服務、listen IP、權限及後端流量",
+    "implementation_status": "IMPLEMENTATION_PARTIAL",
+    "managed_native_package_lifecycle": "IMPLEMENTED_UNTESTED",
+    "qualification_status": "DEFERRED",
+    "formal_accepted": false,
+    "dependency_acceptance": {
+      "E07.1": "PARTIAL"
+    },
+    "implemented": [
+      "independently pinned native package approval and exact backup",
+      "fixed package identity and eight selected runtime payload pins",
+      "private stage and native target compatibility capability, managed CRS, SOC and committed outbox",
+      "guarded DEB/RPM pre-replacement and installed DEB prerm",
+      "durable package intent and private manager log; managed activation and maintenance HOLD",
+      "explicit inspect/reconcile of exact predecessor or target without replay",
+      "packaged restore stage compatibility and existing HOLD",
+      "managed rules blocked on in-process update/rollback and opt-in direct update mode"
+    ],
+    "remaining": [
+      "old RPM/direct root or old helper bypass; no universal host fence",
+      "arbitrary interrupted native package database repair",
+      "full application schema migration and semantic state coverage",
+      "live restore and custom paths; actual OS/service/backend and SELinux matrix",
+      "E07.1 full supply-chain coverage and dependency acceptance",
+      "guarded native lifecycle qualification campaign and all formal tests/review",
+      "all E01.2 original unresolved obligations retained in prior status"
+    ],
+    "tests": "NOT_RUN",
+    "code_review": "DEFERRED",
+    "native_qualification": "DEFERRED",
+    "scope_complete": false,
+    "full_regression_green": false,
+    "release_eligible": false,
+    "installation_approved": false,
+    "production": "NO-GO"
+  }
+}

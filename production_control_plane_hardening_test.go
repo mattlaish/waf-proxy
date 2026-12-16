@@ -111,7 +111,7 @@ func TestProductionHAPeerAuthUsesDedicatedToken(t *testing.T) {
 
 	req := httptest.NewRequest(http.MethodPut, "/api/ha/peer-config", nil)
 	req.Header.Set("Authorization", "Bearer admin-secret")
-	req.Header.Set("X-WAF-HA-Sync", "v1")
+	req.Header.Set("X-WAF-HA-Sync", "v2")
 	rr := httptest.NewRecorder()
 	h(rr, req)
 	if rr.Code != http.StatusUnauthorized {
@@ -128,7 +128,7 @@ func TestProductionHAPeerAuthUsesDedicatedToken(t *testing.T) {
 
 	req = httptest.NewRequest(http.MethodPut, "/api/ha/peer-config", nil)
 	req.Header.Set("Authorization", "Bearer replica-secret")
-	req.Header.Set("X-WAF-HA-Sync", "v1")
+	req.Header.Set("X-WAF-HA-Sync", "v2")
 	rr = httptest.NewRecorder()
 	h(rr, req)
 	if rr.Code != http.StatusNoContent {
@@ -157,7 +157,7 @@ func TestProductionHASyncCoalescesLatestPendingConfig(t *testing.T) {
 			close(firstStarted)
 			<-releaseFirst
 		}
-		w.WriteHeader(http.StatusNoContent)
+		writeJSON(w, haSyncReceipt{Digest: env.TargetDigest})
 	}))
 	defer server.Close()
 
@@ -168,6 +168,7 @@ func TestProductionHASyncCoalescesLatestPendingConfig(t *testing.T) {
 	h.configure(HAConfig{Enabled: true, Role: "primary", PeerURL: server.URL, PeerToken: "peer-secret", SyncConfig: true})
 
 	first := defaultConfig()
+	first.HA = h.snapshotCfg()
 	first.EngineMode = "DetectionOnly"
 	latest := first
 	latest.EngineMode = "On"
@@ -307,7 +308,7 @@ func TestProductionUpdateLocalhostRejectsForwardedRequests(t *testing.T) {
 }
 
 func TestProductionL7SaturationUsesBoundedOverflowBucket(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"site"}, []string{})
 	now := time.Unix(1_700_000_000, 0)
 	const targetShard = 0
 	filled := 0

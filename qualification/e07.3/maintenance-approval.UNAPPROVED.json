@@ -1,0 +1,86 @@
+{
+  "schema": "waf.e073.maintenance-approval.v1",
+  "status": "UNAPPROVED",
+  "authorization_to_release": false,
+  "authorization_to_execute": false,
+  "candidate_source_sha256": null,
+  "policy_revision": null,
+  "approval_ref": null,
+  "approved_by": null,
+  "approved_at_utc": null,
+  "maintainer_roles": {
+    "security_intake": null,
+    "risk_review": null,
+    "release_maintainer": null,
+    "signing_authority": null,
+    "operations_recovery": null,
+    "disclosure_contact": null,
+    "backup_delegate": null
+  },
+  "severity_classes": [
+    {
+      "class": "CRITICAL",
+      "acknowledgement_target_hours": null,
+      "triage_target_hours": null,
+      "mitigation_target_hours": null,
+      "fix_target_hours": null,
+      "disclosure_target_hours": null
+    },
+    {
+      "class": "HIGH",
+      "acknowledgement_target_hours": null,
+      "triage_target_hours": null,
+      "mitigation_target_hours": null,
+      "fix_target_hours": null,
+      "disclosure_target_hours": null
+    },
+    {
+      "class": "MEDIUM",
+      "acknowledgement_target_hours": null,
+      "triage_target_hours": null,
+      "mitigation_target_hours": null,
+      "fix_target_hours": null,
+      "disclosure_target_hours": null
+    },
+    {
+      "class": "LOW",
+      "acknowledgement_target_hours": null,
+      "triage_target_hours": null,
+      "mitigation_target_hours": null,
+      "fix_target_hours": null,
+      "disclosure_target_hours": null
+    },
+    {
+      "class": "UNCLASSIFIED",
+      "acknowledgement_target_hours": null,
+      "triage_target_hours": null,
+      "mitigation_target_hours": null,
+      "fix_target_hours": null,
+      "disclosure_target_hours": null
+    }
+  ],
+  "clock_contract": {
+    "start_event": null,
+    "end_events": null,
+    "calendar_or_business_hours": null,
+    "timezone": null,
+    "pause_rules": null,
+    "escalation_rules": null,
+    "exception_authority": null
+  },
+  "platform_matrix_sha256": null,
+  "component_matrix_sha256": null,
+  "support_window": {
+    "release_identity": null,
+    "start_utc": null,
+    "end_utc": null,
+    "security_only_start_utc": null,
+    "eol_notice_utc": null,
+    "extended_support_ref": null
+  },
+  "private_reporting_channel": null,
+  "public_advisory_channel": null,
+  "trust_policy_pin": null,
+  "retention_policy_ref": null,
+  "notes": "Template only. Null is unapproved, not zero or unlimited. Independent exact approval required; no executable admission or SLA."
+}

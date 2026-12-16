@@ -1,0 +1,35 @@
+{
+  "schema": "waf.e091.implementation-first.v1",
+  "input_worktree_sha256": "e097535b2e9a364ef6e056991041b6fb3151cea86a6ac45170522622d5bc02ef",
+  "numbered_ancestor": "R33",
+  "original_scope": "信號 schema、來源／可信度、短期第一方簽署識別與隱私設定",
+  "original_dependencies": "E00.2",
+  "original_acceptance": "不把 IP 當裝置；區分直接 TLS 與 CDN／LB 信號；偽造 client header 無法提升信任；輪替、TTL、關閉與刪除可測；預設不做跨站追蹤或持久侵入式 fingerprint",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_signal_provenance": "IMPLEMENTED_UNTESTED",
+  "bounded_first_party_cookie": "IMPLEMENTED_UNTESTED_DIRECT_GO_TLS_ONLY",
+  "privacy_lifecycle": "IMPLEMENTED_UNTESTED_STATELESS_BOUNDED",
+  "site_configuration": "DEFAULT_OFF_NOT_CONFIGURED",
+  "source_scope": "NODE_LOCAL_STANDALONE",
+  "blocking": "NOT_IMPLEMENTED_NOT_AUTHORIZED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E00.2": "PLANNED",
+    "E00.1": "PARTIAL"
+  },
+  "remaining": [
+    "actual browser/topology/forwarding contract, concurrency, privacy and performance qualification",
+    "individual copied-token revocation and guaranteed browser/memory erasure not implemented; no durable identity by design",
+    "proxy/local frontend cookie issuance unsupported; no HA continuity",
+    "all prior historical gates and unresolved scope retained"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

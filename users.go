@@ -13,7 +13,7 @@ package main
 // after a restart); a persistence seam exists for later.
 
 import (
-	"bufio"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -21,7 +21,9 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -70,22 +72,60 @@ func canReview(role string) bool {
 // ── user model ──────────────────────────────────────────────────────────
 
 type UserConfig struct {
+	AccountID    string `json:"account_id,omitempty"` // stable non-reused local account identity
 	Username     string `json:"username"`
 	PasswordHash string `json:"password_hash"` // pbkdf2$sha256$iter$salt$hash ; masked on read
 	Role         string `json:"role"`
 	Disabled     bool   `json:"disabled,omitempty"`
 }
 
+// A local account ID is a fixed, lowercase 128-bit random identity. Legacy
+// empty IDs are readable but cannot authorize durable governance.
+func validLocalAccountID(id string) bool {
+	if !strings.HasPrefix(id, "acct_") || len(id) != 37 {
+		return false
+	}
+	return validDeliveryEventID(strings.TrimPrefix(id, "acct_"))
+}
+
+func localReviewActor(id string) string { return "local:" + id }
+
+func validLocalReviewActor(actor string) bool {
+	return strings.HasPrefix(actor, "local:") && validLocalAccountID(strings.TrimPrefix(actor, "local:"))
+}
+
+// The prefix is the record compatibility discriminator. Old OIDC actor
+// strings retain their exact representation; old OIDC-only readers refuse
+// new local records rather than treating them as legacy OIDC.
+func validPolicyReviewActor(actor string) bool {
+	return scopeOIDCUser(actor) || validLocalReviewActor(actor)
+}
+
+func samePolicyReviewMethod(a, b string) bool {
+	return (scopeOIDCUser(a) && scopeOIDCUser(b)) ||
+		(validLocalReviewActor(a) && validLocalReviewActor(b))
+}
+
 func (c Config) validateUsers() error {
 	seen := map[string]bool{}
+	seenIDs := map[string]bool{}
 	for i, u := range c.Users {
 		if strings.TrimSpace(u.Username) == "" {
 			return fmt.Errorf("user %d: username required", i+1)
+		}
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(u.Username)), oidcUserPrefix) {
+			return fmt.Errorf("reserved OIDC username namespace")
 		}
 		if seen[strings.ToLower(u.Username)] {
 			return fmt.Errorf("duplicate user %q", u.Username)
 		}
 		seen[strings.ToLower(u.Username)] = true
+		if u.AccountID != "" {
+			if !validLocalAccountID(u.AccountID) || seenIDs[u.AccountID] {
+				return fmt.Errorf("invalid or duplicate account_id for user %q", u.Username)
+			}
+			seenIDs[u.AccountID] = true
+		}
 		if !validRole(u.Role) {
 			return fmt.Errorf("user %q: role must be admin, operator, reviewer, or viewer", u.Username)
 		}
@@ -165,10 +205,15 @@ func verifyPassword(pw, encoded string) bool {
 
 // ── sessions (in-memory) ────────────────────────────────────────────────
 
+const oidcSessionTTL = 15 * time.Minute
+const oidcUserPrefix = "oidc:"
+
 type session struct {
-	user    string
-	role    string
-	expires time.Time
+	user      string
+	accountID string
+	role      string
+	expires   time.Time
+	method    string
 }
 
 type sessionStore struct {
@@ -182,15 +227,77 @@ func newSessionStore() *sessionStore {
 }
 
 func (s *sessionStore) createWithError(user, role string) (string, error) {
+	return s.createLocalWithError(user, "", role)
+}
+
+func newLocalAccountID() (string, error) {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate account id: %w", err)
+	}
+	return fmt.Sprintf("acct_%x", b), nil
+}
+
+func (s *sessionStore) bindAccountID(id, accountID string) {
+	if accountID == "" {
+		return
+	}
+	s.mu.Lock()
+	if sess, ok := s.byID[id]; ok {
+		sess.accountID = accountID
+		s.byID[id] = sess
+	}
+	s.mu.Unlock()
+}
+
+func (s *sessionStore) createLocalWithError(user, accountID, role string) (string, error) {
 	b := make([]byte, 24)
 	if _, err := rand.Read(b); err != nil {
 		return "", fmt.Errorf("generate session token: %w", err)
 	}
 	id := base64.RawURLEncoding.EncodeToString(b)
 	s.mu.Lock()
-	s.byID[id] = session{user: user, role: role, expires: time.Now().Add(s.ttl)}
+	s.byID[id] = session{user: user, accountID: accountID, role: role, expires: time.Now().Add(s.ttl), method: "password"}
 	s.mu.Unlock()
 	return id, nil
+}
+
+// OIDC sessions share the existing bearer store and role authority, but have
+// their own bounded lifetime and admission cap. Never store IdP tokens.
+func (s *sessionStore) createOIDC(user, role string, expiry time.Time) (string, error) {
+	now := time.Now()
+	if !expiry.After(now) || expiry.After(now.Add(oidcSessionTTL)) || !validRole(role) || !strings.HasPrefix(user, oidcUserPrefix) {
+		return "", errors.New("invalid OIDC session")
+	}
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	id := base64.RawURLEncoding.EncodeToString(b)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for k, v := range s.byID {
+		if !now.Before(v.expires) {
+			delete(s.byID, k)
+		} else if v.method == "oidc_mfa" {
+			n++
+		}
+	}
+	if n >= 256 {
+		return "", errors.New("OIDC session capacity exhausted")
+	}
+	s.byID[id] = session{user: user, accountID: user, role: role, expires: expiry, method: "oidc_mfa"}
+	return id, nil
+}
+func (s *sessionStore) revokeOIDC(user string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.byID {
+		if v.method == "oidc_mfa" && v.user == user {
+			delete(s.byID, k)
+		}
+	}
 }
 
 // create is retained for test helpers. Production login uses createWithError
@@ -207,7 +314,7 @@ func (s *sessionStore) lookup(id string) (session, bool) {
 	if !ok {
 		return session{}, false
 	}
-	if time.Now().After(sess.expires) {
+	if !time.Now().Before(sess.expires) {
 		delete(s.byID, id)
 		return session{}, false
 	}
@@ -231,98 +338,347 @@ func (s *sessionStore) revoke(user string) {
 	}
 }
 
-// ── audit trail (in-memory ring) ─────────────────────────────────────────
+// revokeOther drops all sessions for a user except the active token (on password change).
+func (s *sessionStore) revokeAccountID(accountID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, sess := range s.byID {
+		if sess.method == "password" && sess.accountID == accountID {
+			delete(s.byID, id)
+		}
+	}
+}
+
+func (s *sessionStore) revokeOther(user, keepID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, sess := range s.byID {
+		if id != keepID && strings.EqualFold(sess.user, user) {
+			delete(s.byID, id)
+		}
+	}
+}
+
+// ── bounded local audit trail ───────────────────────────────────────────────
 
 type auditEntry struct {
-	Time   string `json:"time"`
-	User   string `json:"user"`
-	Action string `json:"action"`
-	Detail string `json:"detail"`
+	EventID   string `json:"event_id,omitempty"`
+	CreatedAt string `json:"created_at,omitempty"`
+	Time      string `json:"time"`
+	User      string `json:"user"`
+	Action    string `json:"action"`
+	Detail    string `json:"detail"`
+	Durable   bool   `json:"durable"`
+	Truncated bool   `json:"truncated,omitempty"`
 }
 
 type auditLog struct {
-	mu          sync.Mutex
-	recs        []auditEntry
-	cap         int
-	sink        func(user, action, detail string)
-	persistMu   sync.Mutex
-	persistPath string
-	persistLog  *slog.Logger
+	mu                   sync.Mutex
+	recs                 []auditEntry
+	cap                  int
+	sink                 func(eventID, user, action, detail string)
+	persistMu            sync.Mutex
+	persistPath          string
+	persistLock          *os.File
+	persistLog           *slog.Logger
+	persistenceRequested bool
+	persistFailed        uint64
+	persisted            uint64
+	malformed            uint64
+	legacy               uint64
+	lastPersistError     string
+	auditCatalog         auditCatalog
+	auditSealed          map[string]os.FileInfo
+	auditCapacityFull    bool
+	auditRecoveredOnOpen bool
+	writeReservation     *auditWriteReservation
 }
 
 func newAuditLog() *auditLog { return &auditLog{cap: 500} }
 
-const adminAuditRotateBytes int64 = 4 << 20
+func (a *auditLog) isDurable() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.persistPath != "" && a.persistLock != nil && !a.auditCapacityFull
+}
 
+const adminAuditRotateBytes int64 = 4 << 20
+const adminAuditRecordBytes = 64 << 10
+
+// Older releases rotated only before append. Allow a bounded legacy overrun
+// when reading, but rotate before each new append, including separator bytes.
+const adminAuditLegacyReadBytes = adminAuditRotateBytes + (1 << 20)
+
+func checkedAuditFile(path string) (os.FileInfo, error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || !deliverySingleLink(st) || st.Size() > adminAuditLegacyReadBytes {
+		return nil, errors.New("unsafe or oversized audit file")
+	}
+	return st, nil
+}
 func (a *auditLog) configurePersistence(path string, log *slog.Logger) error {
+	return a.configurePersistenceWithExpansion(path, log, "")
+}
+
+func (a *auditLog) configurePersistenceWithExpansion(path string, log *slog.Logger, expansion string) (err error) {
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	a.persistenceRequested = true
+	a.persistLog = log
+	defer func() {
+		if err != nil {
+			a.lastPersistError = deliveryStorageReason(err)
+			a.persistFailed++
+		}
+	}()
+	if a.persistLock != nil {
+		return errors.New("audit persistence already configured")
+	}
 	path = filepath.Clean(path)
 	if !filepath.IsAbs(path) {
-		return fmt.Errorf("audit path must be absolute")
+		return errors.New("audit path must be absolute")
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		return err
+	var lock *os.File
+	if expansion != "" {
+		if !scopeDigest(expansion) || runtimeRestoreGuard(filepath.Join(filepath.Dir(path), "notification-outbox")) != nil {
+			return errAuditCustody
+		}
+		lock, err = lockExistingAuditCatalog(path + ".lock")
+	} else {
+		if err = os.MkdirAll(filepath.Dir(path), 0750); err != nil {
+			return err
+		}
+		lock, err = lockDeliveryFile(path + ".lock")
 	}
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	_ = f.Chmod(0o600)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 4096), 1<<20)
+	ok := false
+	defer func() {
+		if !ok {
+			lock.Close()
+		}
+	}()
+	if expansion != "" {
+		if err = checkAuditExpansionRequest(path, lock, expansion); err != nil {
+			return err
+		}
+	}
+	recovered := false
+	catalog, err := openAuditCatalog(path, lock, &recovered)
+	if err != nil {
+		return err
+	}
 	loaded := make([]auditEntry, 0, a.cap)
-	for scanner.Scan() {
-		var e auditEntry
-		if json.Unmarshal(scanner.Bytes(), &e) == nil {
-			loaded = append(loaded, e)
+	sealed := make(map[string]os.FileInfo)
+	observed := make(map[string]os.FileInfo)
+	for _, file := range catalog.paths(path) {
+		seal := catalog.seal(path, file)
+		st, _, e := auditSegmentRead(context.Background(), file, seal, false, func(line []byte) error {
+			var entry auditEntry
+			if json.Unmarshal(line, &entry) != nil || entry.Time == "" || entry.Action == "" || (entry.EventID != "" && !validDeliveryEventID(entry.EventID)) {
+				a.malformed++
+				return nil
+			}
+			if entry.EventID == "" {
+				a.legacy++
+			}
+			entry.Durable = true
+			loaded = append(loaded, entry)
 			if len(loaded) > a.cap {
 				loaded = loaded[len(loaded)-a.cap:]
 			}
+			return nil
+		})
+		if e != nil {
+			return e
+		}
+		if !auditSegmentSizeOK(path, file, st) {
+			return errAuditCustody
+		}
+		observed[file] = st
+		if seal != "" {
+			sealed[file] = st
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return err
+	if e := auditCatalogNames(path, catalog); e != nil {
+		return e
 	}
+	for file, prior := range sealed {
+		st, e := checkedAuditFile(file)
+		if e != nil || !sameAuditHistoryObservation(prior, st) {
+			return errAuditCustody
+		}
+	}
+	active, e := checkedAuditFile(auditSegmentPath(path, len(catalog.Seals)))
+	if e != nil || !auditSegmentSizeOK(path, auditSegmentPath(path, len(catalog.Seals)), active) {
+		return errAuditCustody
+	}
+	if expansion != "" && catalog.Version == 1 {
+		catalog, err = expandAuditCatalog(path, lock, catalog, expansion, observed)
+		if err != nil {
+			return err
+		}
+	}
+	a.auditCapacityFull = len(catalog.Seals)+1 == catalog.segmentLimit() && active.Size() >= adminAuditRotateBytes-coreAuditRecoveryReserve
+	a.auditCatalog = catalog
+	a.auditRecoveredOnOpen = recovered
+	a.auditSealed = sealed
 	a.mu.Lock()
 	a.recs = loaded
 	a.mu.Unlock()
 	a.persistPath = path
-	a.persistLog = log
+	a.persistLock = lock
+	a.lastPersistError = ""
+	ok = true
 	return nil
 }
 
-func (a *auditLog) persist(entry auditEntry) {
-	if a == nil || a.persistPath == "" {
-		return
+// Caller owns persistMu. Failed or uncertain append poisons the current writer;
+// restart validates existing bytes and observes malformed records without hiding
+// them. Admin mutations still proceed, with explicit degraded audit health.
+func (a *auditLog) persist(entry auditEntry, reservation *auditWriteReservation) error {
+	if a.persistPath == "" || a.lastPersistError != "" {
+		return errors.New("audit persistence unavailable")
 	}
-	a.persistMu.Lock()
-	defer a.persistMu.Unlock()
-	if st, err := os.Stat(a.persistPath); err == nil && st.Size() >= adminAuditRotateBytes {
-		_ = os.Remove(a.persistPath + ".1")
-		if err := os.Rename(a.persistPath, a.persistPath+".1"); err != nil && a.persistLog != nil {
-			a.persistLog.Error("rotate admin audit failed", "err", err)
-		}
+	b, err := json.Marshal(entry)
+	if err != nil || len(b)+2 > adminAuditRecordBytes {
+		return errors.New("audit record exceeds budget")
 	}
-	f, err := os.OpenFile(a.persistPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err = a.auditCatalogReady(); err != nil {
+		return err
+	}
+	if err = a.checkAuditSealedObservations(); err != nil {
+		return err
+	}
+	path := a.activeAuditPath()
+	st, err := checkedAuditFile(path)
 	if err != nil {
-		if a.persistLog != nil {
-			a.persistLog.Error("persist admin audit failed", "err", err)
-		}
-		return
+		return err
 	}
-	_ = f.Chmod(0o600)
-	err = json.NewEncoder(f).Encode(entry)
+	if !auditSegmentSizeOK(a.persistPath, path, st) {
+		return errAuditCustody
+	}
+	if err = a.admitReservedAuditWrite(path, st, int64(len(b)+2), reservation); err != nil {
+		return err
+	}
+	if len(a.auditCatalog.Seals)+1 == a.auditCatalog.segmentLimit() && !coreAuditRecoveryRecord(entry.Action) && st.Size()+int64(len(b)+2) > adminAuditRotateBytes-coreAuditRecoveryReserve {
+		return errAuditCapacity
+	}
+	if st.Size()+int64(len(b)+2) > adminAuditRotateBytes {
+		if err = a.rotateAudit(); err != nil {
+			return err
+		}
+		path = a.activeAuditPath()
+		st, err = checkedAuditFile(path)
+		if err != nil {
+			return err
+		}
+	}
+	if !auditSegmentSizeOK(a.persistPath, path, st) || st.Size()+int64(len(b)+2) > adminAuditRotateBytes {
+		return errAuditCustody
+	}
+	f, err := openSecurityHistoryFile(path)
+	if err != nil {
+		return err
+	}
+	before, e := f.Stat()
+	if e != nil || !sameAuditHistoryObservation(st, before) || !securityHistoryOwned(before) {
+		f.Close()
+		return errAuditCustody
+	}
+	if st.Size() > 0 {
+		var tail [1]byte
+		if _, e = f.ReadAt(tail[:], st.Size()-1); e != nil {
+			f.Close()
+			return e
+		}
+		if tail[0] != '\n' {
+			b = append([]byte{'\n'}, b...)
+		}
+	}
+	b = append(b, '\n')
+	n, err := f.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
 	if err == nil {
 		err = f.Sync()
 	}
-	_ = f.Close()
-	if err != nil && a.persistLog != nil {
-		a.persistLog.Error("persist admin audit failed", "err", err)
+	if err == nil {
+		_, err = observeExactAppend(f, path, st, b)
 	}
+	if e := f.Close(); err == nil {
+		err = e
+	}
+	if err == nil {
+		err = syncDeliveryDir(filepath.Dir(a.persistPath))
+	}
+	if err == nil {
+		a.auditCapacityFull = len(a.auditCatalog.Seals)+1 == a.auditCatalog.segmentLimit() && st.Size()+int64(len(b)) >= adminAuditRotateBytes-coreAuditRecoveryReserve
+	}
+	return err
+}
+func (a *auditLog) add(user, action, detail string) bool {
+	return a.addEntry(user, action, detail).Durable
+}
+func (a *auditLog) addEntry(user, action, detail string) auditEntry {
+	id, idErr := newDeliveryEventID()
+	return a.addReservedEntry(user, action, detail, id, idErr)
 }
 
-func (a *auditLog) add(user, action, detail string) {
-	entry := auditEntry{Time: time.Now().Format("2006-01-02 15:04:05"), User: user, Action: action, Detail: detail}
+// Internal caller may reserve an event identity before persisting its state
+// marker. Only a server-generated ID is passed by the transaction writers.
+func (a *auditLog) addReservedEntry(user, action, detail, id string, idErr error) auditEntry {
+	return a.addCapacityEntry(user, action, detail, id, idErr, nil)
+}
+
+func (a *auditLog) addCapacityEntry(user, action, detail, id string, idErr error, reservation *auditWriteReservation) auditEntry {
+	if idErr == nil && !validDeliveryEventID(id) {
+		idErr = errors.New("invalid internal audit event identity")
+	}
+	now := time.Now()
+	entry := auditEntry{EventID: id, CreatedAt: now.UTC().Format(time.RFC3339Nano), Time: now.Format("2006-01-02 15:04:05"), User: user, Action: action, Detail: detail}
+	// Bound the ring, local record and syslog projection. Preserve event identity.
+	for _, field := range []*string{&entry.User, &entry.Action, &entry.Detail} {
+		if len(*field) > 8192 {
+			*field = strings.ToValidUTF8((*field)[:8192], "?")
+			entry.Truncated = true
+		}
+	}
+	if b, _ := json.Marshal(entry); len(b)+2 > adminAuditRecordBytes {
+		entry.Detail = "[detail omitted: audit record budget]"
+		entry.Truncated = true
+	}
+	a.persistMu.Lock()
+	if a.persistenceRequested {
+		if idErr != nil {
+			a.persistFailed++
+			a.lastPersistError = "audit event ID unavailable"
+		} else {
+			entry.Durable = true
+			if err := a.persist(entry, reservation); err != nil {
+				entry.Durable = false
+				a.persistFailed++
+				if errors.Is(err, errAuditCapacity) {
+					a.auditCapacityFull = true
+				} else if !errors.Is(err, errAuditReservation) {
+					a.lastPersistError = deliveryStorageReason(err)
+				}
+			} else {
+				a.persisted++
+			}
+		}
+		if !entry.Durable && a.persistLog != nil {
+			a.persistLog.Error("admin audit persistence failed", "event_id", entry.EventID)
+		}
+	}
 	a.mu.Lock()
 	a.recs = append(a.recs, entry)
 	if len(a.recs) > a.cap {
@@ -330,12 +686,31 @@ func (a *auditLog) add(user, action, detail string) {
 	}
 	sink := a.sink
 	a.mu.Unlock()
+	a.persistMu.Unlock()
 	if sink != nil {
-		sink(user, action, detail)
+		sink(entry.EventID, entry.User, entry.Action, entry.Detail)
 	}
-	a.persist(entry)
+	return entry
 }
-
+func (a *auditLog) persistenceStats() map[string]any {
+	if a == nil {
+		return map[string]any{"state": "unavailable"}
+	}
+	a.persistMu.Lock()
+	defer a.persistMu.Unlock()
+	state := "memory_only"
+	if a.persistenceRequested {
+		state = "ready"
+		if a.persistPath == "" || a.lastPersistError != "" {
+			state = "storage_error"
+		} else if a.auditCapacityFull {
+			state = "capacity_exhausted"
+		} else if a.malformed > 0 {
+			state = "recovered_with_invalid_rows"
+		}
+	}
+	return map[string]any{"state": state, "persisted_this_process": a.persisted, "failed_this_process": a.persistFailed, "malformed_recovered": a.malformed, "legacy_without_id": a.legacy, "last_error": a.lastPersistError, "retention": "non_destructive_bounded_segments", "max_segment_bytes": adminAuditRotateBytes, "segment_limit": a.auditCatalog.segmentLimit() + 1, "writing_segment_limit": a.auditCatalog.segmentLimit(), "capacity_expanded": a.auditCatalog.Version == 2, "sealed_segments": len(a.auditSealed), "capacity_exhausted": a.auditCapacityFull, "terminal_recovery_reserved_bytes": coreAuditRecoveryReserve, "capacity_exhausted_semantics": "ordinary_admission_exhausted_terminal_reserve_may_remain", "physical_deletion": "disabled", "rotation_recovered_on_open": a.auditRecoveredOnOpen}
+}
 func (a *auditLog) list(limit int) []auditEntry {
 	a.mu.Lock()
 	defer a.mu.Unlock()

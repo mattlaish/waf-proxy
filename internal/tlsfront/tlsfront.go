@@ -31,6 +31,9 @@ const (
 	ProtoHeader      = "X-WAF-TLS-Proto"
 
 	defaultSocketDir = "/run/waf-proxy/tls"
+
+	// Shared nginx request admission after complete headers; not a TCP/TLS cap.
+	FrontendRequestLimit = 512
 )
 
 // AccelerationConfig controls the optional OpenSSL-based TLS frontend. The
@@ -107,6 +110,11 @@ type LiveConfig struct {
 func (c LiveConfig) Validate() error {
 	if err := Validate(c.TLSAcceleration); err != nil {
 		return err
+	}
+	for _, n := range []int{c.ReadTimeoutSec, c.IdleTimeoutSec, c.BackendTimeoutSec} {
+		if n < 0 || n > 86400 {
+			return errors.New("TLS frontend timeouts must be 0-86400 seconds")
+		}
 	}
 	frontend := FrontendEnabled(c.TLSAcceleration)
 	for _, s := range c.Sites {
@@ -381,6 +389,15 @@ func RenderNginx(live LiveConfig, resolved Resolved, runtimeDir string) ([]byte,
 	b.WriteString("  access_log off;\n")
 	b.WriteString("  map $http_upgrade $connection_upgrade { default upgrade; '' ''; }\n")
 	b.WriteString("  server_tokens off;\n")
+	// One nonempty constant key shared by all workers and public listeners.
+	// limit_conn counts only requests with complete headers, including HTTP/2
+	// streams; worker_connections and header timeout govern earlier sockets.
+	b.WriteString("  map $server_port $waf_frontend_admission_key { default node; }\n")
+	b.WriteString("  limit_conn_zone $waf_frontend_admission_key zone=waf_frontend_requests:64k;\n")
+	fmt.Fprintf(&b, "  limit_conn waf_frontend_requests %d;\n", FrontendRequestLimit)
+	b.WriteString("  limit_conn_status 503;\n")
+	// Avoid a rejection-log storm at the configured warn error-log threshold.
+	b.WriteString("  limit_conn_log_level notice;\n")
 	b.WriteString("  ssl_protocols TLSv1.2 TLSv1.3;\n")
 	b.WriteString("  ssl_session_cache shared:WAFSSL:50m;\n")
 	b.WriteString("  ssl_session_timeout 1d;\n")
@@ -402,6 +419,7 @@ func RenderNginx(live LiveConfig, resolved Resolved, runtimeDir string) ([]byte,
 	fmt.Fprintf(&b, "  client_header_timeout %ds;\n", readTO)
 	fmt.Fprintf(&b, "  client_body_timeout %ds;\n", readTO)
 	fmt.Fprintf(&b, "  keepalive_timeout %ds;\n", idleTO)
+	fmt.Fprintf(&b, "  send_timeout %ds;\n", backendTO+10)
 	b.WriteString("  client_max_body_size 0;\n\n")
 
 	for _, listen := range listens {

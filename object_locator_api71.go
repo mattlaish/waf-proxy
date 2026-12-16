@@ -9,8 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -79,17 +77,25 @@ type ObjectLocatorOverride struct {
 	UpdatedAt    time.Time `json:"updated_at"`
 }
 
+const objectLocatorPendingVersion = objectLocatorStateVersion + 1
+
 type objectLocatorStateFile struct {
-	Version   int                     `json:"version"`
-	Saved     time.Time               `json:"saved"`
-	Locators  []ObjectLocator         `json:"locators"`
-	Overrides []ObjectLocatorOverride `json:"overrides"`
+	Pending   *observationStorePending `json:"pending,omitempty"`
+	Version   int                      `json:"version"`
+	Saved     time.Time                `json:"saved"`
+	Locators  []ObjectLocator          `json:"locators"`
+	Overrides []ObjectLocatorOverride  `json:"overrides"`
 }
 
 type objectLocatorStore struct {
+	pending              *observationStorePending // under saveMu
+	runtimeMismatchFence bool                     // under saveMu; reconciled disk phase differs from runtime
+	settledObservationSHA string                  // under saveMu; last decoded or confirmed settled file bytes
+	saveMu               sync.Mutex               // serializes capture through publication of the existing snapshot
 	mu        sync.RWMutex
 	keyMu     sync.RWMutex
 	key       []byte
+	keyBound  bool
 	locators  map[string]*ObjectLocator
 	overrides map[string]ObjectLocatorOverride
 	now       func() time.Time
@@ -279,6 +285,13 @@ func (s *objectLocatorStore) mergeLocked(operationID, location, field, schemaTyp
 		v = &ObjectLocator{ID: id, OperationID: operationID, Location: location, Field: field, SemanticName: semanticName, FirstSeen: at.UTC()}
 		s.locators[id] = v
 	}
+	s.mergeLocatorObservation(v, operationID, location, field, schemaType, semanticName, source, rawValue, at)
+	return v
+}
+
+// Apply the existing observation semantics to an owned row. Management may
+// prepare a detached copy without changing the live locator on refusal.
+func (s *objectLocatorStore) mergeLocatorObservation(v *ObjectLocator, operationID, location, field, schemaType, semanticName, source, rawValue string, at time.Time) {
 	if schemaType != "" {
 		v.SchemaType = strings.ToLower(strings.TrimSpace(schemaType))
 	}
@@ -306,7 +319,6 @@ func (s *objectLocatorStore) mergeLocked(operationID, location, field, schemaTyp
 			v.ValueFingerprints = append(v.ValueFingerprints, ObjectValueFingerprint{Digest: digest, Count: 1, FirstSeen: at.UTC(), LastSeen: at.UTC()})
 		}
 	}
-	return v
 }
 
 func (s *objectLocatorStore) noteObservation(op apiOperation, samples []schemaFieldSample) {
@@ -314,6 +326,10 @@ func (s *objectLocatorStore) noteObservation(op apiOperation, samples []schemaFi
 		return
 	}
 	at := s.now()
+	// The passive consumer uses the same existing publication boundary as
+	// managed overrides and downstream relationship recording.
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked(at)
@@ -390,6 +406,15 @@ func (s *objectLocatorStore) snapshot() []ObjectLocator {
 	}
 	now := s.now()
 	s.mu.Lock()
+	out := s.snapshotLocatorsLocked(now)
+	s.mu.Unlock()
+	sortObjectLocatorSnapshot(out)
+	return out
+}
+
+// Caller owns the existing state mutex. Keep the projected status and the
+// persisted override rows in the same observation when saving.
+func (s *objectLocatorStore) snapshotLocatorsLocked(now time.Time) []ObjectLocator {
 	s.pruneLocked(now)
 	out := make([]ObjectLocator, 0, len(s.locators))
 	for _, p := range s.locators {
@@ -401,7 +426,10 @@ func (s *objectLocatorStore) snapshot() []ObjectLocator {
 		}
 		out = append(out, v)
 	}
-	s.mu.Unlock()
+	return out
+}
+
+func sortObjectLocatorSnapshot(out []ObjectLocator) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].OperationID != out[j].OperationID {
 			return out[i].OperationID < out[j].OperationID
@@ -411,7 +439,20 @@ func (s *objectLocatorStore) snapshot() []ObjectLocator {
 		}
 		return out[i].Field < out[j].Field
 	})
-	return out
+}
+
+func (s *objectLocatorStore) persistenceSnapshot() objectLocatorStateFile {
+	now := s.now()
+	s.mu.Lock()
+	locators := s.snapshotLocatorsLocked(now)
+	overrides := make([]ObjectLocatorOverride, 0, len(s.overrides))
+	for _, v := range s.overrides {
+		overrides = append(overrides, v)
+	}
+	s.mu.Unlock()
+	sortObjectLocatorSnapshot(locators)
+	sort.Slice(overrides, func(i, j int) bool { return overrides[i].ID < overrides[j].ID })
+	return objectLocatorStateFile{Version: objectLocatorStateVersion, Saved: now.UTC(), Locators: locators, Overrides: overrides}
 }
 
 func (s *objectLocatorStore) listOverrides() []ObjectLocatorOverride {
@@ -428,12 +469,7 @@ func (s *objectLocatorStore) listOverrides() []ObjectLocatorOverride {
 	return out
 }
 
-func (s *objectLocatorStore) removeOperatorSourceLocked(operationID, location, field string) {
-	locatorID := objectLocatorID(operationID, location, field)
-	loc := s.locators[locatorID]
-	if loc == nil {
-		return
-	}
+func removeLocatorOperatorSource(loc *ObjectLocator) bool {
 	filtered := loc.Sources[:0]
 	for _, source := range loc.Sources {
 		if source != objectLocatorSourceOperator {
@@ -442,9 +478,7 @@ func (s *objectLocatorStore) removeOperatorSourceLocked(operationID, location, f
 	}
 	loc.Sources = filtered
 	loc.Confidence = locatorConfidence(loc.Sources)
-	if len(loc.Sources) == 0 {
-		delete(s.locators, locatorID)
-	}
+	return len(loc.Sources) != 0
 }
 
 func (s *objectLocatorStore) upsertOverride(v ObjectLocatorOverride) (ObjectLocatorOverride, error) {
@@ -475,11 +509,12 @@ func (s *objectLocatorStore) upsertOverride(v ObjectLocatorOverride) (ObjectLoca
 	now := s.now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if old, ok := s.overrides[id]; ok {
-		v.CreatedAt = old.CreatedAt
-		if old.Action == objectLocatorOverrideInclude && v.Action != objectLocatorOverrideInclude {
-			s.removeOperatorSourceLocked(old.OperationID, old.Location, old.Field)
+	old, exists := s.overrides[id]
+	if exists {
+		if old.ID != id || old.OperationID != v.OperationID || old.Location != v.Location || old.Field != v.Field {
+			return ObjectLocatorOverride{}, errors.New("override identity inconsistent; retain existing evidence")
 		}
+		v.CreatedAt = old.CreatedAt
 	} else {
 		if len(s.overrides) >= objectLocatorMaxOverrides {
 			return ObjectLocatorOverride{}, errors.New("maximum object locator overrides reached")
@@ -488,10 +523,48 @@ func (s *objectLocatorStore) upsertOverride(v ObjectLocatorOverride) (ObjectLoca
 	}
 	v.ID = id
 	v.UpdatedAt = now
-	s.overrides[id] = v
-	if v.Action == objectLocatorOverrideInclude {
-		s.mergeLocked(v.OperationID, v.Location, v.Field, v.SchemaType, v.SemanticName, objectLocatorSourceOperator, "", now)
+	if !validObjectLocatorOverride(v) {
+		return ObjectLocatorOverride{}, errors.New("invalid retained override")
 	}
+	locatorID := objectLocatorID(v.OperationID, v.Location, v.Field)
+	prior := s.locators[locatorID]
+	if prior != nil && (prior.ID != locatorID || prior.OperationID != v.OperationID || prior.Location != v.Location || prior.Field != v.Field) {
+		return ObjectLocatorOverride{}, errors.New("locator identity inconsistent; retain existing evidence")
+	}
+	var next *ObjectLocator
+	if prior != nil {
+		cp := cloneObjectLocator(*prior)
+		next = &cp
+	}
+	changeLocator := false
+	if v.Action == objectLocatorOverrideInclude {
+		if next == nil {
+			if len(s.locators) >= objectLocatorMaxLocators || s.countOperationLocked(v.OperationID) >= objectLocatorMaxPerOperation {
+				return ObjectLocatorOverride{}, errors.New("locator capacity reached; override not applied")
+			}
+			next = &ObjectLocator{ID: locatorID, OperationID: v.OperationID, Location: v.Location, Field: v.Field, SemanticName: v.SemanticName, FirstSeen: now}
+		}
+		s.mergeLocatorObservation(next, v.OperationID, v.Location, v.Field, v.SchemaType, v.SemanticName, objectLocatorSourceOperator, "", now)
+		if !validObjectLocator(*next, now) {
+			return ObjectLocatorOverride{}, errors.New("derived locator refused; override not applied")
+		}
+		changeLocator = true
+	} else if exists && old.Action == objectLocatorOverrideInclude && next != nil {
+		if !removeLocatorOperatorSource(next) {
+			next = nil
+		}
+		changeLocator = true
+	}
+	// Both candidate rows are ready before adopting either. The management
+	// transaction invokes this primitive on a detached Store; admission remains fenced.
+	if changeLocator {
+		if next == nil {
+			delete(s.locators, locatorID)
+		} else {
+			s.locators[locatorID] = next
+		}
+	}
+	s.overrides[id] = v
 	return v, nil
 }
 
@@ -505,10 +578,24 @@ func (s *objectLocatorStore) deleteOverride(id string) (ObjectLocatorOverride, e
 	if !ok {
 		return ObjectLocatorOverride{}, errors.New("object locator override not found")
 	}
-	delete(s.overrides, id)
-	if v.Action == objectLocatorOverrideInclude {
-		s.removeOperatorSourceLocked(v.OperationID, v.Location, v.Field)
+	if v.ID != id || objectLocatorOverrideID(v.OperationID, v.Location, v.Field) != id || !validObjectLocatorOverride(v) {
+		return ObjectLocatorOverride{}, errors.New("override identity inconsistent; retain existing evidence")
 	}
+	if v.Action == objectLocatorOverrideInclude {
+		locatorID := objectLocatorID(v.OperationID, v.Location, v.Field)
+		if prior := s.locators[locatorID]; prior != nil {
+			if prior.ID != locatorID || prior.OperationID != v.OperationID || prior.Location != v.Location || prior.Field != v.Field {
+				return ObjectLocatorOverride{}, errors.New("locator identity inconsistent; retain existing evidence")
+			}
+			next := cloneObjectLocator(*prior)
+			if removeLocatorOperatorSource(&next) {
+				s.locators[locatorID] = &next
+			} else {
+				delete(s.locators, locatorID)
+			}
+		}
+	}
+	delete(s.overrides, id)
 	return v, nil
 }
 
@@ -526,6 +613,9 @@ func (s *contractStore) objectLocatorCandidates() []contractLocatorCandidate {
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	if s.pending != nil || s.importUncertain {
+		return nil
+	}
 	var out []contractLocatorCandidate
 	for versionID, bindings := range s.bindings {
 		ops := s.operations[versionID]
@@ -596,6 +686,8 @@ func (s *objectLocatorStore) noteGraphQLVariable(operationID, field, schemaType,
 	if semantic == "" {
 		return ObjectLocator{}, false
 	}
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.pruneLocked(at)
@@ -672,91 +764,87 @@ func (s *objectLocatorStore) activePathLocator(operationID, positional string, d
 	return cp, true
 }
 
-func (s *objectLocatorStore) ensureFingerprintKey(configPath string) error {
-	path := apiSecurityStatePath(configPath, "api-object-locator.key")
-	info, err := os.Lstat(path)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return errors.New("api-object-locator.key must be a regular file")
-		}
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		if len(b) != 32 {
-			return errors.New("api-object-locator.key must contain exactly 32 bytes")
-		}
-		s.keyMu.Lock()
-		s.key = append(s.key[:0], b...)
-		s.keyMu.Unlock()
-		return nil
-	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	s.keyMu.RLock()
-	key := append([]byte(nil), s.key...)
-	s.keyMu.RUnlock()
-	if len(key) != 32 {
-		return errors.New("object locator fingerprint key unavailable")
-	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".api-object-locator.key.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	ok := false
-	defer func() {
-		_ = f.Close()
-		if !ok {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := f.Write(key); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	ok = true
-	return nil
+func (s *objectLocatorStore) ensureFingerprintKey(configPath string, startup bool) error {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	return bindAPIStateKey(configPath, "api-object-locator.key", "api-object-locators.json", &s.key, &s.keyBound, startup)
 }
 
 func (s *objectLocatorStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureFingerprintKey(configPath); err != nil {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.pending != nil || s.runtimeMismatchFence {
+		return errInvestigationUncertain
+	}
+	if err := s.ensureFingerprintKey(configPath, false); err != nil {
 		return err
 	}
-	state := objectLocatorStateFile{Version: objectLocatorStateVersion, Saved: time.Now().UTC(), Locators: s.snapshot(), Overrides: s.listOverrides()}
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-object-locators.json"), state)
+	state := s.persistenceSnapshot()
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return saveSettledObservation(configPath, "api-object-locators.json", raw, &s.settledObservationSHA, &s.runtimeMismatchFence, nil)
+}
+
+// The typed package decoder and runtime load share the same retained row
+// checks. Normal expiration is evaluated separately by the runtime loader.
+func validateRetainedLocatorRows(state objectLocatorStateFile) error {
+	// Do not silently drop malformed or duplicate retained identities at load.
+	// A valid expired observation may still retire under the existing TTL.
+	if len(state.Locators) > objectLocatorMaxLocators || len(state.Overrides) > objectLocatorMaxOverrides {
+		return errInvestigationUncertain
+	}
+	seenLocators, seenOverrides := map[string]bool{}, map[string]bool{}
+	counts := map[string]int{}
+	for _, v := range state.Locators {
+		if seenLocators[v.ID] || v.ID != objectLocatorID(v.OperationID, v.Location, v.Field) || !validObjectLocator(v, v.FirstSeen) {
+			return errInvestigationUncertain
+		}
+		seenLocators[v.ID] = true
+		counts[v.OperationID]++
+		if counts[v.OperationID] > objectLocatorMaxPerOperation {
+			return errInvestigationUncertain
+		}
+	}
+	for _, v := range state.Overrides {
+		if seenOverrides[v.ID] || v.ID != objectLocatorOverrideID(v.OperationID, v.Location, v.Field) || !validObjectLocatorOverride(v) {
+			return errInvestigationUncertain
+		}
+		seenOverrides[v.ID] = true
+	}
+	return nil
 }
 
 func (s *objectLocatorStore) load(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureFingerprintKey(configPath); err != nil {
+	if err := s.ensureFingerprintKey(configPath, true); err != nil {
 		return err
 	}
 	var state objectLocatorStateFile
-	if err := readJSONIfExists(apiSecurityStatePath(configPath, "api-object-locators.json"), &state); err != nil {
+	digest, err := readSettledObservationState(configPath, "api-object-locators.json", &state)
+	if err != nil {
 		return err
 	}
-	if state.Version != 0 && state.Version != objectLocatorStateVersion {
+	if state.Version != 0 && state.Version != objectLocatorStateVersion && state.Version != objectLocatorPendingVersion {
 		return fmt.Errorf("unsupported object locator state version %d", state.Version)
 	}
 	now := s.now()
+	if validateObservationStorePending("api-object-locators.json", state.Version, state.Pending, state) != nil {
+		return errInvestigationUncertain
+	}
+	if state.Pending != nil {
+		clean, e := observationCleanImage("api-object-locators.json", state)
+		if e != nil || !locatorPendingLoadable(clean) {
+			return errInvestigationUncertain
+		}
+		now = state.Saved
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, v := range state.Locators {
@@ -771,23 +859,30 @@ func (s *objectLocatorStore) load(configPath string) error {
 			continue
 		}
 		s.overrides[v.ID] = v
+		if state.Pending != nil {
+			continue
+		} // retained pending image is already derived
 		if v.Action == objectLocatorOverrideInclude {
+			// A matching restored declaration is already represented by the
+			// retained row. Loading it is not a fresh observation or edit.
+			id := objectLocatorID(v.OperationID, strings.ToLower(strings.TrimSpace(v.Location)), strings.TrimSpace(v.Field))
+			if loc := s.locators[id]; loc != nil &&
+				containsLocatorSource(loc.Sources, objectLocatorSourceOperator) &&
+				loc.SemanticName == strings.TrimSpace(v.SemanticName) &&
+				(strings.TrimSpace(v.SchemaType) == "" || loc.SchemaType == strings.ToLower(strings.TrimSpace(v.SchemaType))) {
+				continue
+			}
+			// Preserve the existing reconstruction path for missing or
+			// unmatched derived rows; do not invent a historical migration.
 			s.mergeLocked(v.OperationID, v.Location, v.Field, v.SchemaType, v.SemanticName, objectLocatorSourceOperator, "", now)
 		}
 	}
+	if state.Pending != nil && (len(s.locators) != len(state.Locators) || len(s.overrides) != len(state.Overrides)) {
+		return errInvestigationUncertain
+	}
+	s.pending = state.Pending
+	s.settledObservationSHA = digest
 	return nil
-}
-
-func (a *adminServer) persistObjectLocatorMutation(w http.ResponseWriter) bool {
-	if a == nil || a.srv == nil || a.srv.objectLocators == nil {
-		http.Error(w, "object locator store unavailable", http.StatusServiceUnavailable)
-		return false
-	}
-	if err := a.srv.objectLocators.save(a.srv.configPath); err != nil {
-		http.Error(w, "object locator persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return false
-	}
-	return true
 }
 
 func (a *adminServer) handleObjectLocators(w http.ResponseWriter, r *http.Request) {
@@ -805,31 +900,65 @@ func (a *adminServer) handleObjectLocatorOverrides(w http.ResponseWriter, r *htt
 
 func (a *adminServer) handleObjectLocatorOverrideUpsert(w http.ResponseWriter, r *http.Request) {
 	var req ObjectLocatorOverride
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<14)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" {
+		http.Error(w, "invalid query", 400)
 		return
 	}
-	v, err := a.srv.objectLocators.upsertOverride(req)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	if !reviewJSON(w, r, &req, 1<<14) {
 		return
 	}
-	if !a.persistObjectLocatorMutation(w) {
+	if req.Action != objectLocatorOverrideInclude || isSensitiveFieldName(req.Field) || isSensitiveFieldName(req.SemanticName) || !objectLocatorTypeEligible(req.SchemaType, "") {
+		http.Error(w, "only new INCLUDE for a non-sensitive identifier field is available", http.StatusUnprocessableEntity)
 		return
 	}
-	a.audit.add(who(r).user, "api_object_locator.override_upsert", v.OperationID+" "+v.Location+" "+v.Field+" "+v.Action)
-	writeJSON(w, v)
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		// Same source-lock ordering as the existing BOLA policy transaction.
+		ops := a.srv.apiOps
+		if ops == nil || !ops.saveMu.TryLock() {
+			return nil, errInvestigationConflict
+		}
+		defer ops.saveMu.Unlock()
+		if !ops.mu.TryRLock() {
+			return nil, errInvestigationConflict
+		}
+		defer ops.mu.RUnlock()
+		id := strings.TrimSpace(req.OperationID)
+		row := ops.ops[id]
+		if ops.pending != nil || ops.runtimeMismatchFence || row == nil || !validRetainedOperationIdentity(id, *row) {
+			return nil, errInvestigationConflict
+		}
+		locator := objectLocatorID(id, strings.ToLower(strings.TrimSpace(req.Location)), strings.TrimSpace(req.Field))
+		target := objectLocatorOverrideID(id, strings.ToLower(strings.TrimSpace(req.Location)), strings.TrimSpace(req.Field))
+		return a.srv.objectLocators.commitManagement(a.srv.configPath, "override_upsert", target, actor, func(live *objectLocatorStore) bool {
+			_, exists := live.overrides[target]
+			return !exists && live.locators[locator] == nil && !a.retainedObjectReference("", locator)
+		}, func(cp *objectLocatorStore) (ObjectLocatorOverride, error) { return cp.upsertOverride(req) }, audit, authorize)
+	})
+	if ok {
+		writeJSON(w, result)
+	}
 }
 
 func (a *adminServer) handleObjectLocatorOverrideDelete(w http.ResponseWriter, r *http.Request) {
-	v, err := a.srv.objectLocators.deleteOverride(r.PathValue("override_id"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	id := r.PathValue("override_id")
+	if r.URL.RawQuery != "" || !validSequenceOperationID(id) {
+		http.Error(w, "invalid override selector", 400)
 		return
 	}
-	if !a.persistObjectLocatorMutation(w) {
-		return
+	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+		if a.srv.objectLocators == nil {
+			return nil, errInvestigationConflict
+		}
+		return a.srv.objectLocators.commitManagement(a.srv.configPath, "override_delete", id, actor, func(live *objectLocatorStore) bool {
+			prior, found := live.overrides[id]
+			return found && prior.ID == id && prior.Action == objectLocatorOverrideSuppress && validObjectLocatorOverride(prior) && !a.retainedObjectReference("", objectLocatorID(prior.OperationID, prior.Location, prior.Field))
+		}, func(cp *objectLocatorStore) (ObjectLocatorOverride, error) { return cp.deleteOverride(id) }, audit, authorize)
+	})
+	if ok {
+		if v, valid := result.(ObjectLocatorOverride); valid {
+			writeJSON(w, map[string]any{"ok": true, "id": v.ID})
+		} else {
+			http.Error(w, "result unavailable", 503)
+		}
 	}
-	a.audit.add(who(r).user, "api_object_locator.override_delete", v.OperationID+" "+v.Location+" "+v.Field)
-	writeJSON(w, map[string]any{"ok": true, "id": v.ID})
 }

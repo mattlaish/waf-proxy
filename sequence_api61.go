@@ -5,11 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
+	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -171,6 +169,9 @@ func defaultSequenceSettings() sequenceSettings {
 }
 
 type sequenceObservation struct {
+	// Process-local queue admission identity; not a persisted observation.
+	Generation      uint64
+	GenerationBound bool
 	SessionKey      string
 	Site            string
 	CorrelationKind string
@@ -180,25 +181,33 @@ type sequenceObservation struct {
 	At              time.Time
 }
 
+const sequencePendingVersion = sequenceStateVersion + 1
+
 type sequenceStateFile struct {
-	Version        int                     `json:"version"`
-	Saved          time.Time               `json:"saved"`
-	Sessions       []SequenceSession       `json:"sessions"`
-	Transitions    []SequenceTransition    `json:"transitions"`
-	Workflows      []SequenceWorkflowModel `json:"workflows,omitempty"`
-	Violations     []SequenceViolation     `json:"violations,omitempty"`
-	Exceptions     []SequenceException     `json:"exceptions,omitempty"`
-	RecentSessions []SequenceRecentSession `json:"recent_sessions,omitempty"`
-	Controls       []SequenceSiteControl   `json:"controls,omitempty"`
+	Pending        *observationStorePending `json:"pending,omitempty"`
+	Version        int                      `json:"version"`
+	Saved          time.Time                `json:"saved"`
+	Sessions       []SequenceSession        `json:"sessions"`
+	Transitions    []SequenceTransition     `json:"transitions"`
+	Workflows      []SequenceWorkflowModel  `json:"workflows,omitempty"`
+	Violations     []SequenceViolation      `json:"violations,omitempty"`
+	Exceptions     []SequenceException      `json:"exceptions,omitempty"`
+	RecentSessions []SequenceRecentSession  `json:"recent_sessions,omitempty"`
+	Controls       []SequenceSiteControl    `json:"controls,omitempty"`
 }
 
 type sequenceStore struct {
+	pending              *observationStorePending // under saveMu
+	runtimeMismatchFence bool                     // under saveMu; reconciled disk phase differs from runtime
+	settledObservationSHA string                 // under saveMu; exact last loaded or confirmed settled file bytes
+	saveMu               sync.Mutex               // serializes capture through publication of the existing snapshot
 	settings sequenceSettings
 	now      func() time.Time
 
 	keyMu          sync.RWMutex
 	correlationKey []byte
 
+	keyBound       bool
 	stateMu        sync.Mutex
 	publishMu      sync.Mutex
 	sessions       map[string]SequenceSession
@@ -387,7 +396,19 @@ func (s *sequenceStore) noteRequest(site string, r *http.Request) {
 	if s == nil || r == nil || r.URL == nil || !s.accepting.Load() {
 		return
 	}
+	// Read the immutable model before capturing the request. If a reset
+	// publishes meanwhile, the consumer will count this as stale rather
+	// than inject it into the new generation. No request-path Store lock.
+	generation := uint64(0)
+	if model := s.runtime.Load(); model != nil {
+		key := strings.TrimSpace(site)
+		i := sort.Search(len(model.Controls), func(i int) bool { return model.Controls[i].Site >= key })
+		if i < len(model.Controls) && model.Controls[i].Site == key {
+			generation = model.Controls[i].Generation
+		}
+	}
 	ev := s.observation(site, r, s.now())
+	ev.Generation, ev.GenerationBound = generation, true
 	if ev.SessionKey == "" || ev.OperationID == "" {
 		return
 	}
@@ -456,6 +477,11 @@ func (s *sequenceStore) process(ev sequenceObservation) {
 		ev.IdentityKind = "anonymous"
 	}
 	s.stateMu.Lock()
+	if ev.GenerationBound && ev.Generation != s.siteControlLocked(ev.Site).Generation {
+		s.stateMu.Unlock()
+		s.dropped.Add(1)
+		return
+	}
 	s.pruneLocked(ev.At)
 	prev, exists := s.sessions[ev.SessionKey]
 	if exists && !prev.AbsoluteExpiresAt.IsZero() && !prev.AbsoluteExpiresAt.After(ev.At) {
@@ -682,29 +708,49 @@ func (s *sequenceStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureCorrelationKey(configPath); err != nil {
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
+	if s.pending != nil || s.runtimeMismatchFence {
+		return errInvestigationUncertain
+	}
+	if err := s.ensureCorrelationKey(configPath, false); err != nil {
 		return err
 	}
 	model := s.snapshot()
 	state := sequenceStateFile{Version: sequenceStateVersion, Saved: time.Now().UTC(), Sessions: model.Sessions, Transitions: model.Transitions, Workflows: model.Workflows, Violations: model.Violations, Exceptions: model.Exceptions, RecentSessions: model.RecentSessions, Controls: model.Controls}
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-sequence.json"), state)
+	raw, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return saveSettledObservation(configPath, "api-sequence.json", raw, &s.settledObservationSHA, &s.runtimeMismatchFence, nil)
 }
 
 func (s *sequenceStore) load(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	if err := s.ensureCorrelationKey(configPath); err != nil {
+	if err := s.ensureCorrelationKey(configPath, true); err != nil {
 		return err
 	}
 	var state sequenceStateFile
-	if err := readJSONIfExists(apiSecurityStatePath(configPath, "api-sequence.json"), &state); err != nil {
+	digest, err := readSettledObservationState(configPath, "api-sequence.json", &state)
+	if err != nil {
 		return err
 	}
-	if state.Version != 0 && state.Version != 1 && state.Version != 2 && state.Version != 3 && state.Version != sequenceStateVersion {
+	if state.Version != 0 && state.Version != 1 && state.Version != 2 && state.Version != 3 && state.Version != sequenceStateVersion && state.Version != sequencePendingVersion {
 		return fmt.Errorf("unsupported API sequence state version %d", state.Version)
 	}
 	now := s.now()
+	if validateObservationStorePending("api-sequence.json", state.Version, state.Pending, state) != nil {
+		return errInvestigationUncertain
+	}
+	if state.Pending != nil {
+		clean, e := observationCleanImage("api-sequence.json", state)
+		if e != nil || !sequencePendingLoadable(clean, s.settings) {
+			return errInvestigationUncertain
+		}
+		now = state.Saved
+	}
 	s.stateMu.Lock()
 	if state.Version == 1 {
 		s.migrateV1StateLocked(&state, now)
@@ -757,6 +803,12 @@ func (s *sequenceStore) load(configPath string) error {
 		}
 		s.controls[v.Site] = v
 	}
+	if state.Pending != nil && (len(s.sessions) != len(state.Sessions) || len(s.transitions) != len(state.Transitions) || len(s.workflows) != len(state.Workflows) || len(s.violations) != len(state.Violations) || len(s.exceptions) != len(state.Exceptions) || len(s.recentSessions) != len(state.RecentSessions) || len(s.controls) != len(state.Controls)) {
+		s.stateMu.Unlock()
+		return errInvestigationUncertain
+	}
+	s.pending = state.Pending
+	s.settledObservationSHA = digest
 	s.stateMu.Unlock()
 	s.publishSnapshot()
 	return nil
@@ -796,67 +848,10 @@ func validSequenceTransition(v SequenceTransition, now time.Time) bool {
 	return err == nil
 }
 
-func (s *sequenceStore) ensureCorrelationKey(configPath string) error {
-	path := apiSecurityStatePath(configPath, "api-sequence.key")
-	info, err := os.Lstat(path)
-	if err == nil {
-		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return errors.New("api-sequence.key must be a regular file")
-		}
-		b, readErr := os.ReadFile(path)
-		if readErr != nil {
-			return readErr
-		}
-		if len(b) != 32 {
-			return errors.New("api-sequence.key must contain exactly 32 bytes")
-		}
-		s.keyMu.Lock()
-		s.correlationKey = append(s.correlationKey[:0], b...)
-		s.keyMu.Unlock()
-		return nil
-	}
-	if !os.IsNotExist(err) {
-		return err
-	}
-	s.keyMu.RLock()
-	key := append([]byte(nil), s.correlationKey...)
-	s.keyMu.RUnlock()
-	if len(key) != 32 {
-		return errors.New("sequence correlation key unavailable")
-	}
-	dir := filepath.Dir(path)
-	f, err := os.CreateTemp(dir, ".api-sequence.key.tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	ok := false
-	defer func() {
-		_ = f.Close()
-		if !ok {
-			_ = os.Remove(tmp)
-		}
-	}()
-	if err := f.Chmod(0o600); err != nil {
-		return err
-	}
-	if _, err := f.Write(key); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		if existing, readErr := os.ReadFile(path); readErr == nil && len(existing) == 32 {
-			return s.ensureCorrelationKey(configPath)
-		}
-		return err
-	}
-	ok = true
-	return nil
+func (s *sequenceStore) ensureCorrelationKey(configPath string, startup bool) error {
+	s.keyMu.Lock()
+	defer s.keyMu.Unlock()
+	return bindAPIStateKey(configPath, "api-sequence.key", "api-sequence.json", &s.correlationKey, &s.keyBound, startup)
 }
 
 func (a *adminServer) handleSequenceModel(w http.ResponseWriter, r *http.Request) {

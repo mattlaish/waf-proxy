@@ -13,10 +13,10 @@ package main
 
 import (
 	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 	"sync"
 	"time"
 )
@@ -109,15 +109,8 @@ func (m *siteMaps) restoreSnapshot(sj siteMapJSON) {
 
 // load rebuilds site maps from disk. Missing file is not an error.
 func (m *siteMaps) load(configPath string) error {
-	b, err := os.ReadFile(m.statePath(configPath))
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
 	var in siteMapsFile
-	if err := json.Unmarshal(b, &in); err != nil {
+	if err := readJSONIfExists(m.statePath(configPath), &in); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -125,6 +118,13 @@ func (m *siteMaps) load(configPath string) error {
 	for _, sj := range in.Sites {
 		sm := &siteMap{root: newNode("", "/")}
 		sm.nodes = sj.Nodes
+		sm.crawl = sj.Crawl
+		if sm.crawl.Running {
+			// A saved running observation is not a live job after restart.
+			// Preserve progress, but do not invent a completion timestamp.
+			sm.crawl.Running = false
+			sm.crawl.Err = "interrupted by process restart; completion unconfirmed"
+		}
 		fromJSON(sm.root, sj.Tree)
 		m.byName[sj.Site] = sm
 	}
@@ -149,12 +149,12 @@ func fromJSON(n *pathNode, j nodeJSON) {
 	case srcCrawled:
 		n.crawled = true
 	}
-	if j.LastSeen != "" {
-		// Stored as clock time only; anchor to today so ordering is sane.
-		if t, err := time.Parse("15:04:05", j.LastSeen); err == nil {
-			now := time.Now()
-			n.lastSeen = time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), t.Second(), 0, now.Location())
-		}
+	// The existing persisted format contains only a wall-clock display.
+	// Preserve that display without assigning a fabricated observation date.
+	n.lastSeen = time.Time{}
+	n.lastSeenClock = ""
+	if _, err := time.Parse("15:04:05", j.LastSeen); err == nil {
+		n.lastSeenClock = j.LastSeen
 	}
 	n.children = map[string]*pathNode{}
 	for _, cj := range j.Children {
@@ -164,14 +164,16 @@ func fromJSON(n *pathNode, j nodeJSON) {
 		}
 		child := newNode(name, cj.Full)
 		fromJSON(child, cj)
-		n.children[strings.ToLower(cj.Name)] = child
+		// Live record() uses exact case-sensitive path segments.
+		n.children[name] = child
 	}
 }
 
-// startAutosave periodically flushes site maps to disk until ctx is done, and
+// startAutosave periodically flushes site maps to disk until stop is closed, and
 // writes a final snapshot on exit. Interval is generous — this is observed
 // state, not critical data, so we trade freshness for negligible I/O.
-func (m *siteMaps) startAutosave(configPath string, every time.Duration, stop <-chan struct{}, wg *sync.WaitGroup) {
+func (m *siteMaps) startAutosave(configPath string, every time.Duration, stop <-chan struct{}, wg *sync.WaitGroup) <-chan error {
+	final := make(chan error, 1)
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
@@ -180,11 +182,14 @@ func (m *siteMaps) startAutosave(configPath string, every time.Duration, stop <-
 		for {
 			select {
 			case <-stop:
-				_ = m.save(configPath)
+				final <- m.save(configPath)
 				return
 			case <-t.C:
-				_ = m.save(configPath)
+				if err := m.save(configPath); err != nil {
+					slog.Error("site map persistence failed", "err", err)
+				}
 			}
 		}
 	}()
+	return final
 }

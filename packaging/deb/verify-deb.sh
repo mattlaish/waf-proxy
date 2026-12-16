@@ -14,6 +14,7 @@ required=(
   usr/bin/wafctl
   usr/bin/waf-tlsfront
   usr/sbin/waf-doctor
+  usr/sbin/waf-offline-maintenance
   usr/sbin/waf-setup-interfaces
   lib/systemd/system/waf-proxy.service
   lib/systemd/system/waf-tls-frontend.service
@@ -21,6 +22,8 @@ required=(
   etc/waf/coraza.conf
   usr/share/doc/waf-proxy/README.md
   usr/share/doc/waf-proxy/INSTALL.md
+  usr/share/doc/waf-proxy/E07.2_R1_OFFLINE_LIFECYCLE_AND_RECOVERY.md
+  usr/share/doc/waf-proxy/E07.2_IMPLEMENTATION_FIRST.md
   usr/share/doc/waf-proxy/CRS-PROVISIONING.md
   usr/share/doc/waf-proxy/PACKAGE_BUILD.json
 )
@@ -28,7 +31,7 @@ for path in "${required[@]}"; do
   [ -e "$TMP/root/$path" ] || { echo "DEB_VERIFY_FAIL missing $path" >&2; exit 1; }
 done
 
-for script in postinst prerm postrm; do
+for script in preinst postinst prerm postrm; do
   [ -x "$TMP/control/$script" ] || { echo "DEB_VERIFY_FAIL missing executable maintainer script $script" >&2; exit 1; }
   /bin/sh -n "$TMP/control/$script"
   if grep -Eiq '(^|[;&|[:space:]])(curl|wget|apt|apt-get|dnf|yum|git[[:space:]]+clone)([[:space:]]|$)' "$TMP/control/$script"; then
@@ -36,6 +39,14 @@ for script in postinst prerm postrm; do
     exit 1
   fi
 done
+
+for script in preinst prerm; do
+  grep -q 'WAF_MANAGED_PACKAGE_ADMISSION_V1' "$TMP/control/$script" || { echo 'DEB_VERIFY_FAIL managed package admission missing' >&2; exit 1; }
+done
+grep -q 'offline fenced maintenance required' "$TMP/control/preinst" || { echo "DEB_VERIFY_FAIL offline admission missing" >&2; exit 1; }
+if grep -Eq '^[[:space:]]*(if[[:space:]]+)?systemctl[[:space:]]+(try-restart|restart|start|enable|preset)([[:space:]]|$)' "$TMP/control/postinst"; then
+  echo "DEB_VERIFY_FAIL implicit activation forbidden" >&2; exit 1
+fi
 
 for cfg in /etc/waf/config.json /etc/waf/coraza.conf /etc/waf/waf-tls-frontend.env; do
   grep -Fxq "$cfg" "$TMP/control/conffiles" || { echo "DEB_VERIFY_FAIL conffile missing: $cfg" >&2; exit 1; }

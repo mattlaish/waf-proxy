@@ -212,11 +212,50 @@ func (a *adminServer) handleUpdateDownload(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, a.stagedSummary(cfg, m))
 }
 
+// Rule version changes and in-process replacement share the existing apply
+// lock. A standalone direct-update opt-in cannot coexist with new governed
+// rule adoption; already-managed rules require the offline compatibility path.
+func (a *adminServer) directUpdateRuleSafeLocked() bool {
+	rt := a.srv.rt.Load()
+	if rt == nil {
+		return false
+	}
+	for _, site := range rt.cfg.Sites {
+		if site.RuleVersion != nil {
+			return false
+		}
+	}
+	// Direct replacement cannot establish an offline API-state compatibility
+	// fence. Existing state or correlation keys require the managed route.
+	if _, err := os.Lstat(a.srv.configPath + ".policy-review"); !os.IsNotExist(err) {
+		return false
+	}
+	dir := filepath.Dir(a.srv.configPath)
+	for name := range packageAPIStateTypes() {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	for _, name := range []string{"api-sequence.key", "api-object-locator.key", "api-object-relationship.key"} {
+		if _, err := os.Lstat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
 func (a *adminServer) handleUpdateInstall(w http.ResponseWriter, r *http.Request) {
 	if !directUpdateInstallEnabled() {
 		writeJSONCode(w, http.StatusConflict, map[string]string{"error": "direct in-process install is disabled for packaged/systemd deployments; use the OS package manager or set WAF_UPDATE_INSTALL_DIR for a standalone writable install"})
 		return
 	}
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	if !a.directUpdateRuleSafeLocked() {
+		writeJSONCode(w, http.StatusConflict, map[string]string{"error": "managed rules, policy journal or API state require offline target compatibility approval"})
+		return
+	}
+
 	cfg := a.updateConfig()
 	a.staged.mu.Lock()
 	m, payloads := a.staged.manifest, a.staged.payload
@@ -247,6 +286,13 @@ func (a *adminServer) handleUpdateRollback(w http.ResponseWriter, r *http.Reques
 		writeJSONCode(w, http.StatusConflict, map[string]string{"error": "direct rollback is disabled for packaged/systemd deployments; use the OS package manager"})
 		return
 	}
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	if !a.directUpdateRuleSafeLocked() {
+		writeJSONCode(w, http.StatusConflict, map[string]string{"error": "managed rules, policy journal or API state require offline target compatibility approval"})
+		return
+	}
+
 	cfg := a.updateConfig()
 	restored, err := cfg.Rollback()
 	if err != nil {

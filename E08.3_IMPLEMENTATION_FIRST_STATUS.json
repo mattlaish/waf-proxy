@@ -1,0 +1,43 @@
+{
+  "schema": "waf.e083.implementation-first.v1",
+  "input_worktree_sha256": "d46d922f20dd8795ee023c979e69a500194d700d427a77d70b55229dc5c6b003",
+  "numbered_ancestor": "R33",
+  "original_scope": "合法機器人身分驗證、爬蟲政策、風險調校與繞過回歸",
+  "original_dependencies": "E08.2、E09.2、E10.2",
+  "original_acceptance": "不憑 User-Agent 白名單；驗證機器身分／可撤銷例外；模擬住宅代理、低速與分散式自動化，報告誤傷與殘餘繞過，不宣稱消除所有 Bot",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_machine_proof": "IMPLEMENTED_UNTESTED",
+  "reviewed_key_contract": "IMPLEMENTED_UNTESTED",
+  "tls_exporter_binding": "IMPLEMENTED_UNTESTED",
+  "expiry_revocation": "IMPLEMENTED_UNTESTED_BOUNDED",
+  "replay_budget": "IMPLEMENTED_UNTESTED_BOUNDED",
+  "crawler_scope_and_tuning": "IMPLEMENTED_UNTESTED",
+  "review_only_exception": "IMPLEMENTED_UNTESTED",
+  "risk_challenge_threat_diagnostics": "IMPLEMENTED_UNTESTED",
+  "read_only_console": "IMPLEMENTED_UNTESTED",
+  "provider_contract": "NOT_SELECTED_NOT_APPROVED",
+  "residential_low_rate_distributed_qualification": "NOT_RUN",
+  "enforcement": "NOT_AUTHORIZED_REJECTED",
+  "default_enabled": false,
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E08.2": "PARTIAL",
+    "E09.2": "PARTIAL",
+    "E10.2": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "remaining": [
+    "actual provider key trust and cooperative client support, actual TLS/NAT/proxy, residential/low-rate/distributed automation, false positives/residual bypass report, concurrency/load/privacy and native qualification",
+    "runtime-local replay; same live connection on runtime rebuild may replay valid proof; no global revocation, direct TLS1.3 no proxy/frontend/HA",
+    "no safety/identity inference from UA/IP; no unapproved enforcement; all prior obligations retained"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

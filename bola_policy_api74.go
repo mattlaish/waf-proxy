@@ -1,12 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -14,12 +16,19 @@ import (
 )
 
 const (
-	bolaPolicyStateVersion = 1
-	bolaPolicyMaxRules     = 1024
-	bolaReviewMaxRecords   = 4096
-	bolaPolicyDefaultTTL   = 30 * 24 * time.Hour
-	bolaPolicyMaxTTL       = 180 * 24 * time.Hour
-	bolaReviewDefaultTTL   = 30 * 24 * time.Hour
+	bolaPolicyStateVersion = 3
+	// V4 retains the earlier unresolved policy CRUD marker. V5 stores
+	// predecessor history, V6 the new pending publication. Older binaries
+	// must refuse history rather than discard it during their next save.
+	bolaPolicyPendingVersion        = 4 // legacy unsealed policy marker
+	bolaPolicyHistoryVersion        = 5
+	bolaPolicyHistoryPendingVersion = 6
+	bolaPolicyMaxHistory            = 4096
+	bolaPolicyMaxRules              = 1024
+	bolaReviewMaxRecords            = 4096
+	bolaPolicyDefaultTTL            = 30 * 24 * time.Hour
+	bolaPolicyMaxTTL                = 180 * 24 * time.Hour
+	bolaReviewDefaultTTL            = 30 * 24 * time.Hour
 
 	bolaPolicyActionReview   = "REVIEW"
 	bolaPolicyActionSuppress = "SUPPRESS"
@@ -33,6 +42,7 @@ const (
 var bolaWorkflowReasonCodes = map[string]struct{}{
 	"":                         {},
 	"INVESTIGATING":            {},
+	"CONFIRMED_OBSERVATION":    {},
 	"EXPECTED_SHARED_RESOURCE": {},
 	"AUTHORIZED_CROSS_TENANT":  {},
 	"TEST_TRAFFIC":             {},
@@ -63,6 +73,9 @@ type BOLAPolicy struct {
 // text notes or raw identity/object selectors.
 type BOLAEvidenceReview struct {
 	CandidateID           string    `json:"candidate_id"`
+	EvidenceKind          string    `json:"evidence_kind,omitempty"`
+	EvidenceSHA256        string    `json:"evidence_sha256,omitempty"`
+	Reviewer              string    `json:"reviewer,omitempty"`
 	State                 string    `json:"state"`
 	ReasonCode            string    `json:"reason_code,omitempty"`
 	EvidenceCountAtReview uint64    `json:"evidence_count_at_review"`
@@ -72,39 +85,61 @@ type BOLAEvidenceReview struct {
 }
 
 type BOLAEvidenceView struct {
-	Candidate       BOLACandidate `json:"candidate"`
-	Policy          *BOLAPolicy   `json:"policy,omitempty"`
-	EffectiveAction string        `json:"effective_action"`
-	WorkflowState   string        `json:"workflow_state"`
-	ReasonCode      string        `json:"reason_code,omitempty"`
-	Reopened        bool          `json:"reopened"`
-	Suppressed      bool          `json:"suppressed"`
-	ReviewedAt      time.Time     `json:"reviewed_at,omitempty"`
+	Candidate       BOLACandidate     `json:"candidate"`
+	Policy          *BOLAPolicy       `json:"policy,omitempty"`
+	EffectiveAction string            `json:"effective_action"`
+	WorkflowState   string            `json:"workflow_state"`
+	ReasonCode      string            `json:"reason_code,omitempty"`
+	Reopened        bool              `json:"reopened"`
+	Suppressed      bool              `json:"suppressed"`
+	ReviewedAt      time.Time         `json:"reviewed_at,omitempty"`
+	Investigation   investigationView `json:"investigation"`
 }
 
 type BOLAPolicyStatus struct {
-	PolicyCount       int  `json:"policy_count"`
-	ReviewCount       int  `json:"review_count"`
-	EvidenceCount     int  `json:"evidence_count"`
-	SuppressedCount   int  `json:"suppressed_count"`
-	ReopenedCount     int  `json:"reopened_count"`
-	MaxPolicies       int  `json:"max_policies"`
-	MaxReviews        int  `json:"max_reviews"`
-	InferenceBlocking bool `json:"inference_blocking"`
+	PolicyCount                int  `json:"policy_count"`
+	ReviewCount                int  `json:"review_count"`
+	SequenceReviewCount        int  `json:"sequence_review_count"`
+	EvidenceCount              int  `json:"evidence_count"`
+	SuppressedCount            int  `json:"suppressed_count"`
+	ReopenedCount              int  `json:"reopened_count"`
+	MaxPolicies                int  `json:"max_policies"`
+	MaxReviews                 int  `json:"max_reviews"`
+	InferenceBlocking          bool `json:"inference_blocking"`
+	PersistenceUncertain       bool `json:"persistence_uncertain"`
+	RetainedPolicyPredecessors int  `json:"retained_policy_predecessors"`
+	MaxPolicyPredecessors      int  `json:"max_policy_predecessors"`
+}
+
+// A retained predecessor is evidence of the published replacement/removal, not
+// a new active policy or a substitute for an original terminal Audit.
+type bolaPolicyPredecessor struct {
+	IntentID       string     `json:"intent_id"`
+	Mutation       string     `json:"mutation"`
+	Prior          BOLAPolicy `json:"prior"`
+	PriorSHA       string     `json:"prior_sha256"`
+	ReplacementSHA string     `json:"replacement_sha256,omitempty"`
 }
 
 type bolaPolicyStateFile struct {
-	Version  int                  `json:"version"`
-	Saved    time.Time            `json:"saved"`
-	Policies []BOLAPolicy         `json:"policies"`
-	Reviews  []BOLAEvidenceReview `json:"reviews"`
+	Version       int                     `json:"version"`
+	Saved         time.Time               `json:"saved"`
+	Policies      []BOLAPolicy            `json:"policies"`
+	Reviews       []BOLAEvidenceReview    `json:"reviews"`
+	Pending       *investigationPending   `json:"pending,omitempty"`
+	PolicyHistory []bolaPolicyPredecessor `json:"policy_history,omitempty"`
 }
 
 type bolaPolicyStore struct {
-	mu       sync.RWMutex
-	policies map[string]*BOLAPolicy
-	reviews  map[string]*BOLAEvidenceReview
-	now      func() time.Time
+	mu                   sync.RWMutex
+	policies             map[string]*BOLAPolicy
+	reviews              map[string]*BOLAEvidenceReview
+	now                  func() time.Time
+	persistenceUncertain bool // guarded by mu; no autosave after an uncertain commit
+	runtimeMismatchFence bool // guarded by mu; reconciled disk phase differs from runtime
+	pending              *investigationPending
+	confirmedImageSHA     string // guarded by mu; exact last loaded or durably confirmed image
+	policyHistory        []bolaPolicyPredecessor
 }
 
 func newBOLAPolicyStore() *bolaPolicyStore {
@@ -168,10 +203,26 @@ func validBOLAEvidenceReview(v BOLAEvidenceReview, now time.Time) bool {
 		return false
 	}
 	_, err := hex.DecodeString(v.CandidateID)
+	if v.EvidenceKind != "" && v.EvidenceKind != "BOLA" && v.EvidenceKind != "SEQUENCE" {
+		return false
+	}
+	if v.EvidenceSHA256 != "" && !scopeDigest(v.EvidenceSHA256) {
+		return false
+	}
+	if v.Reviewer != "" && !validPolicyReviewActor(v.Reviewer) {
+		return false
+	}
+	if v.EvidenceKind == "SEQUENCE" && (v.EvidenceSHA256 == "" || v.Reviewer == "") {
+		return false
+	}
 	return err == nil
 }
 
 func (s *bolaPolicyStore) pruneLocked(now time.Time) {
+	// Preserve the exact pending review or policy for reconciliation even after expiry.
+	if s.persistenceUncertain || s.runtimeMismatchFence || s.pending != nil {
+		return
+	}
 	for id, p := range s.policies {
 		if p == nil || !p.ExpiresAt.After(now) {
 			delete(s.policies, id)
@@ -191,17 +242,20 @@ func (s *bolaPolicyStore) locatorBelongsToOperation(locatorID, operationID strin
 	if locators == nil {
 		return false
 	}
-	for _, locator := range locators.snapshot() {
-		if locator.ID == locatorID && locator.OperationID == operationID {
-			return true
-		}
+	locators.saveMu.Lock()
+	defer locators.saveMu.Unlock()
+	if locators.pending != nil {
+		return false
 	}
-	return false
+	locators.mu.RLock()
+	defer locators.mu.RUnlock()
+	row := locators.locators[locatorID]
+	return row != nil && row.ID == locatorID && row.OperationID == operationID && objectLocatorID(row.OperationID, row.Location, row.Field) == locatorID && validObjectLocator(*row, locators.now())
 }
 
-func (s *bolaPolicyStore) upsertPolicy(req BOLAPolicy, ttl time.Duration, locators *objectLocatorStore) (BOLAPolicy, error) {
+func (s *bolaPolicyStore) normalizePolicyRequest(req BOLAPolicy, ttl time.Duration, locators *objectLocatorStore) (BOLAPolicy, time.Duration, error) {
 	if s == nil {
-		return BOLAPolicy{}, errors.New("BOLA policy store unavailable")
+		return BOLAPolicy{}, 0, errors.New("BOLA policy store unavailable")
 	}
 	req.OperationID = strings.TrimSpace(req.OperationID)
 	req.LocatorID = strings.TrimSpace(req.LocatorID)
@@ -209,52 +263,82 @@ func (s *bolaPolicyStore) upsertPolicy(req BOLAPolicy, ttl time.Duration, locato
 	req.MinConfidence = strings.TrimSpace(req.MinConfidence)
 	req.Action = strings.TrimSpace(req.Action)
 	if !validSequenceOperationID(req.OperationID) {
-		return BOLAPolicy{}, errors.New("operation_id must be a normalized API operation ID")
+		return BOLAPolicy{}, 0, errors.New("operation_id must be a normalized API operation ID")
 	}
 	if req.LocatorID != "" {
 		if len(req.LocatorID) != 32 {
-			return BOLAPolicy{}, errors.New("locator_id must be an API-7.1 locator ID")
+			return BOLAPolicy{}, 0, errors.New("locator_id must be an API-7.1 locator ID")
 		}
 		if _, err := hex.DecodeString(req.LocatorID); err != nil || !s.locatorBelongsToOperation(req.LocatorID, req.OperationID, locators) {
-			return BOLAPolicy{}, errors.New("locator_id must belong to operation_id")
+			return BOLAPolicy{}, 0, errors.New("locator_id must belong to operation_id")
 		}
 	}
 	if !validBOLACandidateType(req.CandidateType) {
-		return BOLAPolicy{}, errors.New("unsupported candidate_type")
+		return BOLAPolicy{}, 0, errors.New("unsupported candidate_type")
 	}
 	if req.MinConfidence == "" {
 		req.MinConfidence = bolaConfidenceMedium
 	}
 	if !validBOLAConfidence(req.MinConfidence) {
-		return BOLAPolicy{}, errors.New("min_confidence must be MEDIUM or HIGH")
+		return BOLAPolicy{}, 0, errors.New("min_confidence must be MEDIUM or HIGH")
 	}
 	if req.Action != bolaPolicyActionReview && req.Action != bolaPolicyActionSuppress {
-		return BOLAPolicy{}, errors.New("action must be REVIEW or SUPPRESS")
+		return BOLAPolicy{}, 0, errors.New("action must be REVIEW or SUPPRESS")
 	}
 	if ttl == 0 {
 		ttl = bolaPolicyDefaultTTL
 	}
 	if ttl < time.Minute || ttl > bolaPolicyMaxTTL {
-		return BOLAPolicy{}, fmt.Errorf("ttl must be between 60 seconds and %d seconds", int64(bolaPolicyMaxTTL/time.Second))
+		return BOLAPolicy{}, 0, fmt.Errorf("ttl must be between 60 seconds and %d seconds", int64(bolaPolicyMaxTTL/time.Second))
 	}
-	now := s.now().UTC()
+	return req, ttl, nil
+}
+
+// Caller holds the existing policy store lock. No live row is changed.
+func (s *bolaPolicyStore) preparePolicyLocked(req BOLAPolicy, ttl time.Duration, now time.Time) (BOLAPolicy, error) {
 	id := bolaPolicyID(req.OperationID, req.LocatorID, req.CandidateType, req.MinConfidence)
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pruneLocked(now)
-	p := s.policies[id]
-	if p == nil {
+	prior := s.policies[id]
+	var next BOLAPolicy
+	if prior == nil {
 		if len(s.policies) >= bolaPolicyMaxRules {
 			return BOLAPolicy{}, errors.New("BOLA policy capacity reached")
 		}
-		p = &BOLAPolicy{ID: id, OperationID: req.OperationID, LocatorID: req.LocatorID, CandidateType: req.CandidateType, MinConfidence: req.MinConfidence, CreatedAt: now}
-		s.policies[id] = p
+		next = BOLAPolicy{ID: id, OperationID: req.OperationID, LocatorID: req.LocatorID, CandidateType: req.CandidateType, MinConfidence: req.MinConfidence, CreatedAt: now}
+	} else {
+		if prior.ID != id || prior.OperationID != req.OperationID || prior.LocatorID != req.LocatorID || prior.CandidateType != req.CandidateType || prior.MinConfidence != req.MinConfidence {
+			return BOLAPolicy{}, errors.New("policy identity inconsistent; retain existing evidence")
+		}
+		next = *prior
 	}
-	p.Action = req.Action
-	p.Enabled = req.Enabled
-	p.UpdatedAt = now
-	p.ExpiresAt = now.Add(ttl)
-	return *p, nil
+	next.Action = req.Action
+	next.Enabled = req.Enabled
+	next.UpdatedAt = now
+	next.ExpiresAt = now.Add(ttl)
+	if !validBOLAPolicy(next, now) {
+		return BOLAPolicy{}, errors.New("policy candidate refused")
+	}
+	return next, nil
+}
+
+func (s *bolaPolicyStore) upsertPolicy(req BOLAPolicy, ttl time.Duration, locators *objectLocatorStore) (BOLAPolicy, error) {
+	request, ttl, err := s.normalizePolicyRequest(req, ttl, locators)
+	if err != nil {
+		return BOLAPolicy{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.persistenceUncertain || s.pending != nil {
+		return BOLAPolicy{}, errInvestigationUncertain
+	}
+	now := s.now().UTC()
+	s.pruneLocked(now)
+	next, err := s.preparePolicyLocked(request, ttl, now)
+	if err != nil {
+		return BOLAPolicy{}, err
+	}
+	// Retained internal helper; management uses the durable transaction below.
+	s.policies[next.ID] = &next
+	return next, nil
 }
 
 func (s *bolaPolicyStore) deletePolicy(id string) (BOLAPolicy, error) {
@@ -264,9 +348,15 @@ func (s *bolaPolicyStore) deletePolicy(id string) (BOLAPolicy, error) {
 	id = strings.TrimSpace(id)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.persistenceUncertain || s.pending != nil {
+		return BOLAPolicy{}, errInvestigationUncertain
+	}
 	p := s.policies[id]
 	if p == nil {
 		return BOLAPolicy{}, errors.New("BOLA policy not found")
+	}
+	if p.ID != id || bolaPolicyID(p.OperationID, p.LocatorID, p.CandidateType, p.MinConfidence) != id {
+		return BOLAPolicy{}, errors.New("policy identity inconsistent; retain existing evidence")
 	}
 	out := *p
 	delete(s.policies, id)
@@ -352,12 +442,15 @@ func (s *bolaPolicyStore) reviewCandidate(candidate BOLACandidate, state, reason
 	now := s.now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.persistenceUncertain {
+		return BOLAEvidenceReview{}, errInvestigationUncertain
+	}
 	s.pruneLocked(now)
 	if _, exists := s.reviews[candidate.ID]; !exists && len(s.reviews) >= bolaReviewMaxRecords {
 		return BOLAEvidenceReview{}, errors.New("BOLA review capacity reached")
 	}
 	r := &BOLAEvidenceReview{
-		CandidateID: candidate.ID, State: state, ReasonCode: reasonCode,
+		CandidateID: candidate.ID, State: state, ReasonCode: reasonCode, EvidenceKind: "BOLA", EvidenceSHA256: investigationHash(candidate),
 		EvidenceCountAtReview: candidate.EvidenceCount, CandidateLastSeen: candidate.LastSeen,
 		UpdatedAt: now, ExpiresAt: now.Add(bolaReviewDefaultTTL),
 	}
@@ -388,20 +481,17 @@ func (s *bolaPolicyStore) evidenceSnapshot(candidates *bolaDetectionStore) []BOL
 	out := make([]BOLAEvidenceView, 0, len(rows))
 	for _, c := range rows {
 		view := BOLAEvidenceView{Candidate: c, EffectiveAction: bolaPolicyActionReview, WorkflowState: bolaWorkflowOpen}
-		if p := s.matchingPolicyLocked(c, now); p != nil {
+		if p := s.matchingPolicyLocked(c, now); p != nil && !s.persistenceUncertain && !s.runtimeMismatchFence && s.pending == nil {
 			view.Policy = p
 			view.EffectiveAction = p.Action
 			view.Suppressed = p.Action == bolaPolicyActionSuppress
 		}
-		if r := s.reviews[c.ID]; r != nil {
-			view.WorkflowState = r.State
-			view.ReasonCode = r.ReasonCode
-			view.ReviewedAt = r.UpdatedAt
-			if (r.State == bolaWorkflowDismissed || r.State == bolaWorkflowResolved) && c.LastSeen.After(r.CandidateLastSeen) {
-				view.WorkflowState = bolaWorkflowOpen
-				view.Reopened = true
-			}
-		}
+		view.Investigation = s.projectStoredInvestigation("BOLA", investigationHash(c), s.reviews[c.ID])
+		view.Investigation.Explanation = investigationExplanation(c.Type)
+		view.WorkflowState = view.Investigation.State
+		view.ReasonCode = view.Investigation.ReasonCode
+		view.Reopened = view.Investigation.Reopened
+		view.ReviewedAt = view.Investigation.ReviewedAt
 		out = append(out, view)
 	}
 	s.mu.Unlock()
@@ -429,8 +519,17 @@ func (s *bolaPolicyStore) status(candidates *bolaDetectionStore) BOLAPolicyStatu
 		}
 	}
 	s.mu.RLock()
+	status.PersistenceUncertain = s.persistenceUncertain || s.runtimeMismatchFence || s.pending != nil
 	status.PolicyCount = len(s.policies)
-	status.ReviewCount = len(s.reviews)
+	status.RetainedPolicyPredecessors = len(s.policyHistory)
+	status.MaxPolicyPredecessors = bolaPolicyMaxHistory
+	for _, r := range s.reviews {
+		if r.EvidenceKind == "SEQUENCE" {
+			status.SequenceReviewCount++
+		} else {
+			status.ReviewCount++
+		}
+	}
 	s.mu.RUnlock()
 	return status
 }
@@ -441,18 +540,115 @@ func (s *bolaPolicyStore) save(configPath string) error {
 	}
 	now := s.now().UTC()
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saveLocked(configPath, now)
+}
+
+// Serialize the actual file replacement with review mutations and autosave.
+func (s *bolaPolicyStore) saveLocked(configPath string, now time.Time) error {
+	if s.persistenceUncertain || s.runtimeMismatchFence || s.pending != nil {
+		return errInvestigationUncertain
+	}
+	if err := s.confirmInvestigationPredecessorLocked(configPath); err != nil {
+		s.persistenceUncertain = true
+		return err
+	}
 	s.pruneLocked(now)
-	state := bolaPolicyStateFile{Version: bolaPolicyStateVersion, Saved: time.Now().UTC(), Policies: make([]BOLAPolicy, 0, len(s.policies)), Reviews: make([]BOLAEvidenceReview, 0, len(s.reviews))}
+	return s.writeInvestigationSnapshotLocked(configPath)
+}
+
+func (s *bolaPolicyStore) investigationSnapshotLocked() bolaPolicyStateFile {
+	state := bolaPolicyStateFile{Version: bolaPolicyStateVersion, Saved: time.Now().UTC(), Policies: make([]BOLAPolicy, 0, len(s.policies)), Reviews: make([]BOLAEvidenceReview, 0, len(s.reviews)), Pending: s.pending}
 	for _, p := range s.policies {
 		state.Policies = append(state.Policies, *p)
 	}
 	for _, r := range s.reviews {
 		state.Reviews = append(state.Reviews, *r)
 	}
-	s.mu.Unlock()
 	sort.Slice(state.Policies, func(i, j int) bool { return state.Policies[i].ID < state.Policies[j].ID })
 	sort.Slice(state.Reviews, func(i, j int) bool { return state.Reviews[i].CandidateID < state.Reviews[j].CandidateID })
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-bola-policy.json"), state)
+	state.PolicyHistory = append([]bolaPolicyPredecessor(nil), s.policyHistory...)
+	state.Version = settledInvestigationVersion(state)
+	if s.pending != nil {
+		if s.pending.Kind == "BOLA_POLICY" {
+			state.Version = bolaPolicyPendingVersion
+			if s.pending.PolicyHistory {
+				state.Version = bolaPolicyHistoryPendingVersion
+			}
+		} else if s.pending.Phase == "" {
+			state.Version = 2
+		}
+	}
+	return state
+}
+// Caller owns mu. The existing single-writer boundary remains required;
+// compare the last known exact bytes even when the preceding image is pending.
+func (s *bolaPolicyStore) confirmInvestigationPredecessorLocked(configPath string) error {
+	path := apiSecurityStatePath(configPath, "api-bola-policy.json")
+	if s.confirmedImageSHA == "" {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return nil
+		}
+		return errInvestigationUncertain
+	}
+	if !scopeDigest(s.confirmedImageSHA) {
+		return errInvestigationUncertain
+	}
+	return confirmPublishedCoreState(path, func(raw []byte) bool {
+		return reviewHash(raw) == s.confirmedImageSHA
+	})
+}
+
+func (s *bolaPolicyStore) writeInvestigationSnapshotLocked(configPath string) error {
+	state := s.investigationSnapshotLocked()
+	raw, err := json.MarshalIndent(state, "", "  ")
+	if err != nil || len(raw) > packageAPIStateMax || packageDecodeAPIState("api-bola-policy.json", raw) != nil {
+		return errInvestigationUncertain
+	}
+	if err = s.confirmInvestigationPredecessorLocked(configPath); err != nil {
+		s.persistenceUncertain = true
+		return err
+	}
+	path := apiSecurityStatePath(configPath, "api-bola-policy.json")
+	if err = atomicWriteJSONMode(path, state, true, packageAPIStateMax); err != nil {
+		if errors.Is(err, errStateDirectorySync) || s.confirmInvestigationPredecessorLocked(configPath) != nil {
+			s.persistenceUncertain = true
+		}
+		return err
+	}
+	if err = confirmPublishedCoreState(path, func(observed []byte) bool { return bytes.Equal(raw, observed) }); err != nil {
+		s.persistenceUncertain = true
+		return err
+	}
+	s.confirmedImageSHA = reviewHash(raw)
+	return nil
+}
+
+// Save only the existing settled observation, never the management candidate.
+// Unknown predecessor bytes cannot be adopted by an ordinary checkpoint.
+func (s *bolaPolicyStore) checkpointInvestigationLocked(configPath string, authorize func() bool) ([]byte, error) {
+	if s.pending != nil || s.persistenceUncertain || s.runtimeMismatchFence || authorize == nil || !authorize() {
+		return nil, errInvestigationUncertain
+	}
+	if err := s.confirmInvestigationPredecessorLocked(configPath); err != nil {
+		s.persistenceUncertain = true
+		return nil, err
+	}
+	if raw, err := s.confirmPolicyMutationImageLocked(configPath); err == nil && reviewHash(raw) == s.confirmedImageSHA {
+		return raw, nil
+	}
+	if !authorize() {
+		return nil, errInvestigationConflict
+	}
+	if err := s.writeInvestigationSnapshotLocked(configPath); err != nil {
+		return nil, err
+	}
+	raw, err := s.confirmPolicyMutationImageLocked(configPath)
+	if err != nil || reviewHash(raw) != s.confirmedImageSHA {
+		s.persistenceUncertain = true
+		return nil, errInvestigationUncertain
+	}
+	return raw, nil
 }
 
 func (s *bolaPolicyStore) load(configPath string) error {
@@ -460,42 +656,160 @@ func (s *bolaPolicyStore) load(configPath string) error {
 		return nil
 	}
 	var state bolaPolicyStateFile
-	if err := readJSONIfExists(apiSecurityStatePath(configPath, "api-bola-policy.json"), &state); err != nil {
+	digest, err := readSettledObservationState(configPath, "api-bola-policy.json", &state)
+	if err != nil {
 		return err
 	}
-	if state.Version != 0 && state.Version != bolaPolicyStateVersion {
+	if state.Version != 0 && state.Version != 1 && state.Version != 2 && state.Version != bolaPolicyStateVersion && state.Version != bolaPolicyPendingVersion && state.Version != bolaPolicyHistoryVersion && state.Version != bolaPolicyHistoryPendingVersion {
 		return fmt.Errorf("unsupported BOLA policy state version %d", state.Version)
 	}
 	now := s.now().UTC()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if err := validateInvestigationPending(state); err != nil {
+		return err
+	}
+	policies := make(map[string]*BOLAPolicy)
+	reviews := make(map[string]*BOLAEvidenceReview)
+	seenPolicies, seenReviews := map[string]bool{}, map[string]bool{}
+	if len(state.Policies) > bolaPolicyMaxRules || len(state.Reviews) > bolaReviewMaxRecords {
+		return errInvestigationUncertain
+	}
 	for _, p := range state.Policies {
-		if len(s.policies) >= bolaPolicyMaxRules || !validBOLAPolicy(p, now) {
+		if seenPolicies[p.ID] || !validBOLAPolicy(p, p.UpdatedAt) || bolaPolicyID(p.OperationID, p.LocatorID, p.CandidateType, p.MinConfidence) != p.ID {
+			return errInvestigationUncertain
+		}
+		seenPolicies[p.ID] = true
+		if state.Pending == nil && !p.ExpiresAt.After(now) {
 			continue
 		}
 		cp := p
-		s.policies[p.ID] = &cp
+		policies[p.ID] = &cp
 	}
 	for _, r := range state.Reviews {
-		if len(s.reviews) >= bolaReviewMaxRecords || !validBOLAEvidenceReview(r, now) {
+		if seenReviews[r.CandidateID] || !validBOLAEvidenceReview(r, r.UpdatedAt) {
+			return errInvestigationUncertain
+		}
+		seenReviews[r.CandidateID] = true
+		if state.Pending == nil && !r.ExpiresAt.After(now) {
 			continue
 		}
 		cp := r
-		s.reviews[r.CandidateID] = &cp
+		reviews[r.CandidateID] = &cp
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.policies, s.reviews = policies, reviews
+	s.policyHistory = append([]bolaPolicyPredecessor(nil), state.PolicyHistory...)
+	s.pending = state.Pending
+	s.persistenceUncertain = s.pending != nil
+	if validateInvestigationPending(s.investigationSnapshotLocked()) != nil {
+		s.persistenceUncertain = true
+		return errInvestigationUncertain
+	}
+	s.confirmedImageSHA = digest
 	return nil
 }
 
-func (a *adminServer) persistBOLAPolicyMutation(w http.ResponseWriter) bool {
-	if a == nil || a.srv == nil || a.srv.bolaPolicy == nil {
-		http.Error(w, "BOLA policy store unavailable", http.StatusServiceUnavailable)
-		return false
+// Existing CRUD handlers use the existing global review identity and Store
+// transaction. Removal is restricted to SUPPRESS; upsert only creates an
+// enabled REVIEW at an unused identity. The Store is the final authority.
+func (a *adminServer) runBOLAPolicyMutation(w http.ResponseWriter, r *http.Request, req BOLAPolicy, ttl time.Duration, deleteID string) (BOLAPolicy, bool) {
+	var zero BOLAPolicy
+	oidcHeaders(w)
+	if a == nil || a.srv == nil || a.srv.bolaPolicy == nil || a.audit == nil || !a.apiGovernanceIdentity(r, roleReviewer) {
+		http.Error(w, "forbidden or unavailable", 403)
+		return zero, false
 	}
-	if err := a.srv.bolaPolicy.save(a.srv.configPath); err != nil {
-		http.Error(w, "BOLA policy persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return false
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	actor := policyReviewActor(who(r))
+	referencesCurrent := func() bool { return true }
+	authorize := func() bool {
+		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleReviewer) && policyReviewActor(who(r)) == actor && a.coreReviewStoreReady() && referencesCurrent()
 	}
-	return true
+	if !authorize() {
+		http.Error(w, "policy management unavailable", 503)
+		return zero, false
+	}
+	// Only the BOLA upsert's actual source identities are held through its
+	// existing commit. Use the existing per-store locks in operation -> locator
+	// order; refuse a busy source before any Audit intent. Do not recursively
+	// acquire a source RWMutex from normalizePolicyRequest: give it a detached
+	// copy of the one retained locator, not a new authoritative Store.
+	var locatorInput *objectLocatorStore
+	if deleteID == "" {
+		ops := a.srv.apiOps
+		if ops == nil || !ops.saveMu.TryLock() {
+			http.Error(w, "operation unavailable or busy", 409)
+			return zero, false
+		}
+		defer ops.saveMu.Unlock()
+		if !ops.mu.TryRLock() {
+			http.Error(w, "operation busy", 409)
+			return zero, false
+		}
+		defer ops.mu.RUnlock()
+		id := strings.TrimSpace(req.OperationID)
+		locatorID := strings.TrimSpace(req.LocatorID)
+		operationCurrent := func() bool {
+			row := ops.ops[id]
+			return ops.pending == nil && !ops.runtimeMismatchFence && row != nil && validRetainedOperationIdentity(id, *row)
+		}
+		referencesCurrent = operationCurrent
+		if !operationCurrent() {
+			http.Error(w, "operation unavailable", 409)
+			return zero, false
+		}
+		if locatorID != "" {
+			locators := a.srv.objectLocators
+			if locators == nil || !locators.saveMu.TryLock() {
+				http.Error(w, "locator unavailable or busy", 409)
+				return zero, false
+			}
+			defer locators.saveMu.Unlock()
+			if !locators.mu.TryRLock() {
+				http.Error(w, "locator busy", 409)
+				return zero, false
+			}
+			defer locators.mu.RUnlock()
+			referencesCurrent = func() bool {
+				row := locators.locators[locatorID]
+				return operationCurrent() && locators.pending == nil && !locators.runtimeMismatchFence && row != nil && row.ID == locatorID && row.OperationID == id && objectLocatorID(row.OperationID, row.Location, row.Field) == locatorID && validObjectLocator(*row, locators.now())
+			}
+			if !referencesCurrent() {
+				http.Error(w, "locator unavailable", 409)
+				return zero, false
+			}
+			row := cloneObjectLocator(*locators.locators[locatorID])
+			locatorInput = &objectLocatorStore{locators: map[string]*ObjectLocator{locatorID: &row}, now: locators.now}
+		}
+	}
+	reservation, err := a.audit.reserveAuditWrites(2)
+	if err != nil {
+		http.Error(w, "audit capacity unavailable", 503)
+		return zero, false
+	}
+	defer a.audit.releaseAuditWrites(reservation)
+	row, err := a.srv.bolaPolicy.commitPolicyMutation(a.srv.configPath, req, ttl, deleteID, locatorInput, actor, func(action, detail, id string) auditEntry {
+		// Terminal evidence describes the already attempted publication; do not
+		// skip it solely because the initiating session has since expired.
+		var idErr error
+		if id == "" {
+			id, idErr = newDeliveryEventID()
+		}
+		return a.audit.addCapacityEntry(actor, action, detail, id, idErr, reservation)
+	}, authorize)
+	if err != nil {
+		// No false "not performed" assertion on an uncertain durable write.
+		http.Error(w, "policy mutation refused or uncertain; inspect retained recovery state before retry", 503)
+		return zero, false
+	}
+	if !authorize() {
+		// Commit may already have happened. Withhold protected result, do not
+		// imply cancellation or request a replay.
+		http.Error(w, "result withheld; inspect retained state with current authority", 403)
+		return zero, false
+	}
+	return row, true
 }
 
 func decodeAPI74JSON(w http.ResponseWriter, r *http.Request, dst any) error {
@@ -509,7 +823,7 @@ func decodeAPI74JSON(w http.ResponseWriter, r *http.Request, dst any) error {
 
 func (a *adminServer) handleBOLAPolicies(w http.ResponseWriter, r *http.Request) {
 	rows := a.srv.bolaPolicy.policiesSnapshot()
-	a.audit.add(who(r).user, "api_bola.policies_view", fmt.Sprintf("count=%d", len(rows)))
+	a.audit.add(policyReviewActor(who(r)), "api_bola.policies_view", fmt.Sprintf("count=%d", len(rows)))
 	writeJSON(w, rows)
 }
 
@@ -523,70 +837,51 @@ func (a *adminServer) handleBOLAPolicyUpsert(w http.ResponseWriter, r *http.Requ
 		Enabled       bool   `json:"enabled"`
 		TTLSeconds    int64  `json:"ttl_seconds"`
 	}
-	if err := decodeAPI74JSON(w, r, &req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
+	if r.URL.RawQuery != "" || !reviewJSON(w, r, &req, 1<<14) {
+		if r.URL.RawQuery != "" {
+			http.Error(w, "invalid query", 400)
+		}
 		return
 	}
-	p, err := a.srv.bolaPolicy.upsertPolicy(BOLAPolicy{OperationID: req.OperationID, LocatorID: req.LocatorID, CandidateType: req.CandidateType, MinConfidence: req.MinConfidence, Action: req.Action, Enabled: req.Enabled}, time.Duration(req.TTLSeconds)*time.Second, a.srv.objectLocators)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+	if req.Action != bolaPolicyActionReview || !req.Enabled {
+		http.Error(w, "only enabled REVIEW creation is available", http.StatusUnprocessableEntity)
 		return
 	}
-	if !a.persistBOLAPolicyMutation(w) {
+	if req.TTLSeconds < 0 || req.TTLSeconds > int64(bolaPolicyMaxTTL/time.Second) {
+		http.Error(w, "policy ttl outside allowed range", http.StatusUnprocessableEntity)
 		return
 	}
-	a.audit.add(who(r).user, "api_bola.policy_upsert", p.OperationID+" "+p.Action+" policy="+p.ID)
-	writeJSON(w, p)
+	p, ok := a.runBOLAPolicyMutation(w, r, BOLAPolicy{OperationID: req.OperationID, LocatorID: req.LocatorID, CandidateType: req.CandidateType, MinConfidence: req.MinConfidence, Action: req.Action, Enabled: req.Enabled}, time.Duration(req.TTLSeconds)*time.Second, "")
+	if ok {
+		writeJSON(w, p)
+	}
 }
 
 func (a *adminServer) handleBOLAPolicyDelete(w http.ResponseWriter, r *http.Request) {
-	p, err := a.srv.bolaPolicy.deletePolicy(r.PathValue("policy_id"))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
+	id := r.PathValue("policy_id")
+	raw, err := hex.DecodeString(id)
+	if r.URL.RawQuery != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || err != nil || len(raw) != 20 || hex.EncodeToString(raw) != id {
+		http.Error(w, "invalid policy identifier", 400)
 		return
 	}
-	if !a.persistBOLAPolicyMutation(w) {
-		return
+	p, ok := a.runBOLAPolicyMutation(w, r, BOLAPolicy{}, 0, id)
+	if ok {
+		writeJSON(w, map[string]any{"ok": true, "id": p.ID})
 	}
-	a.audit.add(who(r).user, "api_bola.policy_delete", p.OperationID+" policy="+p.ID)
-	writeJSON(w, map[string]any{"ok": true, "id": p.ID})
 }
 
 func (a *adminServer) handleBOLAEvidence(w http.ResponseWriter, r *http.Request) {
 	rows := a.srv.bolaPolicy.evidenceSnapshot(a.srv.bolaCandidates)
-	a.audit.add(who(r).user, "api_bola.evidence_view", fmt.Sprintf("count=%d", len(rows)))
+	a.audit.add(policyReviewActor(who(r)), "api_bola.evidence_view", fmt.Sprintf("count=%d", len(rows)))
 	writeJSON(w, rows)
 }
 
 func (a *adminServer) handleBOLAEvidenceWorkflow(w http.ResponseWriter, r *http.Request) {
-	candidateID := strings.TrimSpace(r.PathValue("candidate_id"))
-	candidate, ok := candidateByID(a.srv.bolaCandidates, candidateID)
-	if !ok {
-		http.Error(w, "BOLA candidate not found", http.StatusNotFound)
-		return
-	}
-	var req struct {
-		State      string `json:"state"`
-		ReasonCode string `json:"reason_code"`
-	}
-	if err := decodeAPI74JSON(w, r, &req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	review, err := a.srv.bolaPolicy.reviewCandidate(candidate, req.State, req.ReasonCode)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	if !a.persistBOLAPolicyMutation(w) {
-		return
-	}
-	a.audit.add(who(r).user, "api_bola.evidence_workflow", candidate.ID+" -> "+review.State+" reason="+review.ReasonCode)
-	writeJSON(w, review)
+	a.handleInvestigationWorkflow(w, r, "BOLA", r.PathValue("candidate_id"))
 }
 
 func (a *adminServer) handleBOLAPolicyStatus(w http.ResponseWriter, r *http.Request) {
 	status := a.srv.bolaPolicy.status(a.srv.bolaCandidates)
-	a.audit.add(who(r).user, "api_bola.policy_status_view", fmt.Sprintf("policies=%d evidence=%d", status.PolicyCount, status.EvidenceCount))
+	a.audit.add(policyReviewActor(who(r)), "api_bola.policy_status_view", fmt.Sprintf("policies=%d evidence=%d", status.PolicyCount, status.EvidenceCount))
 	writeJSON(w, status)
 }

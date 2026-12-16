@@ -177,3 +177,11 @@ or release qualification. See the newest AI_HANDOFF.md continuation point.
 - `return/waf-proxy/mapping.md` — added after the 2026-09-28 review; carries the review marker and current R3 connector truth.
 - `return/waf-proxy/open-gaps.md` — added after the 2026-09-28 review; carries the review marker and current R3 connector truth.
 - `return/waf-proxy/test-results.md` — added after the 2026-09-28 review; carries the review marker and current R3 connector truth.
+## 2026-12-08 — Enterprise roadmap documentation review
+
+- `ENTERPRISE_WAF_ROADMAP.md` — new enterprise planning authority: 14 capability
+  tracks plus E00, 37 PLANNED slices, dependencies and acceptance criteria.
+- `DOCUMENTATION_INDEX.md`, `DEVELOPMENT_ROADMAP.md`, `AI_HANDOFF.md`,
+  `HANDOVER_STATUS.md`, `patch.md` — concise planning/continuation links;
+  no source, qualification or release-state promotion.
+

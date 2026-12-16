@@ -1,0 +1,55 @@
+{
+  "schema": "waf.e141.implementation-first.v1",
+  "input_worktree_sha256": "0013e134c04d98d2ad05948b1305142c76e93f07131afe598d38fdf3d656a4d7",
+  "numbered_ancestor": "R33",
+  "original_scope": "宣告支援的握手與傳輸矩陣，安全的雙向 frame parser／message reassembly",
+  "original_dependencies": "E00.2、E03.2",
+  "original_acceptance": "測 masking、fragment/control frame、UTF-8、close code、慢速碎片、壓縮與資源限制；HTTP/1.1 Upgrade 與 HTTP/2 extended CONNECT 分別列支援／不支援，不能靜默繞過",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "default_enabled": false,
+  "mode": "OPTIONAL_DIRECT_TLS_HTTP11_RFC6455_PROTOCOL_GATE",
+  "unsupported_transport_policy": "REFUSE_NO_RAW_FALLBACK",
+  "actual_site_configured": false,
+  "full_protection_enabled": false,
+  "payload_inspection": "NOT_IMPLEMENTED_E14_2",
+  "compression": "REFUSED",
+  "subprotocol": "REFUSED",
+  "http2_extended_connect": "REFUSED",
+  "ha": "NOT_SUPPORTED",
+  "limits": {
+    "process_sessions": 8,
+    "frame_payload_bytes": 65536,
+    "message_payload_bytes": 262144,
+    "fragments": 64,
+    "frames_per_direction": 1024,
+    "wire_bytes_per_direction": 4194304,
+    "lifetime_seconds": 60
+  },
+  "dependency_acceptance": {
+    "E00.2": "PLANNED",
+    "E03.2": "PARTIAL"
+  },
+  "E14_2": "PLANNED",
+  "E14_3": "PLANNED",
+  "ledger": {
+    "partial": 31,
+    "planned": 6,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Actual direct TLS/browser/backend/Coraza/HTTP1.1 upgrade and buffered hijack qualification, slow fragment/lifetime/backpressure and resource proof, compression and subprotocol/HTTP2 extended CONNECT/HTTP3/frontend compatibility, close handshake and runtime drain/HA, alternative routes/privacy, E00.2 and E03.2 remain OPEN. E14.2 payload policy and E14.3 lifecycle/audit not implemented; no full-protection claim. Original acceptance NOT_RUN; all earlier obligations retained.",
+    "All historical obligations and gaps retained."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 8,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

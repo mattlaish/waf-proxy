@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"sync"
+	"time"
 
 	"waf-proxy/internal/vectoraccel"
 
@@ -74,8 +75,11 @@ func (t *observedCorazaTx) observe() {
 		}
 		matches := t.Transaction.MatchedRules()
 		if t.attack != nil {
+			t.attack.noteAuditTransaction()
+			observedAt := time.Now().UTC()
 			for _, m := range matches {
 				t.attack.noteSeverity(m.Rule().Severity().String())
+				t.attack.noteAuditRule(m.Rule().ID(), m.Rule().Severity().String(), observedAt)
 			}
 		}
 		ids := make([]int, 0, len(matches))

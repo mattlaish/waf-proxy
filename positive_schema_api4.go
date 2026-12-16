@@ -119,6 +119,7 @@ type positiveSchemaRuntimeSnapshot struct {
 }
 
 type positiveSchemaStateFile struct {
+	Pending             *corePositivePending                    `json:"pending,omitempty"`
 	Version             int                                     `json:"version"`
 	Saved               time.Time                               `json:"saved"`
 	Profiles            map[string]PositiveSchemaProfileVersion `json:"profiles"`
@@ -129,6 +130,8 @@ type positiveSchemaStateFile struct {
 }
 
 type positiveSchemaStore struct {
+	corePending         *corePositivePending
+	coreVersion         int
 	mu                  sync.RWMutex
 	profiles            map[string]PositiveSchemaProfileVersion
 	versionsByOperation map[string][]string
@@ -290,6 +293,9 @@ func (s *positiveSchemaStore) promote(candidate *SchemaCandidate, op apiOperatio
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return PositiveSchemaProfileVersion{}, PositiveSchemaDeployment{}, errInvestigationUncertain
+	}
 	version := len(s.versionsByOperation[candidate.OperationID]) + 1
 	profile := PositiveSchemaProfileVersion{
 		ID: positiveSchemaProfileID(candidate.OperationID, version), OperationID: candidate.OperationID,
@@ -365,6 +371,9 @@ func (s *positiveSchemaStore) setMode(operationID, mode, who, reason string, blo
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return PositiveSchemaDeployment{}, errInvestigationUncertain
+	}
 	deployment, ok := s.deployments[operationID]
 	if !ok || deployment.ProfileVersionID == "" {
 		return PositiveSchemaDeployment{}, errors.New("no active positive schema deployment")
@@ -390,6 +399,9 @@ func (s *positiveSchemaStore) setMode(operationID, mode, who, reason string, blo
 func (s *positiveSchemaStore) activate(operationID, profileVersionID, who, reason string) (PositiveSchemaDeployment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return PositiveSchemaDeployment{}, errInvestigationUncertain
+	}
 	profile, ok := s.profiles[profileVersionID]
 	if !ok || profile.OperationID != operationID {
 		return PositiveSchemaDeployment{}, errors.New("profile version not found for operation")
@@ -414,6 +426,9 @@ func (s *positiveSchemaStore) activate(operationID, profileVersionID, who, reaso
 func (s *positiveSchemaStore) rollback(operationID, who, reason string) (PositiveSchemaDeployment, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return PositiveSchemaDeployment{}, errInvestigationUncertain
+	}
 	deployment, ok := s.deployments[operationID]
 	if !ok || len(deployment.History) == 0 {
 		return PositiveSchemaDeployment{}, errors.New("no rollback history")
@@ -478,6 +493,9 @@ func (s *positiveSchemaStore) addException(ex PositiveSchemaException) (Positive
 	now := time.Now().UTC()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return PositiveSchemaException{}, errInvestigationUncertain
+	}
 	if len(s.exceptions) >= positiveSchemaMaxExceptions {
 		return PositiveSchemaException{}, errors.New("exception limit reached")
 	}
@@ -501,6 +519,9 @@ func (s *positiveSchemaStore) addException(ex PositiveSchemaException) (Positive
 func (s *positiveSchemaStore) setExceptionEnabled(id string, enabled bool) (PositiveSchemaException, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return PositiveSchemaException{}, errInvestigationUncertain
+	}
 	ex, ok := s.exceptions[id]
 	if !ok {
 		return PositiveSchemaException{}, errors.New("exception not found")
@@ -605,6 +626,9 @@ func (s *positiveSchemaStore) recordViolations(violations []PositiveSchemaViolat
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return
+	}
 	for i := range violations {
 		v := violations[i]
 		seq := s.violationSeq.Add(1)
@@ -672,7 +696,7 @@ func positiveViolation(operationID string, policy positiveSchemaRuntimePolicy, t
 func applyPositiveExceptions(policy positiveSchemaRuntimePolicy, violations []PositiveSchemaViolation, now time.Time) []PositiveSchemaViolation {
 	for i := range violations {
 		for _, ex := range policy.Exceptions {
-			if !ex.Enabled || (ex.ExpiresAt != nil && !ex.ExpiresAt.After(now)) {
+			if !ex.Enabled || (!ex.CreatedAt.IsZero() && now.Before(ex.CreatedAt)) || (ex.ExpiresAt != nil && !ex.ExpiresAt.After(now)) {
 				continue
 			}
 			if ex.ProfileVersionID != "" && ex.ProfileVersionID != policy.Profile.ID {
@@ -718,8 +742,16 @@ func validatePositiveSchemaRequest(operationID string, policy positiveSchemaRunt
 	}
 	if hasBodyPolicy && !bodyTruncated && (contentType == "application/json" || contentType == "application/merge-patch+json") {
 		prefix := requestBodyPrefixFromRequest(r)
-		if len(prefix) > 0 && !json.Valid(prefix) {
-			violations = append(violations, positiveViolation(operationID, policy, "MALFORMED_BODY", "body", "$", "valid JSON", "invalid JSON", r))
+		if len(prefix) > 0 {
+			// The learning sampler inspects at most eight items per array and
+			// has a depth cap. Never represent a partial sample as full validation.
+			if err := validateBoundedAPIJSON(prefix, false, schemaMaxDepth, 8); err != nil {
+				kind := "MALFORMED_BODY"
+				if errors.Is(err, errAPIJSONBudget) {
+					kind = "BODY_TOO_LARGE_FOR_SCHEMA_VALIDATION"
+				}
+				violations = append(violations, positiveViolation(operationID, policy, kind, "body", "$", "complete unambiguous JSON within validation budget", "invalid or incomplete validation", r))
+			}
 		}
 	}
 	meta := apiObservationMeta{
@@ -727,6 +759,9 @@ func validatePositiveSchemaRequest(operationID string, policy positiveSchemaRunt
 		BodyPrefix: append([]byte(nil), requestBodyPrefixFromRequest(r)...), BodyTruncated: bodyTruncated,
 	}
 	samples := collectSchemaSamplesFromObservation(r.URL.Path, r.URL.RawQuery, r.Header.Get("Content-Type"), meta)
+	if hasBodyPolicy && (contentType == "application/json" || contentType == "application/merge-patch+json") && len(samples) >= schemaMaxFields {
+		violations = append(violations, positiveViolation(operationID, policy, "BODY_TOO_LARGE_FOR_SCHEMA_VALIDATION", "body", "$", "complete field sample below validation cap", "sample budget exhausted", r))
+	}
 	observed := map[string][]schemaFieldSample{}
 	for _, sample := range samples {
 		key := sample.Location + "|" + sample.Path
@@ -831,23 +866,18 @@ func (s *positiveSchemaStore) save(configPath string) error {
 	if s == nil {
 		return nil
 	}
-	s.mu.RLock()
-	profiles := make(map[string]PositiveSchemaProfileVersion, len(s.profiles))
-	for id, profile := range s.profiles {
-		profiles[id] = clonePositiveProfile(profile)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.corePending != nil {
+		return errInvestigationUncertain
 	}
-	deployments := make(map[string]PositiveSchemaDeployment, len(s.deployments))
-	for id, deployment := range s.deployments {
-		deployments[id] = clonePositiveDeployment(deployment)
+	state := s.coreSnapshotLocked()
+	if s.coreVersion != corePositiveVersion {
+		state.Version = apiSecurityStateVersion
+	} else if validateCorePositiveState(state) != nil {
+		return errInvestigationUncertain
 	}
-	state := positiveSchemaStateFile{
-		Version: apiSecurityStateVersion, Saved: time.Now().UTC(),
-		Profiles: profiles, VersionsByOperation: cloneStringSliceMap(s.versionsByOperation),
-		Deployments: deployments, Exceptions: cloneMap(s.exceptions),
-		Violations: append([]PositiveSchemaViolation(nil), s.violations...),
-	}
-	s.mu.RUnlock()
-	return atomicWriteJSON(apiSecurityStatePath(configPath, "api-positive-schema.json"), state)
+	return atomicWriteJSONMode(apiSecurityStatePath(configPath, "api-positive-schema.json"), state, state.Version == corePositiveVersion, packageAPIStateMax)
 }
 
 func (s *positiveSchemaStore) load(configPath string) error {
@@ -857,6 +887,18 @@ func (s *positiveSchemaStore) load(configPath string) error {
 	var state positiveSchemaStateFile
 	if err := readJSONIfExists(apiSecurityStatePath(configPath, "api-positive-schema.json"), &state); err != nil {
 		return err
+	}
+	if state.Version == corePositiveVersion {
+		if validateCorePositiveState(state) != nil {
+			return errInvestigationUncertain
+		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.coreAdoptLocked(state)
+		return nil
+	}
+	if state.Pending != nil {
+		return errInvestigationUncertain
 	}
 	if err := validateAPISecurityStateVersion("api-positive-schema", state.Version); err != nil {
 		return err
@@ -947,129 +989,23 @@ func (a *adminServer) handlePositiveSchemaDetail(w http.ResponseWriter, r *http.
 }
 
 func (a *adminServer) handlePositiveSchemaMode(w http.ResponseWriter, r *http.Request) {
-	operationID := r.PathValue("operation_id")
-	var req struct {
-		Mode        string `json:"mode"`
-		Reason      string `json:"reason"`
-		BlockStatus int    `json:"block_status"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	deployment, err := a.srv.positiveSchema.setMode(operationID, req.Mode, who(r).user, req.Reason, req.BlockStatus)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	if err := a.srv.positiveSchema.save(a.srv.configPath); err != nil {
-		http.Error(w, "positive schema persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.audit.add(who(r).user, "api_schema.mode", operationID+" -> "+deployment.Mode)
-	writeJSON(w, deployment)
+	a.handleCorePositiveLifecycle(w, r, "mode")
 }
 
 func (a *adminServer) handlePositiveSchemaActivate(w http.ResponseWriter, r *http.Request) {
-	operationID := r.PathValue("operation_id")
-	var req struct {
-		ProfileVersionID string `json:"profile_version_id"`
-		Reason           string `json:"reason"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	deployment, err := a.srv.positiveSchema.activate(operationID, strings.TrimSpace(req.ProfileVersionID), who(r).user, req.Reason)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	if err := a.srv.positiveSchema.save(a.srv.configPath); err != nil {
-		http.Error(w, "positive schema persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.audit.add(who(r).user, "api_schema.activate", operationID+" profile="+deployment.ProfileVersionID)
-	writeJSON(w, deployment)
+	a.handleCorePositiveLifecycle(w, r, "activate")
 }
 
 func (a *adminServer) handlePositiveSchemaRollback(w http.ResponseWriter, r *http.Request) {
-	operationID := r.PathValue("operation_id")
-	var req struct {
-		Reason string `json:"reason"`
-	}
-	_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req)
-	deployment, err := a.srv.positiveSchema.rollback(operationID, who(r).user, req.Reason)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	if err := a.srv.positiveSchema.save(a.srv.configPath); err != nil {
-		http.Error(w, "positive schema persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.audit.add(who(r).user, "api_schema.rollback", operationID+" profile="+deployment.ProfileVersionID)
-	writeJSON(w, deployment)
+	a.handleCorePositiveLifecycle(w, r, "rollback")
 }
 
 func (a *adminServer) handlePositiveSchemaExceptionCreate(w http.ResponseWriter, r *http.Request) {
-	operationID := r.PathValue("operation_id")
-	var req struct {
-		ProfileVersionID string `json:"profile_version_id"`
-		ViolationType    string `json:"violation_type"`
-		Field            string `json:"field"`
-		Reason           string `json:"reason"`
-		ExpiresAt        string `json:"expires_at"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	var expires *time.Time
-	if strings.TrimSpace(req.ExpiresAt) != "" {
-		t, err := time.Parse(time.RFC3339, req.ExpiresAt)
-		if err != nil {
-			http.Error(w, "expires_at must be RFC3339", http.StatusBadRequest)
-			return
-		}
-		t = t.UTC()
-		expires = &t
-	}
-	ex, err := a.srv.positiveSchema.addException(PositiveSchemaException{
-		OperationID: operationID, ProfileVersionID: req.ProfileVersionID, ViolationType: req.ViolationType,
-		Field: req.Field, Reason: req.Reason, ExpiresAt: expires, CreatedBy: who(r).user,
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	if err := a.srv.positiveSchema.save(a.srv.configPath); err != nil {
-		http.Error(w, "positive schema persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.audit.add(who(r).user, "api_schema.exception_create", operationID+" exception="+ex.ID)
-	writeJSON(w, ex)
+	a.handleCorePositiveLifecycle(w, r, "exception")
 }
 
 func (a *adminServer) handlePositiveSchemaExceptionToggle(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Enabled bool `json:"enabled"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	ex, err := a.srv.positiveSchema.setExceptionEnabled(r.PathValue("exception_id"), req.Enabled)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusNotFound)
-		return
-	}
-	if err := a.srv.positiveSchema.save(a.srv.configPath); err != nil {
-		http.Error(w, "positive schema persistence failed: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	a.audit.add(who(r).user, "api_schema.exception_toggle", ex.ID+" enabled="+strconv.FormatBool(ex.Enabled))
-	writeJSON(w, ex)
+	a.handleCorePositiveLifecycle(w, r, "toggle")
 }
 
 func (a *adminServer) handlePositiveSchemaViolations(w http.ResponseWriter, r *http.Request) {

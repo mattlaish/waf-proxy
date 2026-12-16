@@ -37,7 +37,7 @@ func TestBlockPageProductLanguagePreservesAPIReason(t *testing.T) {
 }
 
 func TestRateLimitPageForBrowsersJSONForAPIClients(t *testing.T) {
-	c := newL7AbuseController(L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60})
+	c := mustL7Controller(t, L7AbuseConfig{Enabled: true, RequestsPerWindow: 1, WindowSeconds: 60}, []string{"site-a"}, []string{})
 	h := c.wrap("site-a", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
 	for _, tc := range []struct {
 		name, accept, contentType, text string

@@ -59,6 +59,10 @@ func ParseRules(path string) ([]GroupSpec, map[int]struct{}, error) {
 	if err != nil {
 		return nil, nil, err
 	}
+	return parseStatements(stmts)
+}
+
+func parseStatements(stmts []string) ([]GroupSpec, map[int]struct{}, error) {
 	used := map[int]struct{}{}
 	groups := map[string]*GroupSpec{}
 	for _, st := range stmts {

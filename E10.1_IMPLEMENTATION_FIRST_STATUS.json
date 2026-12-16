@@ -1,0 +1,39 @@
+{
+  "schema": "waf.e101.implementation-first.v1",
+  "input_worktree_sha256": "b76f12d96d4ce6b78f793e863c51bc3e44cee97df79a831b483de3137396d79b",
+  "numbered_ancestor": "R33",
+  "original_scope": "feed adapter、授權／格式／來源／完整性、更新預算、TTL、last-known-good 與回滾",
+  "original_dependencies": "E07.1",
+  "original_acceptance": "防 SSRF／redirect／DNS 風險；大小與解析有界；損毀／過期／中斷可測；未選供應商前不假定免費或有商業授權；feed 不作可執行指令",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "bounded_local_adapter": "IMPLEMENTED_UNTESTED",
+  "https_local_import": "IMPLEMENTED_UNTESTED",
+  "independent_source_license_payload_approval": "IMPLEMENTED_UNTESTED",
+  "typed_ip_cidr_asn": "IMPLEMENTED_UNTESTED",
+  "persistent_attempt_budget": "IMPLEMENTED_UNTESTED",
+  "ttl_lkg_rollback_withdrawal": "IMPLEMENTED_UNTESTED",
+  "provider_contract": "NOT_SELECTED_NOT_APPROVED",
+  "source_scope": "OPERATOR_INVOKED_LOCAL_LINUX_DATA_STAGING",
+  "runtime_enforcement": "NOT_IMPLEMENTED_NOT_AUTHORIZED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "dependency_acceptance": {
+    "E07.1": "PARTIAL",
+    "E00.1": "PARTIAL",
+    "E00.2": "PLANNED"
+  },
+  "remaining": [
+    "actual provider license and signed/authenticated feeds, formats, real DNS/SSRF/redirect/TLS/size/expiry/interruption qualification",
+    "no automatic scheduled retrieval, global provider quotas or privileged antirollback; local staged custody, backup/restore and licensed disposal open",
+    "E10.2 per-entry policy applicability and exceptions/preview, actual runtime use not implemented; no enforcement",
+    "trusted clock/local filesystem and egress infrastructure assumptions; all prior scope retained"
+  ],
+  "tests": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

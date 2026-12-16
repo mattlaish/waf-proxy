@@ -1,0 +1,42 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "1209c41f7aee86d18addab75b3b9d1506e0cfc7f5725c616f33a59af1ff00b43",
+  "criteria_adopted_by_owner": true,
+  "criteria": {
+    "C1": {
+      "status": "OPEN",
+      "source_delta": "Existing named advisory GraphQL policy LEARN to DETECT and DETECT explicit edit to LEARN under unchanged enforced fallback"
+    },
+    "C2": {
+      "status": "OPEN",
+      "source_delta": "Existing GraphQL mode controls reflect snapshot fallback isolation; server authority unchanged"
+    },
+    "C3": {
+      "status": "OPEN",
+      "source_delta": "unchanged, all prior obligations retained"
+    },
+    "C4": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    },
+    "C5": {
+      "status": "OPEN",
+      "source_delta": "unchanged"
+    }
+  },
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_GRAPHQL_NAMED_LIFECYCLE.md",
+  "authored_go_test_methods": 1
+}

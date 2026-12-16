@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestConsoleDiscardDraftPreservesActiveConfig(t *testing.T) {
@@ -121,4 +125,186 @@ func TestConsoleDiscardDraftRejectsMissingStorage(t *testing.T) {
 			t.Fatalf("missing storage must not resolve to a relative draft: status=%d", rec.Code)
 		}
 	}
+}
+
+// R33 merge contract: use a real loopback HTTPS server with shipping routes.
+// The named local sessions are seeded for authorization coverage, not a login,
+// account migration, MFA or native-service qualification.
+func r33ConfigHTTPFixture(t *testing.T) (*adminServer, *runtimeState, []byte) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := defaultConfig()
+	cfg.EngineMode = "DetectionOnly"
+	if err := saveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	past := time.Now().Add(-3 * time.Second)
+	if err := os.Chtimes(path, past, past); err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &server{configPath: path}
+	rt := &runtimeState{cfg: cfg}
+	srv.rt.Store(rt)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := &adminServer{srv: srv, sessions: newSessionStore(), audit: newAuditLog(), log: log}
+	if err := a.audit.configurePersistence(filepath.Join(t.TempDir(), "audit.jsonl"), log); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { a.audit.persistLock.Close() })
+	return a, rt, live
+}
+
+func r33ConfigHTTP(t *testing.T, ts *httptest.Server, method, path, token string, body []byte) (int, []byte, http.Header) {
+	t.Helper()
+	r, err := http.NewRequest(method, ts.URL+path, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	client := &http.Client{Transport: ts.Client().Transport, Timeout: 5 * time.Second}
+	resp, err := client.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp.StatusCode, b, resp.Header
+}
+
+func r33AssertLiveUnchanged(t *testing.T, a *adminServer, rt *runtimeState, live []byte) {
+	t.Helper()
+	got, err := os.ReadFile(a.srv.configPath)
+	if err != nil || !bytes.Equal(got, live) || a.srv.rt.Load() != rt || rt.cfg.EngineMode != "DetectionOnly" {
+		t.Fatalf("draft/unconfirmed operation changed active file or runtime: %v", err)
+	}
+	var expected Config
+	if err := json.Unmarshal(live, &expected); err != nil {
+		t.Fatal(err)
+	}
+	expectedJSON, err := json.Marshal(expected)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actualJSON, err := json.Marshal(rt.cfg)
+	if err != nil || !bytes.Equal(actualJSON, expectedJSON) {
+		t.Fatalf("draft/unconfirmed operation changed runtime config: %v", err)
+	}
+}
+
+func TestR33DraftHTTPContract(t *testing.T) {
+	a, rt, live := r33ConfigHTTPFixture(t)
+	ts := httptest.NewTLSServer(a.handler())
+	defer ts.Close()
+	operator, err := a.sessions.createWithError("draft-operator", roleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewer, err := a.sessions.createWithError("draft-reviewer", roleReviewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := defaultConfig()
+	draft.EngineMode = "On"
+	body, err := json.Marshal(draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{{"", http.StatusUnauthorized}, {reviewer, http.StatusForbidden}} {
+		code, _, _ := r33ConfigHTTP(t, ts, http.MethodPut, "/api/config?draft=1", tc.token, body)
+		if code != tc.want {
+			t.Errorf("draft save authorization: status=%d want=%d", code, tc.want)
+		}
+		if _, err := os.Stat(draftConfigPath(a.srv.configPath)); !os.IsNotExist(err) {
+			t.Fatal("denied save created draft")
+		}
+		r33AssertLiveUnchanged(t, a, rt, live)
+	}
+	// A real authorized draft save must succeed. The current product fence is
+	// not an acceptable substitute for the intended draft-only workflow.
+	code, b, _ := r33ConfigHTTP(t, ts, http.MethodPut, "/api/config?draft=1", operator, body)
+	if code != http.StatusOK {
+		t.Fatalf("authorized draft save unavailable: status=%d body=%s", code, b)
+	}
+	r33AssertLiveUnchanged(t, a, rt, live)
+	saved, ok, err := loadDraftConfig(a.srv.configPath)
+	if err != nil || !ok || saved.EngineMode != "On" {
+		t.Fatalf("draft not independently resumable from disk: ok=%t err=%v", ok, err)
+	}
+	for _, tc := range []struct{ path, mode, source string }{
+		{"/api/config", "DetectionOnly", ""},
+		{"/api/config?draft=1", "On", "draft"},
+	} {
+		code, b, headers := r33ConfigHTTP(t, ts, http.MethodGet, tc.path, operator, nil)
+		var observed Config
+		if code != http.StatusOK || json.Unmarshal(b, &observed) != nil || observed.EngineMode != tc.mode ||
+			(tc.source != "" && headers.Get("X-WAF-Config-Source") != tc.source) {
+			t.Fatalf("read %s did not return intended authority: status=%d body=%s", tc.path, code, b)
+		}
+	}
+	invalid := draft
+	invalid.EngineMode = "invalid-test-mode"
+	bad, err := json.Marshal(invalid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, _, _ = r33ConfigHTTP(t, ts, http.MethodPut, "/api/config?draft=1", operator, bad)
+	if code < 400 || code >= 500 {
+		t.Errorf("invalid draft not rejected as client error: %d", code)
+	}
+	saved, ok, err = loadDraftConfig(a.srv.configPath)
+	if err != nil || !ok || saved.EngineMode != "On" {
+		t.Fatal("invalid draft changed previously saved work")
+	}
+	for i := 0; i < 2; i++ {
+		code, b, _ := r33ConfigHTTP(t, ts, http.MethodDelete, "/api/config?draft=1", operator, nil)
+		if code != http.StatusOK {
+			t.Fatalf("authorized idempotent discard unavailable: %d %s", code, b)
+		}
+		if _, err := os.Stat(draftConfigPath(a.srv.configPath)); !os.IsNotExist(err) {
+			t.Fatal("discard did not remove saved draft")
+		}
+		r33AssertLiveUnchanged(t, a, rt, live)
+	}
+	code, b, headers := r33ConfigHTTP(t, ts, http.MethodGet, "/api/config?draft=1", operator, nil)
+	var observed Config
+	if code != http.StatusOK || json.Unmarshal(b, &observed) != nil || observed.EngineMode != "DetectionOnly" || headers.Get("X-WAF-Config-Source") != "live" {
+		t.Fatalf("discard did not resume active authority: %d %s", code, b)
+	}
+}
+
+func TestR33UnconfirmedConfigDoesNotPublish(t *testing.T) {
+	a, rt, live := r33ConfigHTTPFixture(t)
+	ts := httptest.NewTLSServer(a.handler())
+	defer ts.Close()
+	operator, err := a.sessions.createWithError("apply-operator", roleOperator)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := defaultConfig()
+	cfg.EngineMode = "On"
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// No confirmation or exact transaction authorization is supplied. A future
+	// compatibility route may prepare a proposal, but may not publish runtime.
+	// Until its response contract is authorized, do not report Apply success.
+	code, _, _ := r33ConfigHTTP(t, ts, http.MethodPut, "/api/config", operator, body)
+	if code == http.StatusOK || code == http.StatusNoContent {
+		t.Errorf("unconfirmed direct Apply reported completion: %d", code)
+	}
+	r33AssertLiveUnchanged(t, a, rt, live)
 }

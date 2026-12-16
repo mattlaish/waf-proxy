@@ -1,0 +1,23 @@
+{
+  "work_package": "A",
+  "status": "PARTIAL",
+  "implementation": "IMPLEMENTED_UNTESTED",
+  "sole_parent_sha256": "7c6e8e8f3b13c5147be9e59f2e1aebbb65f2eebb53127d0bb9c85fb60f0efa2e",
+  "implemented": [
+    "reviewed_positive_schema_mode_and_same_profile_rollback",
+    "reviewed_isolated_graphql_mode_and_detect_edit",
+    "reviewed_identity_mode_with_fresh_local_key_cache"
+  ],
+  "tests": "NOT_RUN",
+  "authored_go_tests": 5,
+  "build": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "other_packages": "NOT_STARTED",
+  "E04.2": "PLANNED",
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "remaining": "CORE_GOVERNANCE_STATE_RECOVERY_ENFORCEMENT_LIFECYCLE.md"
+}

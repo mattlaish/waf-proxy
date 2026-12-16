@@ -10,6 +10,7 @@ Type=simple
 User=waf
 Group=waf
 WorkingDirectory=/etc/waf
+ExecStartPre=+/usr/sbin/waf-offline-maintenance raw-activation-check
 ExecStart=/usr/local/bin/waf-proxy -config /etc/waf/config.json
 
 # Admin token: REQUIRED for a stable token across restarts.
@@ -22,6 +23,7 @@ EnvironmentFile=-/etc/waf/waf-tls-frontend.env
 Environment=WAF_TLS_FRONTEND_CONTROL=/run/waf-proxy/tls-frontend-live.json
 Environment=WAF_TLS_FRONTEND_STATUS=/run/waf-tls-frontend/status.json
 Environment=WAF_ADMIN_AUDIT_FILE=/var/lib/waf-proxy/admin-audit.jsonl
+Environment=WAF_NOTIFICATION_OUTBOX_DIR=/var/lib/waf-proxy/notification-outbox
 
 # Admin console bind address. Default is loopback-only (reach it via ssh -L).
 # To expose it to a management network, set an IP or 0.0.0.0 here AND set TLS

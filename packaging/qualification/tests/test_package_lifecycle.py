@@ -60,6 +60,22 @@ class LifecycleHelpersTest(unittest.TestCase):
         finally:
             td.cleanup()
 
+    def test_persistent_tree_covers_audit_and_outbox(self):
+        td, root = self.make_root()
+        try:
+            (root / "var/log/waf").mkdir(parents=True)
+            spool = root / "var/lib/waf-proxy/notification-outbox"
+            spool.mkdir()
+            p = spool / "state.json"
+            p.write_text("fixture pending state")
+            (root / "var/lib/waf-proxy/admin-audit.jsonl").write_text("fixture audit")
+            before = mod.persistent_tree(root)
+            self.assertEqual(before, mod.persistent_tree(root))
+            p.write_text("changed pending state")
+            self.assertNotEqual(before, mod.persistent_tree(root))
+        finally:
+            td.cleanup()
+
     def test_conflict_path_sets(self):
         deb = {str(x) for x in mod.conflict_paths("deb")}
         rpm = {str(x) for x in mod.conflict_paths("rpm")}
@@ -80,7 +96,7 @@ class LifecycleHelpersTest(unittest.TestCase):
         self.assertTrue(mod.service_state_preserved(before, dict(before)))
         after = dict(before); after["waf-proxy.service"] = True
         self.assertFalse(mod.service_state_preserved(before, after))
-        self.assertTrue(mod.service_state_preserved({"available": False}, {"available": False}))
+        self.assertFalse(mod.service_state_preserved({"available": False}, {"available": False}))
 
 
 if __name__ == "__main__":

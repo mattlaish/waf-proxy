@@ -69,6 +69,12 @@ func checkWebhookDestination(ctx context.Context, host string, policy NotifyConf
 	return nil
 }
 
+type webhookDeniedTransport struct{}
+
+func (webhookDeniedTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, errors.New("trusted egress proxy approval required")
+}
+
 type webhookDestinationGuard struct {
 	next   http.RoundTripper
 	policy NotifyConfig
@@ -137,7 +143,10 @@ func webhookClientWithNetwork(policy NotifyConfig, lookup func(context.Context, 
 		return nil, errors.New("webhook connection failed")
 	}
 	var roundTripper http.RoundTripper = transport
-	if proxy, err := url.Parse(policy.WebhookProxyURL); policy.WebhookProxyURL != "" && err == nil {
+	if policy.WebhookProxyURL != "" && (!policy.WebhookProxyTrusted || validateWebhookProxyURL(policy.WebhookProxyURL) != nil) {
+		// Never silently fall back to a direct connection for a configured proxy.
+		roundTripper = webhookDeniedTransport{}
+	} else if proxy, err := url.Parse(policy.WebhookProxyURL); policy.WebhookProxyURL != "" && err == nil {
 		// Through a proxy we dial only the operator-chosen proxy (which may be
 		// on a private network) and check the destination before each send.
 		transport.Proxy = http.ProxyURL(proxy)

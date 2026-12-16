@@ -1,0 +1,45 @@
+{
+  "schema": "waf.e121.implementation-first.v1",
+  "input_worktree_sha256": "647dc3db1e8d77892fbe7b3957e023ed5fcf521410eba6f50bd1efd9d7efe0aa",
+  "numbered_ancestor": "R33",
+  "original_scope": "明確區分應用與 Admin API；逐站 session／Origin／Referer／Fetch Metadata／token 契約",
+  "original_dependencies": "E01.1、E02.1",
+  "original_acceptance": "正常 SSO callback、SPA、API、跨站整合與登入 CSRF 有測試；SameSite／CORS／JWT 不單獨當作完整防護；無可靠 session binding 時拒絕顯示完整防護已啟用",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "default_enabled": false,
+  "mode": "DETECT_ONLY",
+  "session_binding_verified": false,
+  "full_protection_enabled": false,
+  "token_validation": "NOT_IMPLEMENTED_E12_2",
+  "admin_api": "SEPARATE_EXISTING_AUTHORIZATION",
+  "max_sites": 8,
+  "max_routes_per_site": 32,
+  "max_origins_per_route": 8,
+  "ha": "NOT_SUPPORTED",
+  "E12_2": "PLANNED",
+  "dependency_acceptance": {
+    "E01.1": "PARTIAL",
+    "E02.1": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 27,
+    "planned": 10,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Original acceptance remains NOT_RUN: real SSO GET/POST callback/state/nonce/PKCE, SPA, form, API, cross-site integration and login CSRF; application owner session binding/action contract, trusted proxy/HA and browser/HTTP/backend qualification, policy review/rollback/UI privacy/performance, dependency E01.1/E02.1 PARTIAL unwaived. Exact direct TLS DNS/literal route DETECT only; no session authentication, token validation, enforce, response rewriting, key rotation, or exceptions; E12.2 remains PLANNED. All historical obligations retained.",
+    "All earlier obligations and historical evidence gaps retained."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 6,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

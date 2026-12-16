@@ -1,0 +1,11 @@
+# R32 example only; no install/enable by default. Poll, never catch up missed runs.
+[Unit]
+Description=WAF guarded offline metadata retention hourly poll (opt-in)
+
+[Timer]
+OnCalendar=hourly
+Persistent=false
+Unit=waf-metadata-retention.service
+
+[Install]
+WantedBy=timers.target

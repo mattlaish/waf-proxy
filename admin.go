@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -98,12 +99,16 @@ func (r *matchRing) count() int {
 
 // accessRec is one line of the request/access log.
 type accessRec struct {
-	At     time.Time `json:"-"`
-	Site   string    `json:"site"`
-	Client string    `json:"client"`
-	Method string    `json:"method"`
-	Path   string    `json:"path"`
-	Status int       `json:"status"`
+	historyAdmission *historyAdmissionObservation // process-only; never part of access JSON
+	AuditSiteEpoch   *auditScopeEpoch             `json:"-"`
+	AuditSiteBinding string                       `json:"-"` // captured from the serving runtime, not caller metadata
+	Audit            auditRequestEvidence         `json:"-"` // private local audit projection only
+	At               time.Time                    `json:"-"`
+	Site             string                       `json:"site"`
+	Client           string                       `json:"client"`
+	Method           string                       `json:"method"`
+	Path             string                       `json:"path"`
+	Status           int                          `json:"status"`
 }
 
 func (a accessRec) MarshalJSON() ([]byte, error) {
@@ -168,16 +173,31 @@ func (r *accessRing) snapshot(limit int) []accessRec {
 // ── admin server ────────────────────────────────────────────────────────
 
 type adminServer struct {
-	srv               *server
-	token             string
-	haPeerToken       string
-	haPeerTokenPinned bool
-	sessions          *sessionStore
-	loginLimiter      *loginAttemptLimiter
-	audit             *auditLog
-	staged            stagedUpdate
-	log               *slog.Logger
-	started           time.Time
+	srv                  *server
+	token                string
+	haPeerToken          string
+	haPeerTokenPinned    bool
+	sessions             *sessionStore
+	oidc                 *adminOIDC
+	oidcRequired         bool
+	scopeRequired        bool
+	scopePolicy          *adminScopePolicy
+	loginLimiter         *loginAttemptLimiter
+	audit                *auditLog
+	review               policyReview // guarded by srv.applyMu
+	accountReviewVersion string
+	accountReviewSession string
+	accountReviewUsers   []UserConfig
+	socDir               string     // node-local; set from guarded outbox root at startup
+	socOutbox            string     // exact guarded outbox path, including custom name
+	socFenced            bool       // guarded by srv.applyMu
+	preservationMu       sync.Mutex // one bounded export response per admin server
+	staged               stagedUpdate
+	log                  *slog.Logger
+	started              time.Time
+	breakGlassAccount    string // explicitly provisioned, never routine login
+	breakGlassEnabled    bool
+	breakGlassGrant      *breakGlassGrant // guarded by srv.applyMu
 }
 
 func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adminServer {
@@ -193,22 +213,39 @@ func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adm
 		fmt.Fprintf(os.Stderr, "\n  admin token: %s\n  (set WAF_ADMIN_TOKEN or -admin-token to pin one)\n\n", token)
 	}
 	as := &adminServer{srv: s, token: token, haPeerToken: haPeerToken, haPeerTokenPinned: haPeerToken != "", sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog(), log: log, started: time.Now()}
+	if s.ha != nil && s.configPath != "" {
+		if err := s.ha.configurePersistence(s.configPath); err != nil {
+			log.Error("ha sync receipt persistence unavailable", "err", err)
+		}
+	}
 	as.audit.sink = s.syslog.forwardAudit // fan audit entries out to syslog
 	auditPath := strings.TrimSpace(os.Getenv("WAF_ADMIN_AUDIT_FILE"))
 	if auditPath == "" && s.configPath != "" {
 		auditPath = filepath.Join(filepath.Dir(s.configPath), "admin-audit.jsonl")
+		if abs, err := filepath.Abs(auditPath); err == nil {
+			auditPath = abs
+		}
 	}
 	if auditPath != "" {
-		if err := as.audit.configurePersistence(auditPath, log); err != nil {
+		if err := as.audit.configurePersistenceWithExpansion(auditPath, log, os.Getenv("WAF_ADMIN_AUDIT_EXPAND_SHA256")); err != nil {
 			log.Error("admin audit persistence unavailable", "path", auditPath, "err", err)
 		}
 	}
+	if g := s.uploadGate; g != nil && g.failure != nil {
+		g.failure.audit.CompareAndSwap(nil, as.audit)
+		g.startQuarantineTimers()
+	}
+	s.wsAudit.CompareAndSwap(nil, as.audit)
 	return as
 }
 
 type identity struct {
-	user string
-	role string
+	user      string
+	accountID string
+	role      string
+	method    string
+	scope     string
+	grants    adminSiteGrants
 }
 
 type identityCtxKey int
@@ -228,42 +265,105 @@ func (a *adminServer) auth(next http.HandlerFunc) http.HandlerFunc {
 // replication traffic merely by setting a header.
 func (a *adminServer) haPeerAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.haPeerTokenPinned {
+		if !a.haPeerTokenPinned || (a.scopeRequired && strings.HasPrefix(a.haPeerToken, scopeServicePrefix)) {
 			http.Error(w, "HA config sync requires WAF_HA_PEER_TOKEN or -ha-peer-token", http.StatusServiceUnavailable)
 			return
 		}
 		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(a.haPeerToken)) != 1 {
+		if r.TLS == nil || !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") || got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(a.haPeerToken)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		if r.Header.Get("X-WAF-HA-Sync") != "v1" {
+		if r.Header.Get("X-WAF-HA-Sync") != "v2" {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		id := identity{user: "(ha-peer)", role: roleAdmin}
-		next(w, r.WithContext(context.WithValue(r.Context(), identityKey, id)))
+		if len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-WAF-HA-Sync")) != 1 {
+			http.Error(w, "ambiguous HA authentication", 403)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			rt := a.srv.rt.Load()
+			if r.Method != http.MethodPut || r.URL.Path != "/api/ha/peer-config" || rt == nil || !a.haPeerReady(rt.cfg.HA) || rt.cfg.HA.Role != "secondary" {
+				http.Error(w, "HA peer mutation not admitted", http.StatusForbidden)
+				return
+			}
+		}
+		// Peer provenance is not an ordinary management role.
+		next(w, r.WithContext(context.WithValue(r.Context(), identityKey, identity{user: "(ha-peer)", method: "ha_peer"})))
 	}
 }
 
 // authRole is auth plus a minimum-role requirement ("" = any authenticated).
 func (a *adminServer) authRole(minRole string, next http.HandlerFunc) http.HandlerFunc {
+	return a.authWithScope(minRole, scopeGlobal, next)
+}
+func (a *adminServer) authWithScope(minRole, scopeMode string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+		authHeader := r.Header.Get("Authorization")
+		if !strings.HasPrefix(authHeader, "Bearer ") || len(r.Header.Values("Authorization")) != 1 {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		got := strings.TrimPrefix(authHeader, "Bearer ")
 		var id identity
 		switch {
-		case got != "" && subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) == 1:
-			id = identity{user: "(token)", role: roleAdmin}
+		case got != "" && (!a.scopeRequired || !strings.HasPrefix(got, scopeServicePrefix)) && subtle.ConstantTimeCompare([]byte(got), []byte(a.token)) == 1:
+			id = identity{user: "(token)", role: roleAdmin, method: "break_glass"}
+		case strings.HasPrefix(got, scopeServicePrefix):
+			var ok bool
+			id, ok = a.scopePolicy.serviceIdentity(got)
+			if !a.scopeRequired || !ok || r.TLS == nil {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
 		default:
-			if sess, ok := a.sessions.lookup(got); ok {
-				id = identity{user: sess.user, role: sess.role}
+			if sess, ok := a.sessions.lookup(got); ok && (!a.oidcRequired || (sess.method == "oidc_mfa" && a.oidc.correctOrigin(r))) {
+				if sess.method == "password" && a.srv != nil {
+					rt := a.srv.rt.Load()
+					found := false
+					if rt != nil {
+						for _, u := range rt.cfg.Users {
+							if strings.EqualFold(u.Username, sess.user) && !u.Disabled && u.Role == sess.role && u.AccountID == sess.accountID {
+								found = true
+								break
+							}
+						}
+					}
+					if !found {
+						http.Error(w, "unauthorized", http.StatusUnauthorized)
+						return
+					}
+				}
+				id = identity{user: sess.user, accountID: sess.accountID, role: sess.role, method: sess.method}
 			} else {
 				http.Error(w, "unauthorized", http.StatusUnauthorized)
 				return
 			}
 		}
+		var scopeOK bool
+		id, scopeOK = a.scopeIdentity(id, r)
+		if !scopeOK || !scopeRouteAllowed(id, scopeMode, r.Method) {
+			a.scopeAudit(id, "rbac.route.denied", r.Method+" "+scopeMode+" "+r.Pattern)
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if id.method == "break_glass" {
+			a.scopeAudit(id, "rbac.break_glass", r.Method+" "+scopeMode+" "+r.Pattern)
+		}
 		if minRole != "" && roleRank(id.role) < roleRank(minRole) {
+			if a.scopeRequired {
+				a.scopeAudit(id, "rbac.role.denied", r.Method+" "+r.Pattern)
+			}
 			http.Error(w, "forbidden: requires "+minRole, http.StatusForbidden)
+			return
+		}
+		if id.method == "service_token" {
+			a.scopeAudit(id, "rbac.service.access", r.Method+" "+r.Pattern)
+		}
+		if !policyReviewRequestAllowed(r) {
+			a.scopeAudit(id, "policy_review.route_denied", r.Method+" "+r.Pattern)
+			http.Error(w, "direct mutation unavailable: use authorized policy transaction", http.StatusForbidden)
 			return
 		}
 		r = r.WithContext(context.WithValue(r.Context(), identityKey, id))
@@ -310,6 +410,14 @@ func (a *adminServer) handler() http.Handler {
 
 	mux.HandleFunc("GET /api/status", a.auth(a.handleStatus))
 	mux.HandleFunc("GET /api/config", a.auth(a.handleGetConfig))
+	mux.HandleFunc("GET /api/policy-review/history", a.authRole(roleReviewer, a.handlePolicyReviewHistory))
+	mux.HandleFunc("GET /api/policy-review", a.authRole(roleReviewer, a.handlePolicyReview))
+	mux.HandleFunc("GET /api/fleet/inventory", a.authRole(roleReviewer, a.handleFleetInventory))
+	mux.HandleFunc("POST /api/fleet/policy-prepare", a.authRole(roleOperator, a.handleFleetPolicyPrepare))
+	mux.HandleFunc("POST /api/policy-review/page-preview", a.authRole(roleOperator, a.handleLegacyPagePreview))
+	mux.HandleFunc("POST /api/policy-review", a.authRole(roleReviewer, a.handlePolicyReviewSubmit))
+	mux.HandleFunc("GET /api/admin/enterprise/preflight", a.authRole(roleAdmin, a.handleEnterprisePreflight))
+	mux.HandleFunc("POST /api/policy-review/decision", a.authRole(roleReviewer, a.handlePolicyReviewDecision))
 	mux.HandleFunc("GET /api/interfaces", a.auth(a.handleInterfaces))
 	mux.HandleFunc("PUT /api/config", a.authRole(roleOperator, a.handlePutConfig))
 	mux.HandleFunc("DELETE /api/config", a.authRole(roleOperator, a.handleDiscardConfigDraft))
@@ -332,56 +440,111 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/notifications/dismiss", a.authRole(roleReviewer, a.handleNotifyDismiss))
 	mux.HandleFunc("DELETE /api/notifications/webhook", a.authRole(roleOperator, a.handleNotifyWebhookClear))
 	mux.HandleFunc("POST /api/notifications/apply", a.authRole(roleReviewer, a.handleNotifyApply))
+	mux.HandleFunc("GET /api/admin/oidc/status", a.handleOIDCStatus)
+	mux.HandleFunc("POST /auth/oidc/start", a.handleOIDCStart)
+	mux.HandleFunc("GET /auth/oidc/callback", a.handleOIDCCallback)
+	mux.HandleFunc("POST /api/admin/oidc/revoke", a.authRole(roleAdmin, a.handleOIDCRevoke))
+	a.registerBreakGlass(mux)
 	mux.HandleFunc("POST /api/login", a.handleLogin) // unauthenticated
-	mux.HandleFunc("POST /api/logout", a.auth(a.handleLogout))
-	mux.HandleFunc("GET /api/whoami", a.auth(a.handleWhoami))
+	mux.HandleFunc("POST /api/logout", a.authWithScope("", scopeSelf, a.handleLogout))
+	mux.HandleFunc("GET /api/whoami", a.authWithScope("", scopeSelf, a.handleWhoami))
+	mux.HandleFunc("GET /api/scoped/sites", a.authWithScope(roleViewer, scopeSite, a.handleScopedSites))
+	mux.HandleFunc("GET /api/scoped/pagepolicy", a.authWithScope(roleViewer, scopeSite, a.handleScopedPagePolicies))
+	mux.HandleFunc("GET /api/scoped/pagepolicy/export", a.authWithScope(roleReviewer, scopeSite, a.handleScopedPagePolicyExport))
+	mux.HandleFunc("GET /api/scoped/api-operations/export", a.authWithScope(roleReviewer, scopeSite, a.handleScopedAPIOperationExport))
+	mux.HandleFunc("POST /api/scoped/rule-test", a.authWithScope(roleReviewer, scopeSite, a.handleScopedRuleTest))
+	mux.HandleFunc("POST /api/scoped/pagepolicy/preview", a.authWithScope(roleReviewer, scopeSite, a.handleScopedRoutePreview))
+	mux.HandleFunc("GET /api/security/core-recovery/orphan", a.authRole(roleAdmin, a.handleCoreOrphanDiagnostics))
+	mux.HandleFunc("GET /api/security/core-recovery/draft", a.authRole(roleAdmin, a.handleDraftRecovery))
+	mux.HandleFunc("POST /api/security/core-recovery/draft", a.authRole(roleAdmin, a.handleDraftRecovery))
+	mux.HandleFunc("GET /api/security/investigation/recovery", a.authRole(roleAdmin, a.handleInvestigationRecovery))
+	mux.HandleFunc("POST /api/security/investigation/recovery", a.authRole(roleAdmin, a.handleInvestigationRecovery))
+	mux.HandleFunc("POST /api/scoped/virtual-patch", a.authWithScope(roleReviewer, scopeSite, a.handleScopedPatchCommit))
+	mux.HandleFunc("DELETE /api/scoped/virtual-patch", a.authWithScope(roleReviewer, scopeSite, a.handleScopedPatchCommit))
+	mux.HandleFunc("GET /api/admin/scope-impact", a.authRole(roleAdmin, a.handleScopeImpact))
 	mux.HandleFunc("GET /api/users", a.authRole(roleAdmin, a.handleUsers))
 	mux.HandleFunc("POST /api/users/create", a.authRole(roleAdmin, a.handleUserCreate))
 	mux.HandleFunc("POST /api/users/update", a.authRole(roleAdmin, a.handleUserUpdate))
 	mux.HandleFunc("POST /api/users/password", a.auth(a.handleUserPassword)) // self or admin (checked inside)
 	mux.HandleFunc("POST /api/users/delete", a.authRole(roleAdmin, a.handleUserDelete))
+	mux.HandleFunc("GET /api/users/decision", a.auth(a.handlePendingAccountReview))
+	mux.HandleFunc("POST /api/users/decision", a.auth(a.handlePolicyReviewDecision))
 	mux.HandleFunc("GET /api/audit", a.auth(a.handleAudit))
+	mux.HandleFunc("GET /api/audit/retention", a.authRole(roleReviewer, a.handleRetentionGovernance))
+	mux.HandleFunc("GET /api/audit/retention/impact", a.authRole(roleReviewer, a.handleRetentionImpact))
+	mux.HandleFunc("POST /api/audit/retention", a.authRole(roleAdmin, a.handleRetentionGovernance))
+	mux.HandleFunc("GET /api/audit/retention/inventory", a.authRole(roleReviewer, a.handlePreservationInventory))
+	mux.HandleFunc("POST /api/audit/retention/export", a.authRole(roleAdmin, a.handlePreservationExport))
+	mux.HandleFunc("GET /api/audit/retention/receipt", a.authRole(roleAdmin, a.handlePreservationReceipt))
+	mux.HandleFunc("POST /api/audit/retention/receipt", a.authRole(roleAdmin, a.handlePreservationReceipt))
+	mux.HandleFunc("GET /api/soc/settings", a.authRole(roleReviewer, a.handleSOC))
+	mux.HandleFunc("POST /api/soc/settings", a.authRole(roleAdmin, a.handleSOC))
+	mux.HandleFunc("GET /api/soc/incidents", a.authRole(roleReviewer, a.handleSOC))
+	mux.HandleFunc("POST /api/soc/incidents", a.authRole(roleReviewer, a.handleSOC))
+	mux.HandleFunc("GET /api/audit/search", a.authRole(roleReviewer, a.handleAuditSearch))
+	mux.HandleFunc("GET /api/scoped/audit/search", a.authWithScope(roleReviewer, scopeSite, a.handleScopedAuditSearch))
 	mux.HandleFunc("GET /api/ha", a.auth(a.handleHA))
 	mux.HandleFunc("POST /api/ha/sync", a.authRole(roleOperator, a.handleHASync))
 	mux.HandleFunc("PUT /api/ha/peer-config", a.haPeerAuth(a.handleHAPeerConfig))
+	mux.HandleFunc("GET /api/ha/peer-status", a.haPeerAuth(a.handleHAPeerStatus))
 	mux.HandleFunc("GET /api/pagepolicy", a.auth(a.handlePagePolicies))
 	mux.HandleFunc("GET /api/forms", a.auth(a.handleDiscoveredForms))
-	mux.HandleFunc("GET /api/security/contracts", a.auth(a.handleContracts))
+	mux.HandleFunc("GET /api/security/contracts", a.auth(a.contractReadFence(a.handleContracts)))
 	mux.HandleFunc("POST /api/security/contracts/import", a.authRole(roleOperator, a.handleContractImport))
-	mux.HandleFunc("GET /api/security/contracts/{id}", a.auth(a.handleContractDetail))
-	mux.HandleFunc("GET /api/security/contracts/{id}/versions", a.auth(a.handleContractVersions))
-	mux.HandleFunc("POST /api/security/contracts/{id}/match", a.authRole(roleReviewer, a.handleContractMatch))
-	mux.HandleFunc("GET /api/security/contracts/{id}/bindings", a.auth(a.handleContractBindings))
-	mux.HandleFunc("POST /api/security/contracts/{id}/compare", a.authRole(roleReviewer, a.handleContractCompare))
-	mux.HandleFunc("GET /api/security/contracts/{id}/diffs", a.auth(a.handleContractDiffs))
-	mux.HandleFunc("GET /api/security/contracts/{id}/drift", a.auth(a.handleContractDrift))
-	mux.HandleFunc("GET /api/security/contracts/{id}/export", a.auth(a.handleContractExport))
+	mux.HandleFunc("GET /api/security/contracts/recovery", a.authRole(roleAdmin, a.handleContractImportRecovery))
+	mux.HandleFunc("POST /api/security/contracts/recovery", a.authRole(roleAdmin, a.handleContractImportRecovery))
+	mux.HandleFunc("GET /api/security/contracts/{id}", a.auth(a.contractReadFence(a.handleContractDetail)))
+	mux.HandleFunc("GET /api/security/contracts/{id}/versions", a.auth(a.contractReadFence(a.handleContractVersions)))
+	mux.HandleFunc("POST /api/security/contracts/{id}/match", a.authRole(roleOperator, a.handleContractMatch))
+	mux.HandleFunc("GET /api/security/contracts/{id}/bindings", a.auth(a.contractReadFence(a.handleContractBindings)))
+	mux.HandleFunc("POST /api/security/contracts/{id}/compare", a.authRole(roleOperator, a.handleContractCompare))
+	mux.HandleFunc("GET /api/security/contracts/{id}/diffs", a.auth(a.contractReadFence(a.handleContractDiffs)))
+	mux.HandleFunc("GET /api/security/contracts/{id}/drift", a.auth(a.contractReadFence(a.handleContractDrift)))
+	mux.HandleFunc("GET /api/security/contracts/{id}/export", a.auth(a.contractReadFence(a.handleContractExport)))
 	mux.HandleFunc("GET /api/security/schema/candidates", a.auth(a.handleSchemaCandidates))
 	mux.HandleFunc("GET /api/security/schema/enforcement", a.auth(a.handlePositiveSchemaList))
+	mux.HandleFunc("GET /api/security/schema/enforcement/recovery", a.authRole(roleAdmin, a.handlePositiveAuthoringRecovery))
+	mux.HandleFunc("POST /api/security/schema/enforcement/recovery", a.authRole(roleAdmin, a.handlePositiveAuthoringRecovery))
 	mux.HandleFunc("GET /api/security/schema/enforcement/violations", a.authRole(roleReviewer, a.handlePositiveSchemaViolations))
 	mux.HandleFunc("GET /api/security/schema/enforcement/{operation_id}", a.auth(a.handlePositiveSchemaDetail))
-	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/mode", a.authRole(roleReviewer, a.handlePositiveSchemaMode))
-	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/activate", a.authRole(roleReviewer, a.handlePositiveSchemaActivate))
-	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/rollback", a.authRole(roleReviewer, a.handlePositiveSchemaRollback))
-	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/exceptions", a.authRole(roleReviewer, a.handlePositiveSchemaExceptionCreate))
-	mux.HandleFunc("POST /api/security/schema/enforcement/exceptions/{exception_id}/toggle", a.authRole(roleReviewer, a.handlePositiveSchemaExceptionToggle))
+	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/mode", a.authRole(roleAdmin, a.handlePositiveSchemaMode))
+	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/activate", a.authRole(roleAdmin, a.handlePositiveSchemaActivate))
+	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/rollback", a.authRole(roleAdmin, a.handlePositiveSchemaRollback))
+	mux.HandleFunc("POST /api/security/schema/enforcement/{operation_id}/exceptions", a.authRole(roleAdmin, a.handlePositiveSchemaExceptionCreate))
+	mux.HandleFunc("POST /api/security/schema/enforcement/exceptions/{exception_id}/toggle", a.authRole(roleAdmin, a.handlePositiveSchemaExceptionToggle))
 	mux.HandleFunc("GET /api/security/schema/{id}", a.auth(a.handleSchemaDetail))
+	mux.HandleFunc("GET /api/security/schema/recovery", a.authRole(roleAdmin, a.handleSchemaReviewRecovery))
+	mux.HandleFunc("POST /api/security/schema/recovery", a.authRole(roleAdmin, a.handleSchemaReviewRecovery))
 	mux.HandleFunc("POST /api/security/schema/{id}/review", a.authRole(roleReviewer, a.handleSchemaReview))
 	mux.HandleFunc("POST /api/security/schema/{id}/ai-review", a.authRole(roleReviewer, a.handleSchemaAIReview))
-	mux.HandleFunc("POST /api/security/schema/{id}/enforcement", a.authRole(roleReviewer, a.handlePositiveSchemaPromote))
+	mux.HandleFunc("POST /api/security/schema/{id}/enforcement", a.authRole(roleOperator, a.handleReviewedPositiveSchema))
+	mux.HandleFunc("GET /api/security/identity/recovery", a.authRole(roleAdmin, a.handleIdentityAuthoringRecovery))
+	mux.HandleFunc("POST /api/security/identity/recovery", a.authRole(roleAdmin, a.handleIdentityAuthoringRecovery))
 	mux.HandleFunc("GET /api/security/identity/issuers", a.auth(a.handleIdentityIssuers))
-	mux.HandleFunc("POST /api/security/identity/issuers", a.authRole(roleReviewer, a.handleIdentityIssuerUpsert))
-	mux.HandleFunc("POST /api/security/identity/issuers/{issuer_id}/refresh", a.authRole(roleReviewer, a.handleIdentityIssuerRefresh))
+	mux.HandleFunc("POST /api/security/identity/issuers", a.authRole(roleAdmin, a.handleReviewedIssuerStage))
+	mux.HandleFunc("POST /api/security/identity/issuers/{issuer_id}/refresh", a.authRole(roleAdmin, a.handleReviewedLocalIssuerRefresh))
 	mux.HandleFunc("GET /api/security/identity/policies", a.auth(a.handleIdentityPolicies))
-	mux.HandleFunc("POST /api/security/identity/policies/{operation_id}", a.authRole(roleReviewer, a.handleIdentityPolicyUpsert))
+	mux.HandleFunc("POST /api/security/identity/policies/{operation_id}", a.authRole(roleOperator, a.handleReviewedIdentity))
 	mux.HandleFunc("POST /api/security/identity/policies/{operation_id}/mode", a.authRole(roleReviewer, a.handleIdentityPolicyMode))
 	mux.HandleFunc("DELETE /api/security/identity/policies/{operation_id}", a.authRole(roleReviewer, a.handleIdentityPolicyDelete))
 	mux.HandleFunc("GET /api/security/identity/violations", a.authRole(roleReviewer, a.handleIdentityViolations))
+	mux.HandleFunc("GET /api/security/login-observation", a.authRole(roleReviewer, a.handleLoginObservation))
+	mux.HandleFunc("GET /api/security/signal-observation", a.authRole(roleReviewer, a.handleSignalObservation))
+	mux.HandleFunc("GET /api/security/threat-policy", a.authRole(roleReviewer, a.handleThreatPolicy))
+	mux.HandleFunc("GET /api/security/bot-observation", a.authRole(roleReviewer, a.handleBotObservation))
+	mux.HandleFunc("GET /api/security/csrf-contract", a.authRole(roleReviewer, a.handleCSRFContract))
+	mux.HandleFunc("GET /api/security/cookie-contract", a.authRole(roleReviewer, a.handleCookieContract))
+	mux.HandleFunc("GET /api/security/websocket-governance", a.authRole(roleReviewer, a.handleWebSocketGovernance))
+	mux.HandleFunc("POST /api/security/websocket-governance/terminate", a.authRole(roleAdmin, a.handleWebSocketTerminate))
+	mux.HandleFunc("GET /api/security/scanner-status", a.authRole(roleReviewer, a.handleScannerStatus))
+	mux.HandleFunc("GET /api/security/upload-quarantine", a.authRole(roleReviewer, a.handleUploadQuarantine))
+	mux.HandleFunc("POST /api/security/upload-quarantine/delete", a.authRole(roleAdmin, a.handleUploadQuarantineDelete))
 	mux.HandleFunc("GET /api/security/sequence/model", a.auth(a.handleSequenceModel))
 	mux.HandleFunc("GET /api/security/sequence/sessions", a.authRole(roleReviewer, a.handleSequenceSessions))
 	mux.HandleFunc("GET /api/security/sequence/transitions", a.authRole(roleReviewer, a.handleSequenceTransitions))
 	mux.HandleFunc("GET /api/security/sequence/workflows", a.authRole(roleReviewer, a.handleSequenceWorkflows))
 	mux.HandleFunc("GET /api/security/sequence/violations", a.authRole(roleReviewer, a.handleSequenceViolations))
+	mux.HandleFunc("POST /api/security/sequence/violations/{violation_id}/workflow", a.authRole(roleReviewer, a.handleSequenceEvidenceWorkflow))
 	mux.HandleFunc("GET /api/security/sequence/recent-sessions", a.authRole(roleReviewer, a.handleSequenceRecentSessions))
 	mux.HandleFunc("GET /api/security/sequence/exceptions", a.authRole(roleReviewer, a.handleSequenceExceptions))
 	mux.HandleFunc("GET /api/security/sequence/learning-state", a.authRole(roleReviewer, a.handleSequenceLearningState))
@@ -406,14 +569,16 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/security/graphql/operations", a.authRole(roleReviewer, a.handleGraphQLOperations))
 	mux.HandleFunc("GET /api/security/graphql/persisted-queries", a.authRole(roleReviewer, a.handleGraphQLPersisted))
 	mux.HandleFunc("GET /api/security/graphql/schema-contracts", a.authRole(roleReviewer, a.handleGraphQLSchemaContracts))
-	mux.HandleFunc("POST /api/security/graphql/schema-contracts", a.authRole(roleReviewer, a.handleGraphQLSchemaContractImport))
+	mux.HandleFunc("POST /api/security/graphql/schema-contracts", a.authRole(roleOperator, a.handleReviewedGraphQL))
 	mux.HandleFunc("DELETE /api/security/graphql/schema-contracts/{contract_id}", a.authRole(roleReviewer, a.handleGraphQLSchemaContractDelete))
 	mux.HandleFunc("GET /api/security/graphql/policies", a.authRole(roleReviewer, a.handleGraphQLPolicies))
-	mux.HandleFunc("POST /api/security/graphql/policies", a.authRole(roleReviewer, a.handleGraphQLPolicyUpsert))
+	mux.HandleFunc("POST /api/security/graphql/policies", a.authRole(roleOperator, a.handleReviewedGraphQL))
 	mux.HandleFunc("POST /api/security/graphql/policies/{policy_id}/mode", a.authRole(roleReviewer, a.handleGraphQLPolicyMode))
 	mux.HandleFunc("DELETE /api/security/graphql/policies/{policy_id}", a.authRole(roleReviewer, a.handleGraphQLPolicyDelete))
 	mux.HandleFunc("GET /api/security/graphql/violations", a.authRole(roleReviewer, a.handleGraphQLViolations))
 	mux.HandleFunc("GET /api/security/graphql/status", a.authRole(roleReviewer, a.handleGraphQLStatus))
+	mux.HandleFunc("GET /api/security/graphql/recovery", a.authRole(roleAdmin, a.handleGraphQLAuthoringRecovery))
+	mux.HandleFunc("POST /api/security/graphql/recovery", a.authRole(roleAdmin, a.handleGraphQLAuthoringRecovery))
 	mux.HandleFunc("POST /api/pagepolicy/upsert", a.authRole(roleReviewer, a.handlePagePolicyUpsert))
 	mux.HandleFunc("POST /api/pagepolicy/delete", a.authRole(roleReviewer, a.handlePagePolicyDelete))
 	mux.HandleFunc("GET /api/profiles", a.auth(a.handleProfiles))
@@ -458,6 +623,8 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func (a *adminServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	rt := a.srv.rt.Load()
+	haObservation := a.srv.haStatus()
+	a.observeHAPeerState(&haObservation)
 	sites := make([]map[string]any, 0, len(rt.cfg.Sites))
 	for _, sc := range rt.cfg.Sites {
 		mode := sc.EngineMode
@@ -501,12 +668,14 @@ func (a *adminServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"version":             buildVersion,
 		"commit":              buildCommit,
 		"ha_enabled":          rt.cfg.HA.Enabled,
-		"ha":                  a.srv.ha.status(),
+		"ha":                  haObservation,
 		"ha_token_set":        rt.cfg.HA.PeerToken != "",
 		"notify_unread":       a.srv.notify.unreadCount(),
 		"webhook_delivery":    a.srv.notify.webhookDeliveryStats(),
+		"audit_persistence":   a.audit.persistenceStats(),
 		"syslog_delivery":     a.srv.syslog.deliveryStats(),
 		"l7_saturation":       rt.l7Abuse.saturationStats(),
+		"listener_resources":  a.srv.listenMgr.resourceStatus(rt.cfg),
 	})
 }
 
@@ -566,6 +735,12 @@ func (a *adminServer) handleTLSAcceleration(w http.ResponseWriter, _ *http.Reque
 // break-glass startup token is not a "user" and doesn't log in here — it's
 // used directly as the bearer.
 func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
+	if a.oidcRequired || a.scopeRequired {
+		oidcHeaders(w)
+		a.audit.add("(login)", "login.password.disabled", "")
+		http.Error(w, "local password login disabled by management identity policy", http.StatusForbidden)
+		return
+	}
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -586,13 +761,35 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "too many login attempts", http.StatusTooManyRequests)
 		return
 	}
-	cfg := a.srv.rt.Load().cfg
+	rt := a.srv.rt.Load()
+	if rt == nil {
+		http.Error(w, "runtime unavailable", 503)
+		return
+	}
+	cfg := rt.cfg
 	for _, u := range cfg.Users {
 		if strings.EqualFold(u.Username, req.Username) {
-			if u.Disabled || !verifyPassword(req.Password, u.PasswordHash) {
+			if u.Disabled || (a.breakGlassAccount != "" && u.AccountID == a.breakGlassAccount) || !verifyPassword(req.Password, u.PasswordHash) {
 				break
 			}
-			tok, err := a.sessions.createWithError(u.Username, u.Role)
+			a.srv.applyMu.Lock()
+			live := a.srv.rt.Load()
+			same := false
+			if live != nil {
+				for _, cur := range live.cfg.Users {
+					if cur == u {
+						same = true
+						break
+					}
+				}
+			}
+			if !same || r.Context().Err() != nil {
+				a.srv.applyMu.Unlock()
+				http.Error(w, "account state changed; login again", 409)
+				return
+			}
+			tok, err := a.sessions.createLocalWithError(u.Username, u.AccountID, u.Role)
+			a.srv.applyMu.Unlock()
 			if err != nil {
 				a.log.Error("session token generation failed", "err", err)
 				http.Error(w, "login unavailable", http.StatusServiceUnavailable)
@@ -600,7 +797,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 			}
 			a.loginLimiter.success(keys)
 			a.audit.add(u.Username, "login", "")
-			writeJSON(w, map[string]any{"token": tok, "user": u.Username, "role": u.Role})
+			writeJSON(w, map[string]any{"token": tok, "user": u.Username, "account_id": u.AccountID, "role": u.Role})
 			return
 		}
 	}
@@ -612,18 +809,55 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminServer) handleLogout(w http.ResponseWriter, r *http.Request) {
+	// Serialize local token invalidation with reviewed dispatch. An already
+	// dispatched operation cannot be retracted by logging out.
+	if a.srv != nil {
+		a.srv.applyMu.Lock()
+		defer a.srv.applyMu.Unlock()
+	}
 	got := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	a.sessions.destroy(got)
-	writeJSON(w, map[string]any{"ok": true})
+	if a.review.State == "pending" && a.review.Account != nil && a.accountReviewSession == reviewHash([]byte(r.Header.Get("Authorization"))) {
+		a.clearAccountReview()
+		a.review.State = "inactive"
+	}
+	// Invalidation is authoritative even when Audit is unavailable. Never
+	// keep a session alive to obtain an audit record; report the two facts
+	// separately and do not infer an IdP logout or durable audit.
+	durable := false
+	if a.audit != nil {
+		entry := a.audit.addEntry(who(r).user, "logout.local", "")
+		durable = entry.Durable && !entry.Truncated && validDeliveryEventID(entry.EventID)
+	}
+	oidcHeaders(w)
+	writeJSON(w, map[string]any{"ok": true, "scope": "local_session_only", "admin_audit_durable_this_response": durable})
+}
+
+func (a *adminServer) handleEnterprisePreflight(w http.ResponseWriter, _ *http.Request) {
+	oidcHeaders(w)
+	writeJSON(w, a.enterpriseActivationPreflight())
 }
 
 func (a *adminServer) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	id := who(r)
 	writeJSON(w, map[string]any{
-		"user": id.user, "role": id.role,
-		"can_manage_users": canManageUsers(id.role),
-		"can_edit_config":  canEditConfig(id.role),
-		"can_review":       canReview(id.role),
+		"user": id.user, "account_id": id.accountID, "role": id.role, "auth_method": id.method, "mfa_provider_asserted": id.method == "oidc_mfa",
+		"scope": id.scope, "scope_policy_required": a.scopeRequired,
+		"policy_review_admitted":  a.policyReviewIdentity(r, roleReviewer),
+		"api_governance_admitted": a.apiGovernanceIdentity(r, roleReviewer),
+		"policy_review_actor": func() string {
+			if a.policyReviewIdentity(r, roleReviewer) {
+				return policyReviewActor(id)
+			}
+			return ""
+		}(),
+		"can_manage_users":              id.scope == scopeGlobal && canManageUsers(id.role),
+		"account_review_admitted":       a.accountReviewAvailable(r, roleAdmin),
+		"self_password_review_admitted": id.method == "password" && id.accountID != a.breakGlassAccount && a.accountReviewAvailable(r, roleViewer),
+		"can_edit_config":               id.scope == scopeGlobal && canEditConfig(id.role),
+		"can_review":                    id.scope == scopeGlobal && canReview(id.role),
+		"can_scoped_patch":              id.scope == scopeSite && id.method == "oidc_mfa" && canReview(id.role),
+		"can_scoped_audit":              id.scope == scopeSite && id.method == "oidc_mfa" && roleRank(id.role) >= roleRank(roleReviewer),
 	})
 }
 
@@ -632,162 +866,23 @@ func (a *adminServer) handleUsers(w http.ResponseWriter, _ *http.Request) {
 	cfg := a.srv.rt.Load().cfg
 	out := make([]map[string]any, 0, len(cfg.Users))
 	for _, u := range cfg.Users {
-		out = append(out, map[string]any{"username": u.Username, "role": u.Role, "disabled": u.Disabled})
+		out = append(out, map[string]any{"username": u.Username, "account_id": u.AccountID, "role": u.Role, "disabled": u.Disabled})
 	}
 	writeJSON(w, out)
 }
 
-// mutateUsers derives the change from the newest runtime under the server's
-// config transaction lock so simultaneous page-policy/config operations cannot
-// be overwritten by a stale user snapshot.
-func (a *adminServer) mutateUsers(fn func(users []UserConfig) ([]UserConfig, error)) error {
-	_, err := a.srv.mutatePersisted(false, func(cfg *Config) error {
-		next, err := fn(append([]UserConfig(nil), cfg.Users...))
-		if err != nil {
-			return err
-		}
-		cfg.Users = next
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("apply/persist failed: %w", err)
-	}
-	return nil
-}
-
+// Existing account endpoints prepare a redacted, exact proposal, not a direct mutation.
 func (a *adminServer) handleUserCreate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username, Password, Role string
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	req.Username = strings.TrimSpace(req.Username)
-	if req.Username == "" || !validRole(req.Role) {
-		http.Error(w, "username and valid role required", http.StatusBadRequest)
-		return
-	}
-	hash, err := hashPassword(req.Password)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	err = a.mutateUsers(func(users []UserConfig) ([]UserConfig, error) {
-		for _, u := range users {
-			if strings.EqualFold(u.Username, req.Username) {
-				return nil, fmt.Errorf("user already exists")
-			}
-		}
-		return append(users, UserConfig{Username: req.Username, PasswordHash: hash, Role: req.Role}), nil
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	a.audit.add(who(r).user, "user.create", req.Username+" ("+req.Role+")")
-	writeJSON(w, map[string]any{"ok": true})
+	a.prepareAccountReview(w, r, "create")
 }
-
 func (a *adminServer) handleUserUpdate(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Role     string `json:"role"`
-		Disabled *bool  `json:"disabled"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	err := a.mutateUsers(func(users []UserConfig) ([]UserConfig, error) {
-		for i := range users {
-			if strings.EqualFold(users[i].Username, req.Username) {
-				if req.Role != "" {
-					if !validRole(req.Role) {
-						return nil, fmt.Errorf("invalid role")
-					}
-					users[i].Role = req.Role
-				}
-				if req.Disabled != nil {
-					users[i].Disabled = *req.Disabled
-				}
-				return users, nil
-			}
-		}
-		return nil, fmt.Errorf("no such user")
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	a.sessions.revoke(req.Username) // force re-login under new role/disabled state
-	a.audit.add(who(r).user, "user.update", req.Username)
-	writeJSON(w, map[string]any{"ok": true})
+	a.prepareAccountReview(w, r, "update")
 }
-
-// handleUserPassword resets a password. Admins can reset anyone; a user may
-// change their own.
 func (a *adminServer) handleUserPassword(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Username, Password string }
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	id := who(r)
-	if !canManageUsers(id.role) && !strings.EqualFold(id.user, req.Username) {
-		http.Error(w, "forbidden", http.StatusForbidden)
-		return
-	}
-	hash, err := hashPassword(req.Password)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	err = a.mutateUsers(func(users []UserConfig) ([]UserConfig, error) {
-		for i := range users {
-			if strings.EqualFold(users[i].Username, req.Username) {
-				users[i].PasswordHash = hash
-				return users, nil
-			}
-		}
-		return nil, fmt.Errorf("no such user")
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	a.audit.add(id.user, "user.password", req.Username)
-	writeJSON(w, map[string]any{"ok": true})
+	a.prepareAccountReview(w, r, "password")
 }
-
 func (a *adminServer) handleUserDelete(w http.ResponseWriter, r *http.Request) {
-	var req struct{ Username string }
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
-		http.Error(w, "bad json", http.StatusBadRequest)
-		return
-	}
-	err := a.mutateUsers(func(users []UserConfig) ([]UserConfig, error) {
-		out := users[:0]
-		found := false
-		for _, u := range users {
-			if strings.EqualFold(u.Username, req.Username) {
-				found = true
-				continue
-			}
-			out = append(out, u)
-		}
-		if !found {
-			return nil, fmt.Errorf("no such user")
-		}
-		return out, nil
-	})
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	a.sessions.revoke(req.Username)
-	a.audit.add(who(r).user, "user.delete", req.Username)
-	writeJSON(w, map[string]any{"ok": true})
+	a.prepareAccountReview(w, r, "delete")
 }
 
 func (a *adminServer) handleAudit(w http.ResponseWriter, r *http.Request) {
@@ -807,9 +902,10 @@ func (a *adminServer) handleNotifications(w http.ResponseWriter, r *http.Request
 		limit = 100
 	}
 	writeJSON(w, map[string]any{
-		"unread":           a.srv.notify.unreadCount(),
-		"items":            a.srv.notify.list(limit),
-		"webhook_delivery": a.srv.notify.webhookDeliveryStats(),
+		"unread":                    a.srv.notify.unreadCount(),
+		"items":                     a.srv.notify.listWithLocalOutcomes(limit),
+		"retained_webhook_delivery": a.srv.notify.retainedDeliveryView(),
+		"webhook_delivery":          a.srv.notify.webhookDeliveryStats(),
 	})
 }
 
@@ -826,23 +922,11 @@ func decodeIDReq(w http.ResponseWriter, r *http.Request) (int64, bool, bool) {
 }
 
 func (a *adminServer) handleNotifyRead(w http.ResponseWriter, r *http.Request) {
-	id, all, ok := decodeIDReq(w, r)
-	if !ok {
-		return
-	}
-	a.srv.notify.markRead(id, all)
-	a.audit.add(who(r).user, "notification.read", fmt.Sprintf("id=%d all=%t", id, all))
-	writeJSON(w, map[string]any{"ok": true})
+	a.handleNotificationAuditMutation(w, r, "notification.read")
 }
 
 func (a *adminServer) handleNotifyDismiss(w http.ResponseWriter, r *http.Request) {
-	id, all, ok := decodeIDReq(w, r)
-	if !ok {
-		return
-	}
-	a.srv.notify.dismiss(id, all)
-	a.audit.add(who(r).user, "notification.dismiss", fmt.Sprintf("id=%d all=%t", id, all))
-	writeJSON(w, map[string]any{"ok": true})
+	a.handleNotificationAuditMutation(w, r, "notification.dismiss")
 }
 
 // handleNotifyApply executes a notification's attached action (currently only
@@ -909,43 +993,59 @@ func toIntSlice(v any) []int {
 	return out
 }
 
-func (a *adminServer) handleHA(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, a.srv.ha.status())
+func (s *server) haStatus() haState {
+	out := s.ha.status()
+	if rt := s.rt.Load(); rt != nil && rt.cfg.HA.Enabled {
+		out.LocalDigest = haDigest(rt.cfg)
+		if rt.cfg.HA.RequireExternalAdmission {
+			out.ExternalAdmission = "held"
+			if rt.cfg.HA.RequireRejoinBaseline {
+				out.RejoinBaseline = "held"
+				if haRejoinBaselineMatches(rt) {
+					out.RejoinBaseline = "matching_sample"
+				}
+			}
+			if rt.haAdmissionCommitted.Load() {
+				out.AdmissionEvidence = rt.haAdmission
+			}
+			if s.haNewRequestAllowed(rt) {
+				out.ExternalAdmission = "local_grant_valid"
+			}
+		}
+	}
+	return out
 }
-
+func (a *adminServer) handleHA(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery == "inventory=1" {
+		a.handleHAPeerInventory(w, r)
+		return
+	}
+	out := a.srv.haStatus()
+	a.observeHAPeerState(&out)
+	writeJSON(w, out)
+}
+func (a *adminServer) handleHAPeerStatus(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "" {
+		a.handleHAPeerTransactionStatus(w, r)
+		return
+	}
+	// Serialize with Apply: never report an intermediate runtime before the
+	// existing persistence transaction finishes. This is not a fencing lease.
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	rt := a.srv.rt.Load()
+	if rt == nil || a.srv.draining.Load() || !rt.cfg.HA.Enabled {
+		http.Error(w, "HA peer unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, haPeerStatus{Version: haSyncEnvelopeVersion, Role: rt.cfg.HA.Role, SyncEnabled: rt.cfg.HA.SyncConfig, Digest: haDigest(rt.cfg)})
+}
 func (a *adminServer) handleHASync(w http.ResponseWriter, r *http.Request) {
-	if !a.srv.ha.snapshotCfg().Enabled {
-		http.Error(w, "HA is disabled", http.StatusBadRequest)
-		return
-	}
-	a.srv.ha.pushConfig(a.srv.rt.Load().cfg)
-	a.audit.add(who(r).user, "ha.sync_requested", "")
-	writeJSON(w, map[string]any{"ok": true})
+	a.handleHAPeerResume(w, r)
 }
-
 func (a *adminServer) handleHAPeerConfig(w http.ResponseWriter, r *http.Request) {
-	var env haSyncEnvelope
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&env); err != nil {
-		http.Error(w, "bad peer config: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	if env.Version != haSyncEnvelopeVersion {
-		http.Error(w, "unsupported HA sync version", http.StatusConflict)
-		return
-	}
-	next, err := a.srv.mutatePersisted(true, func(local *Config) error {
-		merged := mergePeerConfig(*local, env.Config)
-		*local = merged
-		return nil
-	})
-	if err != nil {
-		http.Error(w, "peer apply/persist failed: "+err.Error(), http.StatusUnprocessableEntity)
-		return
-	}
-	a.audit.add("(ha-peer)", "ha.peer_config_applied", fmt.Sprintf("%d sites, %d pools, %d policies", len(next.Sites), len(next.Pools), len(next.Policies)))
-	writeJSON(w, map[string]any{"ok": true})
+	a.handleHAPeerTransaction(w, r)
 }
 
 // handleLearn returns per-page policy recommendations for a site.
@@ -1472,6 +1572,11 @@ func (a *adminServer) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	c.HA.PeerToken = ""
 	c = redactHSMSecretRefs(c)
 	c = redactNotifySecrets(c)
+	// Rule snapshots/replay evidence belong only to named global policy review.
+	c.Sites = append([]SiteConfig(nil), c.Sites...)
+	for i := range c.Sites {
+		c.Sites[i].RuleVersion = nil
+	}
 	users := make([]UserConfig, len(c.Users)) // copy with hashes blanked
 	for i, u := range c.Users {
 		u.PasswordHash = ""
@@ -1516,7 +1621,175 @@ func (a *adminServer) handleInterfaces(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, rows)
 }
 
+// Draft access is not durable policy authority. A legacy local session may
+// edit the auxiliary draft, but cannot authorize a persistent governance
+// transaction until the stable-identity migration is approved.
+func (a *adminServer) draftIdentity(r *http.Request) bool {
+	if a.reviewIdentity(r, roleOperator) {
+		return true
+	}
+	id := who(r)
+	if a.srv == nil || a.oidcRequired || a.scopeRequired || id.method != "password" || id.scope != scopeGlobal || roleRank(id.role) < roleRank(roleOperator) || r.TLS == nil {
+		return false
+	}
+	token := r.Header.Get("Authorization")
+	if len(r.Header.Values("Authorization")) != 1 || !strings.HasPrefix(token, "Bearer ") {
+		return false
+	}
+	ss, ok := a.sessions.lookup(strings.TrimPrefix(token, "Bearer "))
+	if !ok || ss.method != "password" || ss.user != id.user || ss.role != id.role || ss.accountID != id.accountID {
+		return false
+	}
+	rt := a.srv.rt.Load()
+	if rt == nil {
+		return false
+	}
+	for _, u := range rt.cfg.Users {
+		if strings.EqualFold(u.Username, id.user) && !u.Disabled && u.Role == id.role && u.AccountID == id.accountID {
+			return true
+		}
+	}
+	return false
+}
+
+// Run an auxiliary draft operation under the caller's existing Apply lock.
+// Audit capacity is reserved before the mutation. The intent and terminal
+// describe the draft only, never authorization to publish active config.
+func (a *adminServer) auditedDraftMutation(r *http.Request, action, detail, targetImage string, mutate func() error) (string, bool, error) {
+	if a.audit == nil || a.srv == nil || strings.TrimSpace(a.srv.configPath) == "" {
+		return "audit", false, errors.New("draft operation not performed: durable audit or storage unavailable")
+	}
+	if marker, _, err := readDraftTxn(a.srv.configPath); err != nil || marker != nil {
+		return "audit", false, errDraftRecoveryPending
+	}
+	// Preserve the existing optional memory-only mode for auxiliary drafts;
+	// do not silently downgrade a configured but failed persistent store.
+	a.audit.persistMu.Lock()
+	requested := a.audit.persistenceRequested
+	a.audit.persistMu.Unlock()
+	if !requested {
+		if r.Context().Err() != nil || !a.draftIdentity(r) {
+			return "authorization", false, errors.New("draft authorization unavailable")
+		}
+		if err := mutate(); err != nil {
+			a.audit.addEntry(policyReviewActor(who(r)), action+".uncertain", "outcome=storage_unconfirmed "+detail)
+			return "persist", false, errors.New("draft storage outcome unconfirmed: refresh saved draft before any retry; active config unchanged")
+		}
+		a.audit.addEntry(policyReviewActor(who(r)), action, "outcome=storage_confirmed "+detail)
+		return "", false, nil
+	}
+	reservation, err := a.audit.reserveAuditWrites(2)
+	if err != nil {
+		return "audit", false, errors.New("draft operation not performed: durable audit capacity unavailable")
+	}
+	defer a.audit.releaseAuditWrites(reservation)
+	if r.Context().Err() != nil || !a.draftIdentity(r) {
+		return "authorization", false, errors.New("draft authorization unavailable")
+	}
+	intentID, intentErr := newDeliveryEventID()
+	terminalID, terminalErr := newDeliveryEventID()
+	if intentErr != nil || terminalErr != nil || !validDeliveryEventID(intentID) || !validDeliveryEventID(terminalID) || intentID == terminalID {
+		return "audit", false, errors.New("draft operation not performed: audit identity unavailable")
+	}
+	actor := policyReviewActor(who(r))
+	// Only existing stable named governance actors have the explicit recovery
+	// authority. Legacy auxiliary draft admission remains unchanged.
+	var marker *draftTxnRecord
+	var markerRaw []byte
+	if validLocalAccountID(who(r).accountID) || a.reviewIdentity(r, roleOperator) {
+		if !a.apiGovernanceIdentity(r, roleOperator) {
+			return "authorization", false, errors.New("draft authorization unavailable")
+		}
+		recoveryID, e := newDeliveryEventID()
+		if e != nil {
+			return "audit", false, e
+		}
+		baseImage, e := observeDraftImage(a.srv.configPath)
+		if e != nil {
+			return "persist", false, errors.New("draft predecessor unavailable")
+		}
+		m := draftTxnRecord{Version: 1, IntentID: intentID, TerminalID: terminalID, RecoveryID: recoveryID, Actor: actor, Action: action, Detail: detail, Phase: "reserved", BaseImage: baseImage, TargetImage: targetImage}
+		if e = writeDraftTxn(a.srv.configPath, m, nil); e != nil {
+			return "audit", false, errDraftRecoveryPending
+		}
+		marker = &m
+		markerRaw, _ = json.Marshal(m)
+	}
+	intent := a.audit.addCapacityEntry(actor, action+".intent", detail, intentID, intentErr, reservation)
+	if !intent.Durable || intent.Truncated || !validDeliveryEventID(intent.EventID) {
+		return "audit", false, errors.New("draft operation not performed: durable audit intent unavailable")
+	}
+	terminalAction, outcome := action, "storage_confirmed"
+	var mutationErr error
+	if r.Context().Err() != nil || !a.draftIdentity(r) {
+		terminalAction, outcome = action+".not_performed", "authorization_changed"
+	} else {
+		if marker != nil {
+			marker.Phase = "dispatching"
+			if err := writeDraftTxn(a.srv.configPath, *marker, markerRaw); err != nil {
+				return "audit", false, errDraftRecoveryPending
+			}
+			markerRaw, _ = json.Marshal(marker)
+		}
+		if r.Context().Err() != nil || !a.draftIdentity(r) {
+			terminalAction, outcome = action+".not_performed", "authorization_changed"
+		} else if marker != nil && confirmDraftImage(a.srv.configPath, marker.BaseImage) != nil {
+			mutationErr = errInvestigationUncertain
+			terminalAction, outcome = action+".uncertain", "storage_unconfirmed"
+		} else if r.Context().Err() != nil || !a.draftIdentity(r) {
+			terminalAction, outcome = action+".not_performed", "authorization_changed"
+		} else if mutationErr = mutate(); mutationErr != nil {
+			// A rename/remove may already have taken effect before directory fsync
+			// failed. Never classify an error as proof of nonexecution.
+			terminalAction, outcome = action+".uncertain", "storage_unconfirmed"
+		}
+	}
+	if marker != nil {
+		if outcome == "storage_confirmed" {
+			image, e := observeDraftImage(a.srv.configPath)
+			if e != nil || image != marker.TargetImage {
+				mutationErr = errInvestigationUncertain
+				terminalAction, outcome = action+".uncertain", "storage_unconfirmed"
+			} else {
+				marker.Image = image
+			}
+		}
+		marker.Phase = "observed"
+		marker.Outcome = outcome
+		if err := writeDraftTxn(a.srv.configPath, *marker, markerRaw); err != nil {
+			return "audit", false, errDraftRecoveryPending
+		}
+		markerRaw, _ = json.Marshal(marker)
+	}
+	terminal := a.audit.addCapacityEntry(actor, terminalAction, "intent="+intent.EventID+" outcome="+outcome+" "+detail, terminalID, terminalErr, reservation)
+	if !terminal.Durable || terminal.Truncated || !validDeliveryEventID(terminal.EventID) {
+		return "audit", false, errors.New("draft operation outcome not fully confirmed: refresh saved draft before any retry; active config unchanged")
+	}
+	if marker != nil {
+		if terminal.EventID != marker.TerminalID || terminal.User != marker.Actor || !validReceiptAudit(terminal, terminalAction, "intent="+marker.IntentID+" outcome="+outcome+" "+detail) {
+			return "audit", false, errDraftRecoveryPending
+		}
+		if outcome != "storage_unconfirmed" {
+			if err := clearDraftTxn(a.srv.configPath, markerRaw); err != nil {
+				return "audit", false, errors.New("draft terminal recorded; recovery record clearance unconfirmed")
+			}
+		}
+	}
+	if outcome == "authorization_changed" {
+		return "authorization", false, errors.New("draft operation not performed: authorization changed")
+	}
+	if mutationErr != nil {
+		return "persist", false, errors.New("draft storage outcome unconfirmed: refresh saved draft before any retry; active config unchanged")
+	}
+	return "", true, nil
+}
+
 func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery != "draft=1" {
+		http.Error(w, "review_required: submit an exact policy proposal and confirm its version separately", http.StatusConflict)
+		return
+	}
+
 	// Preserve the historical passive-discovery behavior for older API clients
 	// that submit a full config without the newly added toggle.
 	c := Config{PassiveDiscoveryEnabled: true}
@@ -1527,7 +1800,6 @@ func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	migrateTrustedProxyConfig(&c)
-	draft := r.URL.Query().Get("draft") == "1"
 
 	// Full-config submissions still contain redacted secret fields and no user
 	// password hashes. Preserve those node-local values from the newest runtime
@@ -1535,9 +1807,14 @@ func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 	// This prevents a concurrent user/secret mutation from being lost between a
 	// stale GET /api/config snapshot and this PUT.
 	errKind := ""
+	auditDurable := false
 	txnErr := func() error {
 		a.srv.applyMu.Lock()
 		defer a.srv.applyMu.Unlock()
+		if !a.draftIdentity(r) {
+			errKind = "authorization"
+			return errors.New("draft authorization unavailable")
+		}
 		rt := a.srv.rt.Load()
 		if rt == nil {
 			errKind = "runtime"
@@ -1557,7 +1834,7 @@ func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			errKind = "validation"
 			return errors.New("HA config sync requires a dedicated WAF_HA_PEER_TOKEN or -ha-peer-token before enabling sync")
 		}
-		if draft {
+		{
 			if err := c.validateDraft(); err != nil {
 				errKind = "validation"
 				return err
@@ -1565,72 +1842,66 @@ func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			// A draft is durable operator work-in-progress, not startup authority.
 			// Persist it separately so a restart cannot silently promote an
 			// unapplied Console draft to live traffic.
-			if err := saveConfig(draftConfigPath(a.srv.configPath), c); err != nil {
-				errKind = "persist"
+			// The same exact serialized bytes bind the private target and
+			// subsequent readback, without exposing their fingerprint.
+			want, err := json.MarshalIndent(c, "", "  ")
+			if err != nil {
+				errKind = "validation"
 				return err
 			}
-			return nil
-		}
-		c.Notify.ClearWebhook = false // intent was resolved by preserveNotifySecrets
-		if err := c.validate(); err != nil {
-			errKind = "validation"
+			want = append(want, '\n')
+			if len(want) > draftImageLimit {
+				errKind = "validation"
+				return errors.New("draft image exceeds supported custody bound")
+			}
+			errKind, auditDurable, err = a.auditedDraftMutation(r, "config.draft_saved", fmt.Sprintf("%d sites, %d pools, %d nodes; authority=auxiliary_draft", len(c.Sites), len(c.Pools), len(c.Nodes)), preservationSHA(want), func() error {
+				path := draftConfigPath(a.srv.configPath)
+				if err := saveConfig(path, c); err != nil {
+					return err
+				}
+				got, err := packageReadState(path, int64(len(want)), true)
+				if err != nil || !bytes.Equal(got, want) {
+					return errors.New("saved draft readback unconfirmed")
+				}
+				return nil
+			})
 			return err
 		}
-		if err := a.srv.applyPersistedLocked(c, false); err != nil {
-			errKind = "apply"
-			return err
-		}
-		return nil
 	}()
 	if txnErr != nil {
 		switch errKind {
 		case "runtime":
 			http.Error(w, txnErr.Error(), http.StatusServiceUnavailable)
+		case "authorization":
+			http.Error(w, txnErr.Error(), http.StatusForbidden)
+		case "review_required":
+			http.Error(w, txnErr.Error(), http.StatusConflict)
 		case "persist":
-			http.Error(w, "not persisted: "+txnErr.Error(), http.StatusInternalServerError)
+			http.Error(w, txnErr.Error(), http.StatusInternalServerError)
+		case "audit":
+			http.Error(w, txnErr.Error(), http.StatusServiceUnavailable)
 		default:
 			http.Error(w, txnErr.Error(), http.StatusUnprocessableEntity)
 		}
 		return
 	}
 
-	if draft {
-		a.audit.add(who(r).user, "config.draft_saved", fmt.Sprintf("%d sites, %d pools, %d nodes", len(c.Sites), len(c.Pools), len(c.Nodes)))
-		applyErr := ""
-		if err := c.validate(); err != nil {
-			applyErr = err.Error()
-		}
-		resp := redactAISecrets(c)
-		resp.HA.PeerToken = ""
-		resp = redactHSMSecretRefs(resp)
-		resp = redactNotifySecrets(resp)
-		writeJSON(w, map[string]any{"config": resp, "draft": true, "apply_ready": applyErr == "", "apply_error": applyErr})
-		return
+	applyErr := ""
+	if err := c.validate(); err != nil {
+		applyErr = err.Error()
 	}
-
-	draftCleanupWarning := ""
-	if err := removeConfigFileDurable(draftConfigPath(a.srv.configPath)); err != nil {
-		draftCleanupWarning = err.Error()
-		a.log.Warn("applied config but stale draft cleanup failed", "err", err)
-	}
-	a.log.Info("config applied via admin API", "engine_mode", c.EngineMode, "sites", len(c.Sites))
-	a.audit.add(who(r).user, "config.apply", fmt.Sprintf("%d sites, %d pools, %d policies", len(c.Sites), len(c.Pools), len(c.Policies)))
 	resp := redactAISecrets(c)
 	resp.HA.PeerToken = ""
 	resp = redactHSMSecretRefs(resp)
 	resp = redactNotifySecrets(resp)
-	writeJSON(w, map[string]any{
-		"config":                resp,
-		"applied":               true,
-		"restart_required":      a.srv.restartPending(c),
-		"draft_cleanup_warning": draftCleanupWarning,
-	})
+	writeJSON(w, map[string]any{"config": resp, "draft": true, "apply_ready": applyErr == "", "apply_error": applyErr, "review_required": true, "admin_audit_durable_this_response": auditDurable})
+	return
 }
 
 // handleDiscardConfigDraft deletes only the auxiliary saved draft. Live config,
 // runtime listeners, managed addresses and secrets are never rewritten.
 func (a *adminServer) handleDiscardConfigDraft(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Query().Get("draft") != "1" {
+	if r.URL.RawQuery != "draft=1" {
 		http.Error(w, "only saved drafts can be discarded; use draft=1", http.StatusBadRequest)
 		return
 	}
@@ -1639,14 +1910,33 @@ func (a *adminServer) handleDiscardConfigDraft(w http.ResponseWriter, r *http.Re
 		return
 	}
 	a.srv.applyMu.Lock()
-	err := removeConfigFileDurable(draftConfigPath(a.srv.configPath))
-	a.srv.applyMu.Unlock()
-	if err != nil {
-		http.Error(w, "draft discard not confirmed: "+err.Error(), http.StatusInternalServerError)
+	if !a.draftIdentity(r) {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "draft authorization unavailable", http.StatusForbidden)
 		return
 	}
-	a.audit.add(who(r).user, "config.draft_discarded", "saved draft removed; active config unchanged")
-	writeJSON(w, map[string]any{"discarded": true})
+	kind, auditDurable, err := a.auditedDraftMutation(r, "config.draft_discarded", "authority=auxiliary_draft; active config unchanged", "absent", func() error {
+		path := draftConfigPath(a.srv.configPath)
+		if err := removeConfigFileDurable(path); err != nil {
+			return err
+		}
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			return errors.New("draft absence unconfirmed")
+		}
+		return nil
+	})
+	a.srv.applyMu.Unlock()
+	if err != nil {
+		status := http.StatusServiceUnavailable
+		if kind == "authorization" {
+			status = http.StatusForbidden
+		} else if kind == "persist" {
+			status = http.StatusInternalServerError
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+	writeJSON(w, map[string]any{"discarded": true, "admin_audit_durable_this_response": auditDurable})
 }
 
 func (a *adminServer) handleReload(w http.ResponseWriter, r *http.Request) {
@@ -1661,20 +1951,19 @@ func (a *adminServer) handleReload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *adminServer) handleSyslogTest(w http.ResponseWriter, r *http.Request) {
-	expected, ok := decodeDeliveryTest(w, r)
-	if !ok {
+	if a.srv == nil || a.srv.syslog == nil {
+		http.Error(w, "delivery unavailable", 503)
 		return
 	}
-	if err := a.srv.syslog.testForTarget(expected.ExpectedGeneration, expected.ExpectedToken); err != nil {
-		if errors.Is(err, errDeliveryConfigChanged) {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
-		}
-		http.Error(w, err.Error(), http.StatusBadGateway)
-		return
+	s := a.srv.syslog
+	observe := func() (uint64, string, bool) {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.delivery.current(), s.delivery.configToken(), s.snapshotCfg().Enabled
 	}
-	a.audit.add(who(r).user, "syslog.test", "active configuration; transport send only")
-	writeJSON(w, map[string]any{"ok": true, "source": "active", "receipt_verified": false, "delivery": a.srv.syslog.deliveryStats()})
+	a.runReviewedDeliveryTest(w, r, "syslog", observe, func(in *deliveryTestRequest, _ string) error {
+		return s.testForTarget(in.ExpectedGeneration, in.ExpectedToken)
+	}, s.deliveryStats)
 }
 
 func (a *adminServer) handleMetrics(w http.ResponseWriter, _ *http.Request) {

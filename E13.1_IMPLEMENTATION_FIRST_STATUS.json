@@ -1,0 +1,47 @@
+{
+  "schema": "waf.e131.implementation-first.v1",
+  "input_worktree_sha256": "df65c57e526fd4cf9fe1eb96cef64c6f44347338bad25a7d833aa7ffb75826b7",
+  "numbered_ancestor": "R33",
+  "original_scope": "Set-Cookie／Cookie 語意與逐站保護清單；Domain／Path／name 範圍、重複 cookie、server／client ownership",
+  "original_dependencies": "E01.1、E12.1",
+  "original_acceptance": "不自行接管應用 JWT／簽章驗證；可變動、JS 可寫及第三方 cookie 明確相容策略；正常登入、登出與 cookie 屬性不被破壞",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "default_enabled": false,
+  "mode": "OPTIONAL_STANDALONE_DETECT",
+  "integrity_verified": false,
+  "full_protection_enabled": false,
+  "rewrites_enabled": false,
+  "browser_scope_verified": false,
+  "actual_application_contract": "NOT_CONFIGURED",
+  "max_sites": 8,
+  "max_names_per_site": 32,
+  "request_header_value_bytes": 8192,
+  "response_header_value_bytes": 32768,
+  "ha": "NOT_SUPPORTED",
+  "E13_2": "PLANNED",
+  "dependency_acceptance": {
+    "E01.1": "PARTIAL",
+    "E12.1": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 29,
+    "planned": 8,
+    "formal_accepted": 0
+  },
+  "remaining": [
+    "Original acceptance NOT_RUN: application owner cookie inventory, real login/logout/session renewal, JS-writable/mutable/third-party integration and browser cookie scope/attributes (including default Path, Domain aliases, SameSite defaults, Partitioned and expiry) compatibility; actual browser acceptance, proxy topology, WAF-generated cookies, interim/trailer responses, multiple scopes, full telemetry privacy, configuration review/rollback and resource qualification remain open. DETECT only; no rewrite, block, integrity/MAC/signature, replay or JWT validation; E01.1/E12.1 PARTIAL unwaived. All previous obligations retained.",
+    "All historical obligations and gaps retained."
+  ],
+  "tests": "NOT_RUN",
+  "authored_test_methods": 7,
+  "build": "NOT_RUN",
+  "code_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "qualification_status": "DEFERRED",
+  "formal_accepted": false,
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO"
+}

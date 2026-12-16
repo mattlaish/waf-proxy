@@ -1,0 +1,32 @@
+{
+  "format": "waf-e002-asset-provenance-v1",
+  "parent_sha256": "da6d90dd96c5d48d42b2ecf5faf77027bd2a1be069e4376abefae9bdf1f95da7",
+  "existing_files": {
+    "qualification/corpus/default.jsonl": "5da1a45978328e78e941a1ab939bc2b35681b300b6ab83119ec8a132b26e4cfb",
+    "qualification/performance/README.md": "bee9c3903551b8983b91baa48741e6050a44e120eb8e89e89193ae82d8fcf12a",
+    "qualification/performance/target.example.json": "89ff152b1e7bfd6524736a0156714e298c70dd5c35728fd384127fd7f8f29c61",
+    "qualification/performance/performance-certification-NOT_RUN.json": "293ed92e319c4d6feea816df49d3c740bb814ceb99d3fce28cfea36cb8cbe7dd",
+    "cmd/wafbench/scenario.go": "6973e4e453e73655dfdaf62f83dc268beb69e9ab62ccc892261761df8c6cea09",
+    "cmd/wafbench/http_mode.go": "5ae7f9c3c99d838d8858cff860e7d5779f56b9733fcad07f285faeb3a5a7108b",
+    "cmd/wafbench/model.go": "10f723c8feb466de8180abe034a304b44de4b11ea372cc99c36ff4468c635cfd",
+    "cmd/wafbench/backend_mode.go": "60b5e79884a991c8c6c2822898fc930923af7b43239f7f1c4de4f9c201fa56c1",
+    "cmd/wafbench/certify.go": "a46c5fc7e88e71ab7a60d268c6e9b860e45f2d8e68829a525884fb6fec6d07e2",
+    "cmd/wafqualify/main.go": "d498a163d4c2e363578d49e7c089862e5e8808039bbc94c3424d7e9ce8ae3629",
+    "cmd/wafqualify/compare.go": "87ac17463af34fe3e572911333d95bb6049f6ea83d67404c1729ceb48556e281",
+    "internal/qualification/corpus.go": "bc141811bc26e0e70dff33b92e07f3466739c9e1399e25dbb20dcf6e2bccf5e0",
+    "go.mod": "1bc886f15692227b841bd5d68c638e954a6fd756e0cfae581c9081b18f999825",
+    "go.sum": "e7ba0d06f9a0b68a0720a18c919e397a55fcfb006444854848e424d814f586fe",
+    "handover/ORIGINAL-ENTERPRISE_WAF_ROADMAP.md": "f6e05cf3831d0262f398a1294693fc40b0239c40e721fe9c30fe5d2281bb2c87"
+  },
+  "new_assets": {
+    "E14.3-ReadOnly-37-Slice-Obligation-Inventory.md": "3ef6d9ff455c59ed9e63fe500d1e9671a5fae822eb7483e3da2803aba8f70879",
+    "README.md": "84d18e5027c410e99afa7a7cb48408775f966f58e4fabb9a6deac99578a206fb",
+    "campaign-approval.UNAPPROVED.json": "a4bd70306bdbc308022d8dea0ba2ad171dc8fc1e935c7d0f9d674e2183ab484d",
+    "candidate-corpus.jsonl": "a35d6492d12fb1f99933b53c2b600620df427d27bb2116732cfc0a8cbea8665a",
+    "case-matrix.csv": "46f425da18805a46e1472d056eb9c4acd399aa973635eab729b435a283695dbd",
+    "corpus-review.json": "b925ff4f47504e7cc49773ca3fb8d03b468656602ed5c666cc96eb33e27e08b2",
+    "performance-target.UNAPPROVED.json": "8df8b4977facfbe9e30f09064b90233b9a7a0975861d4103d1a73e07cbd544ff",
+    "run-evidence.NOT_RUN.json": "de8ea9b7be3de247febdd4cbc4e3a32cf04bcc152cc37116981b5b1325342738"
+  },
+  "status": "METHOD_ASSETS_ONLY_NOT_RUN"
+}

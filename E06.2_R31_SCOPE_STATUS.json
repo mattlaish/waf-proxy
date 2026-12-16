@@ -1,0 +1,743 @@
+{
+  "schema": "waf.e062.scope-status.r31.v1",
+  "exact_parent_sha256": "4a34c873d4b904d7b02d5254f4333d301bc420ef45aa955b4c81a00e43966832",
+  "original_scope": "事件匯出與長期搜尋契約、健康診斷、SIEM 接收驗證、資料脫敏",
+  "original_dependencies": "E06.1、E05.2",
+  "original_acceptance": "site／時間／request／incident ID 可查；區分本機樣本與外部完整紀錄；TTL、刪除、權限及遺失／重複可測；失敗原因不洩露 webhook token",
+  "criteria": [
+    {
+      "id": "C01",
+      "original_fragment": "事件匯出／資料脫敏",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "siem_receipt.go: siemEventFor, readSIEMReceipt; syslog.go metadata-only; preservation_export.go; preservation_external.go",
+      "selected_evidence": "TestE062SIEMProjectionAndPolicy, TestE062R4MaskedSyslog, TestE062R14ShippingRoutes, TestE062R27ShippingExternalRegistry",
+      "remaining": "Metadata-only SIEM/Syslog and masked held-row ZIP; raw/legacy and private backup content are not sanitized. Qualify all supported exports and error surfaces; declare excluded raw evidence, do not call it anonymized.",
+      "formal_pass": false
+    },
+    {
+      "id": "C02",
+      "original_fragment": "site／時間／request／incident ID 可查",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "audit_search.go: parseAuditSearch, handleAuditSearch, handleScopedAuditSearch; security_history.go: search; audit_correlation.go",
+      "selected_evidence": "TestE062AuditFilters, TestE062CorrelationRequestJourney, TestE062CorrelationIncidentLifecycle, TestE062R6ShippingRoute, TestE062R9ShippingArchivedRoutes",
+      "remaining": "Exact filters on applicable sources; retained admin audit has no fabricated site/request/incident; security history current-runtime scope. Real Coraza request correlation and current/changed binding on real runtime not run.",
+      "formal_pass": false
+    },
+    {
+      "id": "C03",
+      "original_fragment": "長期搜尋契約",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "audit_search.go; security_history.go; static/admin.html",
+      "selected_evidence": "TestE062R30PolicyWindow, TestE062R30PolicyFilters, TestE062R30ShippingPolicyWindow; global audit Chromium fragments",
+      "remaining": "Current committed 7–3650 day global masked policy-window query; actual retention coverage depends on stored rows, scoped current runtime seven-day unchanged, external completeness/native performance open.",
+      "formal_pass": false
+    },
+    {
+      "id": "C04",
+      "original_fragment": "區分本機樣本與外部完整紀錄",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "audit_search.go: collectAuditSearch; siem_receipt.go: siemDeliveryView; security_history.go: search; preservation_receipts.go",
+      "selected_evidence": "TestE062AuditProjection, TestE062CorrelationCoverageAndEviction, TestE062R6DuplicateDiagnostics, TestE062SIEMHTTPSRoundtrip",
+      "remaining": "Explicit coverage, capacities, truncation, receipt/assertion and external-not-verified. External completeness is unknown, not inferred from local samples. Qualify against independent receiver readback and known corpus.",
+      "formal_pass": false
+    },
+    {
+      "id": "C05",
+      "original_fragment": "健康診斷／遺失／重複可測",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "security_history.go: search; siem_receipt.go: siemDeliveryView; notification_outbox.go: stats, pick, completeWithReceipt; audit_orphan.go",
+      "selected_evidence": "TestE062R6DuplicateDiagnostics, TestE062SIEMOutboxFailClosed, TestE062SIEMReceiptCommitFailure, TestE061OutboxRealRetry, TestE061OutboxSIGKILLReplay",
+      "remaining": "Process-local drops, duplicate identity rows and receiver-reported duplicate counters, capacity refusal, orphan diagnostics. No exact end-to-end loss ledger across crashes; real receiver sequence/corpus comparison needed. No exactly-once claim.",
+      "formal_pass": false
+    },
+    {
+      "id": "C06",
+      "original_fragment": "SIEM 接收驗證",
+      "functional_status": "BOUNDED_IMPLEMENTED_RECEIVER_ASSERTION",
+      "qualification": "NOT_RUN_ACTUAL_RECEIVER",
+      "source": "siem_receipt.go: readSIEMReceipt, siemDeliveryView; notify.go: sendWebhookWithReceipt; preservation_external.go",
+      "selected_evidence": "TestE062SIEMReceiptValidation, TestE062SIEMHTTPSRoundtrip, TestE062R27ShippingExternalRegistry",
+      "remaining": "HTTPS event ID and payload digest receipt; local commit and matching duplicate. R26/R27 signed file receipts are distinct from SIEM indexing. Actual selected SIEM authenticated query/readback with exact ID/digest, missing/duplicate reconciliation and independent evidence not executed. Existing external product readback can suffice if its contract meets criterion; no new SIEM service required by original row.",
+      "formal_pass": false
+    },
+    {
+      "id": "C07",
+      "original_fragment": "TTL、刪除可測",
+      "functional_status": "BOUNDED_OFFLINE_ACTIVE_RECLAIM_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "retention_rehearsal.go; evidence_admission.go; restore_activation.go; tools/waf_offline_maintenance.py",
+      "selected_evidence": "TestE062R31MetadataPlanner; TestE062R31ProtectedReceipt; TestE062R31Guard; test-e062-metadata-retention.py",
+      "remaining": "Actual one-shot approval-gated offline active segment reclamation including last slot; isolated synthetic execution only. Sealed/receipt-linked or uncertain evidence reclamation and scheduled/live TTL not implemented; actual production enablement and formal qualification open.",
+      "formal_pass": false
+    },
+    {
+      "id": "C08",
+      "original_fragment": "權限可測",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "audit_search.go: handleAuditSearch, handleScopedAuditSearch; admin_retention.go; admin.go: authWithScope; admin_scope_resources.go",
+      "selected_evidence": "TestE062R4ScopedAudit, TestE062R6VisibilityAndScope, TestE062R27ShippingExternalRegistry, TestE052ActualHTTPSRoutes",
+      "remaining": "Named Global OIDC MFA Reviewer+ read, named Admin governed writes, scoped current binding/epoch only, mandatory masking, role and HA write fences. R29 repairs auxiliary test coverage without restoring direct scoped patch. Native IdP, full Runtime and cross-runtime historical authorization if requested still open.",
+      "formal_pass": false
+    },
+    {
+      "id": "C09",
+      "original_fragment": "失敗原因不洩露 webhook token",
+      "functional_status": "BOUNDED_IMPLEMENTED",
+      "qualification": "NOT_RUN_NATIVE",
+      "source": "notify.go: sendWebhookWithReceipt; siem_receipt.go: readSIEMReceipt; webhook_policy.go; notification_outbox.go: validateOutboxState; delivery_health.go: deliveryErrorReason",
+      "selected_evidence": "TestE061OutboxDurableRoundTrip, TestE062SIEMHTTPSRoundtrip, TestE062SIEMReceiptValidation",
+      "remaining": "Fixed webhook transport/status reasons and enumerated persistent SIEM retry reasons, no raw receipt response/URL. General deliveryErrorReason still unwraps/truncates generic errors; do not assume universal redaction. Qualify actual webhook URL credentials, receiver error body/header, redirects, DNS/TLS failures, persisted reason and UI/log surfaces.",
+      "formal_pass": false
+    }
+  ],
+  "formal_criteria_passed": 0,
+  "formal_criteria_count": 9,
+  "analysis_only_decomposition": true,
+  "inherited_gates": [
+    {
+      "id": 1,
+      "historical_statement": "durable_active_incident_native_recovery_and_independent_commit_delivery_qualification",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 2,
+      "historical_statement": "governed_archival_and_physical_retention_legal_hold",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 3,
+      "historical_statement": "backup_external_raw_lifecycle",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 4,
+      "historical_statement": "trusted_clock_unobserved_intervals_privileged_and_snapshot_rollback",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 5,
+      "historical_statement": "native_crash_power_loss_clock_fsync_upgrade_downgrade",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 6,
+      "historical_statement": "capacity_and_sustained_ingest",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 7,
+      "historical_statement": "native_service_permissions_install_upgrade_rollback",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 8,
+      "historical_statement": "cross_runtime_scoped_history",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 9,
+      "historical_statement": "native_Coraza_HA_IdP_external_SIEM",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 10,
+      "historical_statement": "full_regression",
+      "group": "DEPENDENCY_AND_FULL_REGRESSION",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 11,
+      "historical_statement": "prior_E05.3_legacy_writer_fences",
+      "group": "DEPENDENCY_AND_FULL_REGRESSION",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 12,
+      "historical_statement": "all_original_37_slice_acceptance_gates",
+      "group": "DEPENDENCY_AND_FULL_REGRESSION",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 13,
+      "historical_statement": "native_archive_rollover_interruption_repair_downgrade_and_sustained_capacity",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 14,
+      "historical_statement": "native_R10_transition_crash_at_each_write_fsync_marker_and_independent_repair_of_malformed_or_legacy_states",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 15,
+      "historical_statement": "native_R11_governance_initialization_and_journal_head_crash_recovery_and_independent_repair",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 16,
+      "historical_statement": "native_R11_governance_physical_preservation_enforcement_backup_external_raw_and_full_state_rollback",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 17,
+      "historical_statement": "R11_governance_UI_not_implemented_API_only_capacity_and_sustained_contention_unqualified",
+      "group": "GOVERNANCE_CONSOLE",
+      "current_disposition": "R13 shipped Console; original UI-not-implemented portion superseded, native workflow/contention open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 18,
+      "historical_statement": "native_R12_binding_marker_torn_write_and_custody_checkpoint_power_loss_recovery",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 19,
+      "historical_statement": "R12_intent_only_unproven_tail_legacy_partial_migration_and_coherent_whole_state_rollback_independent_recovery",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 20,
+      "historical_statement": "R12_native_downgrade_and_recovered_admin_audit_projection_nonatomicity",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 21,
+      "historical_statement": "R13_native_full_console_login_navigation_and_operator_workflow_with_real_IdP_API_HA",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 22,
+      "historical_statement": "R14_native_preservation_inventory_export_workflow_and_external_recipient_receipt",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 23,
+      "historical_statement": "R14_inventory_writer_lock_and_export_memory_latency_capacity",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 24,
+      "historical_statement": "R15_full_native_HTTPS_login_CSP_browser_export_and_receipt_workflow",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 25,
+      "historical_statement": "R15_external_recipient_independently_verified_storage_receipt",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 26,
+      "historical_statement": "R15_browser_and_server_memory_latency_capacity",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 27,
+      "historical_statement": "R16_registry_coherent_snapshot_rollback_across_restart_and_marker_torn_write",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 28,
+      "historical_statement": "R16_admin_audit_registry_cross_file_atomicity_or_orphan_reconciliation",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 29,
+      "historical_statement": "R16_registry_capacity_archival_lifecycle_and_native_crash_recovery",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "R18 archival implemented within fixed cap; native crash and capacity open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 30,
+      "historical_statement": "R16_native_full_HTTPS_registry_workflow_and_external_recipient_receipt",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 31,
+      "historical_statement": "R16_registry_copy_forward_latency_and_audit_fsync_contention",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 32,
+      "historical_statement": "R17_coherent_registry_anchor_marker_rollback_or_premigration_rollback",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 33,
+      "historical_statement": "R17_audit_before_intent_or_intent_without_complete_stage_and_independent_audit_reconciliation",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 34,
+      "historical_statement": "R17_native_process_crash_power_loss_fsync_and_torn_marker",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 35,
+      "historical_statement": "R17_performance_of_extra_snapshot_and_anchor_fsync",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 36,
+      "historical_statement": "R18_cumulative_index_and_archive_storage_memory_io_capacity_and_performance",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 37,
+      "historical_statement": "R18_actual_inflight_archive_creation_crash_power_loss_and_fsync_faults",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 38,
+      "historical_statement": "R18_coherent_archive_registry_anchor_marker_rollback",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 39,
+      "historical_statement": "R18_longterm_capacity_reclamation_and_independent_restore_of_late_reports_not_implemented",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 40,
+      "historical_statement": "R19_native_audit_rollover_crash_fsync_and_torn_catalog_independent_repair",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 41,
+      "historical_statement": "R19_active_audit_authenticity_and_coherent_catalog_rollback_old_writer_fence",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 42,
+      "historical_statement": "R19_sustained_audit_append_search_lock_contention_and_capacity",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 43,
+      "historical_statement": "R19_actual_orphan_reconciliation_and_independent_cross_store_commit_proof",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "R20 bounded local-report reconciliation implemented; export-only/signature orphan and independent cross-store proof open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 44,
+      "historical_statement": "legacy_E051_E052_auxiliary_harness_drift",
+      "group": "DEPENDENCY_AND_FULL_REGRESSION",
+      "current_disposition": "R29 exact source tests repair selected E051/E052 harness and denial matrix; native IdP/scope and complete regression remain open. Final pass requires detached R29 evidence.",
+      "formal_waiver": false
+    },
+    {
+      "id": 45,
+      "historical_statement": "R20_torn_catalog_and_unbound_legacy_rotation_independent_repair",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 46,
+      "historical_statement": "R20_actual_inflight_process_crash_power_loss_and_fsync_faults",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 47,
+      "historical_statement": "R20_export_only_orphan_admission_and_independent_cross_store_commit_proof",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 48,
+      "historical_statement": "R20_reconciliation_before_registry_intent_and_reconciliation_proof_link_atomicity",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 49,
+      "historical_statement": "R20_API_only_reconciliation_console_and_real_native_workflow",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 50,
+      "historical_statement": "R20_full_retained_scan_latency_and_rotation_contention",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 51,
+      "historical_statement": "R21_actual_native_pinned_go_full_binary_early_exit_and_root_maintenance_service_uid_SELinux_systemd",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 52,
+      "historical_statement": "R21_operator_fence_effective_paths_storage_and_custom_path_scope",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 53,
+      "historical_statement": "R21_full_evidence_capacity_peak_memory_latency_and_power_loss_qualification",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 54,
+      "historical_statement": "R21_independent_external_storage_receipt_encryption_and_full_state_authenticity",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 55,
+      "historical_statement": "R21_live_restore_merge_activation_and_excluded_runtime_raw_outbox_incident_external_lifecycle",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "R22 incident/outbox and R23 raw backup now bounded; live restore, external complete lifecycle remain open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 56,
+      "historical_statement": "R21_backup_unknown_torn_or_partial_namespace_independent_forensic_recovery",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 57,
+      "historical_statement": "R22_live_restore_and_replay_guard_not_implemented",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "R28 bounded staged-marker Runtime/store guard exists; actual activation, unmarked copies and replay-safe live restore remain open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 58,
+      "historical_statement": "R22_independent_receiver_persistence_and_historical_delivery_reconciliation",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 59,
+      "historical_statement": "R22_incident_outbox_history_atomicity_and_complete_history_not_established",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 60,
+      "historical_statement": "R22_unknown_incident_temporary_or_missing_store_independent_forensic_capture",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 61,
+      "historical_statement": "R22_native_effective_paths_privilege_fence_actual_WAF_binary_and_storage_power_loss_qualification",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 62,
+      "historical_statement": "R22_full_capacity_performance_and_encrypted_external_backup",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 63,
+      "historical_statement": "R23_actual_Coraza_raw_writer_and_external_rotator_fencing_and_nondestructive_rotation_not_implemented",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "R24 offline non-destructive raw rotation implemented; online/native writer fence open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 64,
+      "historical_statement": "R23_raw_access_journald_syslog_custom_paths_and_external_sinks_not_captured",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 65,
+      "historical_statement": "R23_raw_format_completeness_semantic_admission_and_external_authenticity_not_verified",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 66,
+      "historical_statement": "R23_raw_physical_TTL_hold_capacity_reclamation_and_cumulative_quota_not_implemented",
+      "group": "RETENTION_SEARCH",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 67,
+      "historical_statement": "R23_native_systemd_permissions_SELinux_storage_mounts_power_loss_and_sustained_capture_capacity_not_qualified",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 68,
+      "historical_statement": "R24_offline_source_implementation_only_native_Coraza_writer_reopen_and_systemd_external_fencing_not_qualified",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 69,
+      "historical_statement": "R24_interrupted_raw_rotation_manual_adjudication_no_runtime_start_guard_or_persistent_whole_host_fence",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "R25 bounded explicit forward recovery and persistent HOLD/managed unit guard implemented; ambiguous states and lifetime fence open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 70,
+      "historical_statement": "R24_native_rename_exchange_storage_SELinux_and_power_loss_not_qualified",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 71,
+      "historical_statement": "R25_managed_unit_preflight_and_helper_source_only_native_systemd_and_package_upgrade_not_qualified",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 72,
+      "historical_statement": "R25_legacy_unbound_prepared_intent_only_torn_receipts_require_independent_adjudication",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 73,
+      "historical_statement": "R25_lifetime_direct_launch_and_external_writer_fence_not_implemented",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "R28 direct Go startup/store checks on marked data now implemented; lifetime, unmarked and external writer fencing open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 74,
+      "historical_statement": "R25_native_storage_power_loss_and_coherent_privileged_rollback_not_qualified",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 75,
+      "historical_statement": "R25_R22_restored_delivery_runtime_replay_guard_not_implemented",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "R28 bounded restored-delivery marker guard implemented; no activation/replay or complete provenance.",
+      "formal_waiver": false
+    },
+    {
+      "id": 76,
+      "historical_statement": "R26_actual_independent_receiver_host_and_authenticated_transfer_NOT_RUN",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 77,
+      "historical_statement": "R26_receiver_key_provisioning_rotation_revocation_FIPS_target_qualification_OPEN",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 78,
+      "historical_statement": "R26_remote_retention_persistence_and_independent_storage_attestation_OPEN",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 79,
+      "historical_statement": "R26_challenge_registry_independent_head_rollback_backup_recovery_OPEN",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 80,
+      "historical_statement": "R27_masked_ZIP_external_linkage_native_acceptance_NOT_RUN",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "R27 linkage implemented, native acceptance and external retention not established.",
+      "formal_waiver": false
+    },
+    {
+      "id": 81,
+      "historical_statement": "R27_receiver_trust_provisioning_rotation_revocation_and_actual_external_receiver_OPEN",
+      "group": "RECEIVER_TRUST_AND_INDEX",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 82,
+      "historical_statement": "R27_external_signature_audit_orphan_reconciliation_and_whole_store_atomicity_OPEN",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 83,
+      "historical_statement": "R27_signature_capacity_performance_and_full_runtime_restore_replay_guard_OPEN",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "R28 bounded restore guard implemented; full Runtime restore/replay, capacity and performance open.",
+      "formal_waiver": false
+    },
+    {
+      "id": 84,
+      "historical_statement": "R28_unmarked_or_marker_stripped_restore_and_privileged_rollback_not_detected",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 85,
+      "historical_statement": "R28_lifetime_external_writer_fence_and_live_restore_activation_not_implemented",
+      "group": "RECOVERY_CUSTODY_AND_FENCES",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 86,
+      "historical_statement": "R28_native_full_binary_systemd_helper_package_upgrade_and_actual_restore_NOT_RUN",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    },
+    {
+      "id": 87,
+      "historical_statement": "R28_physical_crash_power_loss_capacity_and_performance_NOT_RUN",
+      "group": "NATIVE_CAPACITY_PERFORMANCE",
+      "current_disposition": "OPEN — preserved; no new closure evidence in R29.",
+      "formal_waiver": false
+    }
+  ],
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false,
+  "production": "NO-GO",
+  "native_qualification": "NOT_RUN",
+  "E06.3": "PLANNED",
+  "next": "Consolidate F2 bounded product scope and Q1–Q5 native qualification; no automatic E06.3 or production activation.",
+  "r29_matrix_preserved": "E06.2_R29_SCOPE_CONVERGENCE_MATRIX.json",
+  "owner_scope": "Option two: implement real guarded Metadata TTL/safe capacity reclamation, production deletion disabled by default, only isolated synthetic development/testing, no production deletion/deploy/waiver.",
+  "r30_gates": {
+    "F1": "BOUNDED_IMPLEMENTED",
+    "F2": "PARTIAL_ISOLATED_EXECUTION_LIVE_TTL_DISABLED",
+    "Q1": "BLOCKED_ENVIRONMENT",
+    "Q2": "NOT_RUN",
+    "Q3": "NOT_RUN",
+    "Q4": "NOT_RUN",
+    "Q5": "OPEN"
+  },
+  "formal_criteria_accepted": 0,
+  "r31_gates": {
+    "F1": "BOUNDED_IMPLEMENTED",
+    "F2": "BOUNDED_OFFLINE_ACTIVE_RECLAIM_IMPLEMENTED_PARTIAL_OVERALL",
+    "Q1": "BLOCKED_ENVIRONMENT",
+    "Q2": "NOT_RUN",
+    "Q3": "NOT_RUN",
+    "Q4": "NOT_RUN",
+    "Q5": "OPEN"
+  },
+  "r30_status_preserved": "E06.2_R30_SCOPE_STATUS.json"
+}

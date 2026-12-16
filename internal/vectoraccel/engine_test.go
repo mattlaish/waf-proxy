@@ -75,3 +75,35 @@ func TestLearningFailsafeOnFalseNegative(t *testing.T) {
 		t.Fatalf("state=%s", plan.groups[0].getState())
 	}
 }
+
+// Deferred E01.2: a new live runtime never inherits positive learning; a
+// persisted failsafe for the same group remains a refusal.
+func TestE012RuntimeLearningGeneration(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "rules.conf")
+	if err := os.WriteFile(p, []byte(`SecRule REQUEST_METHOD "@rx ^GET$" "id:2001,phase:1,pass,t:none"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := &Manager{cfg: Effective(Config{Mode: ModeAuto}), factory: regexFactory{}, groups: map[string]*groupRuntime{}, persisted: map[string]persistedGroup{}}
+	plan, err := m.BuildSiteForRuntime("s", p, "policy-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g := plan.groups[0]
+	key := "s|" + g.spec.Fingerprint
+	m.persisted[key] = persistedGroup{Fingerprint: g.fingerprint, State: StateAccelerated, Samples: 1000000, CorazaMatches: 1000}
+	newer, err := m.BuildSiteForRuntime("s", p, "policy-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newer.groups[0].getState() != StateLearning || newer.groups[0].samples.Load() != 0 || newer.groups[0].fingerprint == g.fingerprint {
+		t.Fatal("old runtime learning reused")
+	}
+	m.persisted[key] = persistedGroup{Fingerprint: g.fingerprint, State: StateFailsafe, FalseNegatives: 1}
+	refused, err := m.BuildSiteForRuntime("s", p, "policy-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if refused.groups[0].getState() != StateFailsafe {
+		t.Fatal("failsafe was lost")
+	}
+}

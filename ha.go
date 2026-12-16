@@ -1,39 +1,40 @@
 package main
 
-// High availability: config sync + failover role.
-//
-// Scope, stated honestly:
-//   * waf-proxy coordinates STATE and ROLE between two instances. On every
-//     config apply it pushes the config to the peer, which validates+applies
-//     it. It polls the peer's health and computes whether it should consider
-//     itself active or standby.
-//   * waf-proxy does NOT move IP addresses. Actual packet failover (who
-//     answers on the VIP) belongs to keepalived/VRRP or a load balancer, which
-//     can consume this instance's role via GET /api/ha (or /healthz). Building
-//     an in-process VIP grab would be a dishonest half-solution.
-//
-// Blocklist state is intentionally NOT synced (per design): each node makes its
-// own AI decisions.
+// HA v2: one configured primary publishes shared protection intent; the
+// secondary checks a digest precondition under the durable Apply lock.
+// Reachability and roles are advisory, never a fencing or VIP authority.
+// No runtime state, credentials or local network bindings are replicated.
 
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
 )
 
 type HAConfig struct {
-	Enabled    bool   `json:"enabled"`
-	Role       string `json:"role"`       // primary | secondary — tie-breaker for split-brain
-	PeerURL    string `json:"peer_url"`   // e.g. https://10.0.0.6:9090
-	PeerToken  string `json:"peer_token"` // admin bearer token of the peer (masked on read)
-	SyncConfig bool   `json:"sync_config"`
+	Enabled                  bool   `json:"enabled"`
+	Role                     string `json:"role"`       // primary | secondary — configured sync authority
+	PeerURL                  string `json:"peer_url"`   // e.g. https://10.0.0.6:9090
+	PeerToken                string `json:"peer_token"` // dedicated HA token of the peer (masked on read)
+	SyncConfig               bool   `json:"sync_config"`
+	PeerTransactions         bool   `json:"peer_transactions,omitempty"`
+	NodeID                   string `json:"node_id,omitempty"`
+	PeerNodeID               string `json:"peer_node_id,omitempty"`
+	PeerCertSHA256           string `json:"peer_cert_sha256,omitempty"`
+	RequireExternalAdmission bool   `json:"require_external_admission,omitempty"`
+	RequireRejoinBaseline    bool   `json:"require_rejoin_baseline,omitempty"`
 }
 
 func defaultHAConfig() HAConfig {
@@ -41,6 +42,12 @@ func defaultHAConfig() HAConfig {
 }
 
 func (c HAConfig) validate() error {
+	if c.PeerTransactions && !haPeerLaneConfig(c) {
+		return errors.New("HA peer transactions require explicit independent node IDs, dedicated peer TLS pin and enabled sync without external rejoin/admission")
+	}
+	if c.RequireRejoinBaseline && (!c.Enabled || !c.RequireExternalAdmission || c.SyncConfig) {
+		return errors.New("HA rejoin baseline requires external admission with remote sync disabled")
+	}
 	if !c.Enabled {
 		return nil
 	}
@@ -61,11 +68,35 @@ func (c HAConfig) validate() error {
 }
 
 type haState struct {
-	PeerUp    bool      `json:"peer_up"`
-	Role      string    `json:"role"`      // active | standby | solo
-	LastSync  string    `json:"last_sync"` // result text
-	LastSeen  time.Time `json:"-"`
-	LastError string    `json:"last_error,omitempty"`
+	SyncState                string               `json:"sync_state"`
+	AckDigest                string               `json:"ack_digest,omitempty"`
+	PeerUp                   bool                 `json:"peer_up"`
+	Role                     string               `json:"role"`      // active | standby | uncertain | solo
+	LastSync                 string               `json:"last_sync"` // result text
+	LastSeen                 time.Time            `json:"last_seen"`
+	LastError                string               `json:"last_error,omitempty"`
+	PeerState                string               `json:"peer_state"`
+	PeerRole                 string               `json:"peer_role,omitempty"`
+	PeerSyncEnabled          bool                 `json:"peer_sync_enabled"`
+	PeerDigest               string               `json:"peer_digest,omitempty"`
+	LocalDigest              string               `json:"local_digest,omitempty"`
+	RejoinBaseline           string               `json:"rejoin_baseline,omitempty"`
+	LocalCommitted           bool                 `json:"local_committed,omitempty"`
+	Converged                bool                 `json:"converged,omitempty"`
+	Uncertain                bool                 `json:"uncertain,omitempty"`
+	LastTransactionID        string               `json:"last_transaction_id,omitempty"`
+	PeerReservationSHA       string               `json:"peer_reservation_sha256,omitempty"`
+	PeerBaseDigest           string               `json:"peer_base_sha256,omitempty"`
+	PeerTargetDigest         string               `json:"peer_target_sha256,omitempty"`
+	PeerTerminalSHA          string               `json:"peer_terminal_sha256,omitempty"`
+	RetainedDisposition      string               `json:"retained_disposition,omitempty"`
+	RetainedDispositionSHA   string               `json:"retained_disposition_sha256,omitempty"`
+	PeerRejoinPlanSHA        string               `json:"peer_rejoin_plan_sha256,omitempty"`
+	PeerRejoinTerminalSHA    string               `json:"peer_rejoin_terminal_sha256,omitempty"`
+	PeerRejoinCandidate      bool                 `json:"peer_rejoin_candidate,omitempty"`
+	PeerPredecessorCandidate bool                 `json:"peer_predecessor_candidate,omitempty"`
+	ExternalAdmission        string               `json:"external_admission,omitempty"`
+	AdmissionEvidence        *haAdmissionEvidence `json:"admission_evidence,omitempty"`
 }
 
 type haEngine struct {
@@ -76,33 +107,63 @@ type haEngine struct {
 	log    *slog.Logger
 	notify *notifier
 
-	syncMu      sync.Mutex
-	syncRunning bool
-	syncPending *haSyncJob
+	peerDispatchMu sync.Mutex
+	syncMu         sync.Mutex
+	syncRunning    bool
+	syncPending    *haSyncJob
+	generation     uint64
+	syncBase       string
+	cancelSync     context.CancelFunc
 }
 
 type haSyncJob struct {
-	peerURL   string
-	peerToken string
-	body      []byte
+	peerURL      string
+	peerToken    string
+	config       Config
+	generation   uint64
+	txID         string
+	sourceNodeID string
+	originAuthor string
+	originMethod string
 }
 
 func newHAEngine(log *slog.Logger, n *notifier) *haEngine {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil // management peer credentials never use environment proxy routing
 	return &haEngine{
 		cfg:    defaultHAConfig(),
-		state:  haState{Role: "solo"},
-		client: &http.Client{Timeout: 5 * time.Second},
+		state:  haState{Role: "solo", PeerState: "disabled", SyncState: "disabled"},
+		client: &http.Client{Transport: transport, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 		log:    log,
 		notify: n,
 	}
 }
 
 func (h *haEngine) configure(c HAConfig) {
+	h.syncMu.Lock()
+	defer h.syncMu.Unlock()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.cfg == c {
+		return
+	}
+	h.generation++
+	h.syncPending = nil
+	h.syncBase = ""
+	if h.cancelSync != nil {
+		h.cancelSync()
+		h.cancelSync = nil
+	}
 	h.cfg = c
-	if !c.Enabled {
-		h.state = haState{Role: "solo"}
+	h.state = haState{Role: "solo", PeerState: "disabled", SyncState: "disabled"}
+	if c.Enabled {
+		h.state = haState{Role: "uncertain", PeerState: "unknown", SyncState: "disabled"}
+		if c.SyncConfig {
+			h.state.SyncState = "not_acknowledged"
+			if c.Role == "secondary" {
+				h.state.SyncState = "receiver"
+			}
+		}
 	}
 }
 
@@ -115,7 +176,17 @@ func (h *haEngine) snapshotCfg() HAConfig {
 func (h *haEngine) status() haState {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.state
+	out := h.state
+	out.LocalCommitted, out.Converged = false, false
+	out.AckDigest, out.LastTransactionID = "", ""
+	if h.cfg.Enabled && h.cfg.SyncConfig {
+		out.SyncState = "blocked_unqualified"
+	}
+	if out.PeerUp && time.Since(out.LastSeen) > 15*time.Second {
+		out.Role, out.PeerState, out.PeerUp = "uncertain", "unknown", false
+		out.PeerRole, out.PeerDigest, out.PeerSyncEnabled = "", "", false
+	}
+	return out
 }
 
 // run polls peer health and updates role until ctx is cancelled.
@@ -132,171 +203,287 @@ func (h *haEngine) run(ctx context.Context) {
 	}
 }
 
+// A two-node health observation cannot prove exclusive ownership. Never
+// promote a secondary (or claim an active primary) solely on a failed probe.
+type haPeerStatus struct {
+	Version              int    `json:"version"`
+	Role                 string `json:"role"`
+	SyncEnabled          bool   `json:"sync_enabled"`
+	Digest               string `json:"digest"`
+	TransactionID        string `json:"transaction_id,omitempty"`
+	TransactionState     string `json:"transaction_state,omitempty"`
+	TransactionCommitted bool   `json:"transaction_committed,omitempty"`
+}
+
+func haObservedRole(local string, peer haPeerStatus, ok bool) (string, string) {
+	if !ok {
+		return "uncertain", "unreachable"
+	}
+	if peer.Version != haSyncEnvelopeVersion || (peer.Role != "primary" && peer.Role != "secondary") || peer.Role == local {
+		return "uncertain", "conflict"
+	}
+	if local == "primary" {
+		return "active", "compatible"
+	}
+	return "standby", "compatible"
+}
+
 func (h *haEngine) tick(ctx context.Context) {
-	cfg := h.snapshotCfg()
+	h.syncMu.Lock()
+	cfg, generation := h.snapshotCfg(), h.generation
+	h.syncMu.Unlock()
 	if !cfg.Enabled {
 		return
 	}
-	up := h.pingPeer(ctx, cfg)
-
-	h.mu.Lock()
-	prevUp := h.state.PeerUp
-	h.state.PeerUp = up
-	if up {
-		h.state.LastSeen = time.Now()
-		// Peer alive: primary is active, secondary is standby.
-		if cfg.Role == "primary" {
-			h.state.Role = "active"
-		} else {
-			h.state.Role = "standby"
-		}
-	} else {
-		// Peer down: we take over regardless of role.
-		h.state.Role = "active"
+	peer, ok := h.pingPeer(ctx, cfg)
+	role, state := haObservedRole(cfg.Role, peer, ok)
+	if strings.TrimSpace(cfg.PeerToken) == "" {
+		state = "unknown"
 	}
-	role := h.state.Role
+	h.syncMu.Lock()
+	defer h.syncMu.Unlock()
+	if generation != h.generation {
+		return
+	}
+	h.mu.Lock()
+	previous := h.state.PeerState
+	h.state.PeerUp, h.state.Role, h.state.PeerState = ok, role, state
+	h.state.PeerRole, h.state.PeerDigest, h.state.PeerSyncEnabled = "", "", false
+	if ok {
+		h.state.LastSeen = time.Now()
+		h.state.PeerRole = peer.Role
+		h.state.PeerDigest = peer.Digest
+		h.state.PeerSyncEnabled = peer.SyncEnabled
+	}
 	h.mu.Unlock()
-
-	if prevUp != up {
-		if up {
-			h.notify.push(notifyPeer, "info", "HA peer is up", "peer reachable; role="+role, "ha_peer", "", nil)
-		} else {
-			h.notify.push(notifyPeer, "alert", "HA peer is DOWN", "peer unreachable — this node is now active", "ha_peer", "", nil)
-		}
+	if previous != state && h.notify != nil {
+		h.notify.push(notifyPeer, "warn", "HA peer observation changed", "peer state="+state+"; advisory role="+role+"; external fencing required", "ha_peer", "", nil)
 	}
 }
 
-func (h *haEngine) pingPeer(ctx context.Context, cfg HAConfig) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimSlash(cfg.PeerURL)+"/healthz", nil)
-	if err != nil {
-		return false
+func (h *haEngine) pingPeer(ctx context.Context, cfg HAConfig) (haPeerStatus, bool) {
+	var peer haPeerStatus
+	if strings.TrimSpace(cfg.PeerToken) == "" {
+		return peer, false
 	}
-	resp, err := h.client.Do(req)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, trimSlash(cfg.PeerURL)+"/api/ha/peer-status", nil)
 	if err != nil {
-		return false
+		return peer, false
+	}
+	req.Header.Set("Authorization", "Bearer "+cfg.PeerToken)
+	req.Header.Set("X-WAF-HA-Sync", "v2")
+	client := h.client
+	if cfg.PeerTransactions {
+		if !haPeerLaneConfig(cfg) {
+			return peer, false
+		}
+		client = haPeerClient(cfg)
+		defer client.CloseIdleConnections()
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return peer, false
 	}
 	defer resp.Body.Close()
-	return resp.StatusCode == http.StatusOK
+	if resp.StatusCode != http.StatusOK || decodeHAReply(resp.Body, &peer) != nil || !validHADigest(peer.Digest) {
+		return haPeerStatus{}, false
+	}
+	return peer, true
 }
 
 type haSyncEnvelope struct {
-	Version int    `json:"version"`
-	Config  Config `json:"config"`
+	Version       int    `json:"version"`
+	TransactionID string `json:"transaction_id,omitempty"`
+	SchemaVersion int    `json:"schema_version,omitempty"`
+	SourceNodeID  string `json:"source_node_id,omitempty"`
+	OriginAuthor  string `json:"origin_author,omitempty"`
+	OriginMethod  string `json:"origin_method,omitempty"`
+	BaseDigest    string `json:"base_digest"`
+	TargetDigest  string `json:"target_digest"`
+	Config        Config `json:"config"`
 }
 
-const haSyncEnvelopeVersion = 1
+const haSyncEnvelopeVersion = 2
 
-// sharedConfigForPeer removes node-local control-plane identity and secret
-// material before HA synchronization. The receiver always merges its own HA
-// identity, users and secret references back in before validation/apply.
+var errHAConflict = errors.New("HA config conflict: reconcile shared baseline locally")
+
+func decodeHAReply(r io.Reader, dst any) error {
+	raw, err := io.ReadAll(io.LimitReader(r, 4097))
+	if err != nil || len(raw) > 4096 {
+		return errors.New("oversized or invalid HA reply")
+	}
+	return decodeHAJSON(bytes.NewReader(raw), dst)
+}
+func decodeHAJSON(r io.Reader, dst any) error {
+	raw, err := io.ReadAll(io.LimitReader(r, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 {
+		return errors.New("oversized or invalid HA JSON")
+	}
+	if err := validateBoundedAPIJSON(raw, false, 64, 0); err != nil {
+		return err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return errors.New("invalid trailing HA JSON")
+	}
+	return nil
+}
+
+// Shared protection intent only. Operational identities, egress destinations,
+// credentials, local bind/keys and hardware settings stay with the receiver.
 func sharedConfigForPeer(cfg Config) Config {
-	out := cfg
-	out.HA = HAConfig{}
-	out.Users = nil
-	out = redactAISecrets(out)
-	out = redactHSMSecretRefs(out)
-	out = redactNotifySecrets(out)
-	out.Notify.ClearWebhook = false
+	out := Config{EngineMode: cfg.EngineMode, RequestBodyLimit: cfg.RequestBodyLimit,
+		ReadTimeoutSec: cfg.ReadTimeoutSec, IdleTimeoutSec: cfg.IdleTimeoutSec, BackendTimeoutSec: cfg.BackendTimeoutSec,
+		PassiveDiscoveryEnabled: cfg.PassiveDiscoveryEnabled, L7Abuse: cfg.L7Abuse, CIDRPolicy: cfg.CIDRPolicy,
+		Nodes: cfg.Nodes, Pools: cfg.Pools, Policies: cfg.Policies, Profiles: cfg.Profiles,
+		Sites: append([]SiteConfig(nil), cfg.Sites...)}
+	for i := range out.Sites {
+		site := &out.Sites[i]
+		site.Listen, site.TLSCert, site.TLSKey = "", "", ""
+		site.TLSKeyProvider = SiteConfig{}.TLSKeyProvider
+		site.ManageIP, site.ManageInterface, site.ManagePrefixLen = false, "", 0
+	}
 	return out
 }
 
 func mergePeerConfig(local, incoming Config) Config {
+	incoming = sharedConfigForPeer(incoming)
 	incoming.HA = local.HA
 	incoming.Users = local.Users
+	incoming.AI, incoming.Notify, incoming.Syslog = local.AI, local.Notify, local.Syslog
 	incoming.Notify.ClearWebhook = false
-	preserveAISecrets(local, &incoming)
-	preserveNotifySecrets(local, &incoming)
-	preserveHSMSecretRefs(local, &incoming)
+	incoming.Rules, incoming.TrustedProxyCIDRs = local.Rules, local.TrustedProxyCIDRs
+	incoming.HSM, incoming.TLSAcceleration, incoming.VectorAcceleration = local.HSM, local.TLSAcceleration, local.VectorAcceleration
+	incoming.LegacyListen = local.LegacyListen
+	byName := make(map[string]SiteConfig, len(local.Sites))
+	for _, site := range local.Sites {
+		byName[site.Name] = site
+	}
+	for i := range incoming.Sites {
+		site := &incoming.Sites[i]
+		old := byName[site.Name]
+		site.Listen, site.TLSCert, site.TLSKey = old.Listen, old.TLSCert, old.TLSKey
+		site.TLSKeyProvider = old.TLSKeyProvider
+		site.ManageIP, site.ManageInterface, site.ManagePrefixLen = old.ManageIP, old.ManageInterface, old.ManagePrefixLen
+	}
 	return incoming
 }
 
-// pushConfig sends the given config to the peer's dedicated replication API.
-// There is at most one network request in flight. If more local Applies commit
-// while it is running, they replace a single pending slot so the peer always
-// converges to the newest committed shared config without an unbounded queue.
-func (h *haEngine) pushConfig(cfg Config) {
-	hc := h.snapshotCfg()
-	if !hc.Enabled || !hc.SyncConfig || hc.PeerURL == "" {
-		return
-	}
-	payload := haSyncEnvelope{Version: haSyncEnvelopeVersion, Config: sharedConfigForPeer(cfg)}
-	body, err := json.Marshal(payload)
+func haDigest(cfg Config) string {
+	body, err := json.Marshal(sharedConfigForPeer(cfg))
 	if err != nil {
-		h.recordSync("error: encode peer config: "+err.Error(), true)
-		return
+		return ""
 	}
-	job := haSyncJob{peerURL: hc.PeerURL, peerToken: hc.PeerToken, body: body}
-
-	h.syncMu.Lock()
-	if h.syncRunning {
-		// Latest wins: older unsent pending state is obsolete once a newer local
-		// config has durably committed.
-		pending := job
-		h.syncPending = &pending
-		h.syncMu.Unlock()
-		return
-	}
-	h.syncRunning = true
-	h.syncMu.Unlock()
-	go h.runSyncLoop(job)
+	sum := sha256.Sum256(body)
+	return hex.EncodeToString(sum[:])
+}
+func validHADigest(s string) bool {
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == sha256.Size && s == strings.ToLower(s)
 }
 
-func (h *haEngine) runSyncLoop(job haSyncJob) {
-	for {
-		h.sendSyncJob(job)
-		h.syncMu.Lock()
-		if h.syncPending != nil {
-			job = *h.syncPending
-			h.syncPending = nil
-			h.syncMu.Unlock()
-			continue
-		}
-		h.syncRunning = false
-		h.syncMu.Unlock()
-		return
+// Called inside the existing server Apply serialization lock. An identical
+// target is an idempotent acknowledgement, not another runtime rebuild.
+func prepareHAPeerConfig(local Config, env haSyncEnvelope) (Config, bool, error) {
+	if !local.HA.Enabled || !local.HA.SyncConfig || local.HA.Role != "secondary" || env.Version != haSyncEnvelopeVersion {
+		return Config{}, false, errHAConflict
 	}
+	// Reject rather than accept/echo fields outside the v2 projection.
+	raw, rawErr := json.Marshal(env.Config)
+	projected, projectedErr := json.Marshal(sharedConfigForPeer(env.Config))
+	if rawErr != nil || projectedErr != nil || !bytes.Equal(raw, projected) {
+		return Config{}, false, errHAConflict
+	}
+	current, target := haDigest(local), haDigest(env.Config)
+	if !validHADigest(env.BaseDigest) || !validHADigest(env.TargetDigest) || target != env.TargetDigest {
+		return Config{}, false, errHAConflict
+	}
+	if current == target {
+		return local, false, nil
+	}
+	if current != env.BaseDigest {
+		return Config{}, false, errHAConflict
+	}
+	// Site membership changes need local staging on both nodes; never copy NIC,
+	// certificates or bind addresses as a side effect of a policy update.
+	names := make(map[string]bool, len(local.Sites))
+	for _, site := range local.Sites {
+		names[site.Name] = true
+	}
+	if len(local.Sites) != len(env.Config.Sites) {
+		return Config{}, false, errHAConflict
+	}
+	for _, site := range env.Config.Sites {
+		if !names[site.Name] {
+			return Config{}, false, errHAConflict
+		}
+		delete(names, site.Name)
+	}
+	merged := mergePeerConfig(local, env.Config)
+	if haDigest(merged) != target {
+		return Config{}, false, errHAConflict
+	}
+	return merged, true, nil
+}
+
+// Only a configured primary may send. Seed CAS from the pre-Apply shared
+// digest. A manual retry uses the retained base; after restart, it cannot
+// blindly overwrite a divergent peer (manual baseline reconciliation required).
+// Remote policy publication is intentionally held until a separately approved
+// peer transaction has durable provenance and recovery on both nodes.
+func (h *haEngine) pushConfig(cfg Config, previous ...Config) bool {
+	return false
+}
+
+type haSyncReceipt struct {
+	Digest        string `json:"digest"`
+	TransactionID string `json:"transaction_id,omitempty"`
+	Idempotent    bool   `json:"idempotent,omitempty"`
 }
 
 func (h *haEngine) sendSyncJob(job haSyncJob) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut,
-		trimSlash(job.peerURL)+"/api/ha/peer-config", bytes.NewReader(job.body))
-	if err != nil {
-		h.recordSync("error: "+err.Error(), true)
-		return
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+job.peerToken)
-	req.Header.Set("X-WAF-HA-Sync", "v1")
-	resp, err := h.client.Do(req)
-	if err != nil {
-		h.recordSync("error: "+err.Error(), true)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		h.recordSync(fmt.Sprintf("peer http %d", resp.StatusCode), true)
-		return
-	}
-	h.recordSync("ok "+time.Now().Format("15:04:05"), false)
+	// Retain the original test seam without permitting network dispatch.
+	// No job has approved durable publication authority in this candidate.
 }
 
-func (h *haEngine) recordSync(text string, isErr bool) {
-	h.mu.Lock()
-	h.state.LastSync = text
-	if isErr {
-		h.state.LastError = text
-	} else {
-		h.state.LastError = ""
+type haSyncRecord struct {
+	TransactionID string    `json:"transaction_id"`
+	BaseDigest    string    `json:"base_digest"`
+	TargetDigest  string    `json:"target_digest"`
+	OriginAuthor  string    `json:"origin_author,omitempty"`
+	OriginMethod  string    `json:"origin_method,omitempty"`
+	State         string    `json:"state"`
+	LastError     string    `json:"last_error,omitempty"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (h *haEngine) configurePersistence(configPath string) error {
+	if strings.TrimSpace(configPath) == "" {
+		return nil
 	}
-	h.mu.Unlock()
-	if isErr {
-		h.notify.push(notifySync, "warn", "Config sync failed", text, "ha_sync_err", "", nil)
-		h.log.Warn("ha config sync failed", "detail", text)
-	} else {
-		h.notify.push(notifySync, "info", "Config synced to peer", text, "", "", nil)
+	// This format was not approved. Observe existence only; never parse,
+	// create, migrate, overwrite, delete or trust a prior receipt file.
+	_, err := os.Lstat(configPath + ".ha-sync.json")
+	if os.IsNotExist(err) {
+		return nil
 	}
+	if err != nil {
+		return errors.New("unapproved HA receipt path cannot be observed")
+	}
+	return errors.New("unapproved HA receipt evidence present; preserve for offline reconciliation")
+}
+
+func (h *haEngine) lookupReceipt(txID string) (haSyncRecord, bool) {
+	return haSyncRecord{}, false
+}
+
+func (h *haEngine) recordReceipt(rec haSyncRecord) error {
+	return errors.New("HA receipt persistence not authorized")
 }
 
 func trimSlash(s string) string {

@@ -1,0 +1,50 @@
+{
+  "schema": "waf.e073.implementation-first.v1",
+  "input_worktree_sha256": "bce945493d45b1b52cbaa37699a7c830a98352729c9c1b0bd1ccb6cc6f18d1c7",
+  "numbered_ancestor": "R33",
+  "original_scope": "支援 OS／架構／元件版本矩陣、修補時限、EOL、release notes、漏洞通報流程",
+  "original_dependencies": "E07.1、E07.2",
+  "original_acceptance": "由維護者批准時限與責任；至少演練一次漏洞修補至簽署發布／回復流程；不虛構 SLA、合規認證或外部審查結果",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "delivery_status": "POLICY_ASSETS_DELIVERED",
+  "tests": "NOT_RUN",
+  "build": "NOT_RUN",
+  "scans": "NOT_RUN",
+  "signing": "NOT_RUN",
+  "release_rehearsal": "NOT_RUN",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "platform_candidates": 14,
+  "platforms": 7,
+  "component_candidates": 9,
+  "rehearsal_rows": 9,
+  "approved_support_rows": 0,
+  "approved_sla_values": 0,
+  "approved_maintainer_roles": 0,
+  "authorization_to_execute": false,
+  "authorization_to_release": false,
+  "product_code_changed": false,
+  "dependency_acceptance": {
+    "E07.1": "PARTIAL",
+    "E07.2": "PARTIAL"
+  },
+  "fleet_decision": {
+    "scope": "SCOPE_RETAINED_BY_USER",
+    "status": "PLANNED",
+    "implementation": "NOT_STARTED",
+    "implementation_authorization": false,
+    "decision_sha256": "7e39b2ec91489512d47effb1d97a49d29b6e8cbbad61a5e6a98aad1221f5299d"
+  },
+  "ledger": {
+    "partial": 35,
+    "planned": 2,
+    "accepted": 0
+  },
+  "remaining": "Owner approval, exact actual platform/component/lifecycle review, trust, complete dependencies and actual patch-to-signed-release/recovery rehearsal OPEN. All prior obligations preserved.",
+  "formal_accepted": false,
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false
+}

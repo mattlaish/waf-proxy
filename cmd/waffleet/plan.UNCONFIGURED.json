@@ -1,0 +1,16 @@
+{
+  "schema": "waf.fleet.plan.v1",
+  "batch_size": 1,
+  "nodes": [
+    {
+      "id": "node-a",
+      "origin": "https://node-a.example.invalid",
+      "leaf_sha256": "UNCONFIGURED",
+      "token_file": "/private/node-a.token",
+      "expected_version": "UNCONFIGURED",
+      "expected_commit": "UNCONFIGURED",
+      "expected_config_sha256": "UNCONFIGURED",
+      "expected_policy_sha256": "UNCONFIGURED"
+    }
+  ]
+}
