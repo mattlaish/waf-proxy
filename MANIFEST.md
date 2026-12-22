@@ -1,3 +1,4 @@
+> 2026-12-22: In-process two-node HA publication test added (`core_ha_two_node_test.go`): two real nodes over real TLS publish a reviewed change end to end. Finding: each change is dispatched once with no automatic retry. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
 > 2026-12-22: HA lane 8. Upload scanning is allowed on HA with typed peer transactions. Each node scans with its own ClamAV; only the reviewed per-site upload policy replicates, and in-flight uploads on a failed node must be retried. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
 > 2026-12-22: HA lane 7. Reviewed timeout and passive-discovery changes now replicate to the HA peer (durable ingress stays standalone-only). See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
 

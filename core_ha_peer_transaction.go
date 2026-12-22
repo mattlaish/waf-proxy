@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -1413,10 +1414,15 @@ func (a *adminServer) handleHAPeerTransaction(w http.ResponseWriter, r *http.Req
 
 // Outbound HTTPS uses normal CA/hostname verification AND a configured leaf
 // pin before credentials are transmitted. No redirect, proxy, or arbitrary URL.
+// haPeerTestRoots is nil in production (system roots). Only in-process
+// two-node tests set it, so a test CA can be verified; the leaf pin and
+// hostname checks still apply.
+var haPeerTestRoots *x509.CertPool
+
 func haPeerClient(c HAConfig) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, VerifyConnection: func(cs tls.ConnectionState) error {
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: haPeerTestRoots, VerifyConnection: func(cs tls.ConnectionState) error {
 		if len(cs.VerifiedChains) == 0 || len(cs.PeerCertificates) == 0 {
 			return errHAPeerState
 		}

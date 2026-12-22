@@ -41,8 +41,17 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - The receiver holds and drains upload admission for affected sites before applying a mode change, as the primary does. If the apply or the readback fails, admission stays held (fail closed).
 - Tests (`core_ha_peer_upload_test.go`): HA upload scanning allowed only with typed peer transactions; lane selection (mixed changes and local scanner boundary changes refused); receiver exact apply, drift refusal, local-boundary refusal and implicit-reset refusal; lane-8 row shape and lane-1 rows carrying upload policy refused; sender/receiver page equality. There is no live two-node test and no test of the receiver drain under load.
 
+**In-process two-node publication test (implemented)**
+- `core_ha_two_node_test.go` runs two real nodes in one process. Each node has its own config directory, review journal, durable audit and real runtime. The secondary's admin handler is served over real TLS. The primary publishes a reviewed page-policy change through the shipping login, policy-review and decision routes, and its real peer client sends it with the leaf pin enforced.
+- Covered: the change reaches the secondary and is persisted there; the primary records `confirmed` and both nodes record the durable audit trail (`ha_peer.intent`, `ha_peer.applied`, `ha_peer.confirmed`); the secondary's node-local settings are untouched; both nodes end on the same shared digest; a repeat dispatch is idempotent; a second change chains from the new base. Refusals: a wrong certificate pin never sends anything, and a secondary that has drifted refuses while the primary does not claim success.
+- Production change: one test-only hook, `haPeerTestRoots` (nil in production, which means system roots), so the test CA can be verified. The leaf pin and hostname checks still apply.
+- Findings from the test:
+  - Each reviewed change is dispatched exactly once. If that attempt fails (peer unreachable, or the journal lock is momentarily busy), the transaction stays unresolved until an administrator uses the manual resume route. There is no automatic retry. Whether to add bounded automatic retry is an owner decision.
+  - Rules-file paths are part of the shared state the nodes compare, so both nodes must load rules from the same path.
+- Not covered: lanes 2–8 over the wire (they have single-node receiver tests), a node crash mid-transaction, and a real network partition.
+
 **Further code (large design items, not started here)**
-- F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes cover only existing-site page and named policy tuning today, and there is no in-process two-node publication test (the peer client trusts system roots only).
+- F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist; only lane 1 (page policy) is covered by the in-process two-node test below.
 - A C2: per-handler resource and side-effect authorization for scoped reviewers. The route matrix proves who can reach each route, not what the handler then touches.
 - A C3/C4/C5: complete crash reconciliation across stores, hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
 

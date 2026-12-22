@@ -1,3 +1,9 @@
+# Two-node HA publication test (2026-12-22 Asia/Taipei)
+
+`core_ha_two_node_test.go` runs a real primary and a real secondary in one process over real TLS. The primary publishes a reviewed page-policy change through the shipping routes and its real peer client, with the certificate pin enforced. The secondary applies and persists the change, both nodes write the durable audit trail, and the primary records `confirmed`. Refusal cases: a wrong pin, and a drifted secondary. Only production change: a test-only root-CA hook that is nil in production. Finding: each change is dispatched once; a failed attempt waits for a manual admin resume, with no automatic retry (owner decision). Lanes 2–8 are not yet exercised over the wire. All packages, real-Coraza and race pass.
+
+---
+
 # HA lane 8: upload scanning, simple model (2026-12-22 Asia/Taipei)
 
 Owner asked for the simple model. Local upload scanning is now allowed on an HA node with typed peer transactions. Each node scans with its own ClamAV under its own local boundary (never replicated), and only each site's reviewed upload policy replicates, through new peer lane 8 (`core_ha_peer_upload.go`). The receiver drains upload admission before applying and stays held if the apply fails. In-flight uploads on a failed node are lost and must be retried; quarantine is per node. Tests in `core_ha_peer_upload_test.go`; all 18 packages, real-Coraza and HA race pass. There is no live two-node test. F remains PARTIAL.
