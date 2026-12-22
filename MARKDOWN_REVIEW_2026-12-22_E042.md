@@ -8,6 +8,7 @@ New E04.2 documents written and reviewed in this change. Earlier unreviewed impo
 - `CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`
 - `CORE_A_ROUTE_AUTHORIZATION_MATRIX.md` (generated)
 - `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`
+- `CORE_A_C2_OPERATION_CATALOGUE.md` (generated)
 - `qualification/e04.2/RECOVERY_TARGETS.md` (owner decision record, approved 2026-12-22)
 
 <!-- documentation-review: 2026-12-22; classification: E04.2 new documents; current-authority: DOCUMENTATION_INDEX.md -->

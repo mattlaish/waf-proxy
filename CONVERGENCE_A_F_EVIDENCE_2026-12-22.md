@@ -54,7 +54,7 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 
 **Further code (large design items, not started here)**
 - F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist and all are covered by the in-process two-node tests below.
-- A C2: per-handler resource and side-effect authorization for scoped reviewers. The route matrix proves who can reach each route, not what the handler then touches.
+- A C2: site resource authorization for scoped identities and the operation catalogue are now tested (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). Open: six console actions the server refuses for every caller (owner decision), and a side-effect review of each global handler.
 - A C3/C4/C5: complete crash reconciliation across stores, hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
 
 <!-- documentation-review: 2026-12-22; classification: Convergence A–F evidence summary; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,9 @@
+# A C2: scoped resource authorization and operation catalogue (2026-12-22 Asia/Taipei)
+
+New tests `core_c2_scoped_boundary_test.go` and `core_c2_operation_catalogue_test.go`, run against a real two-site runtime over real TLS with enterprise scope enforcement. A reviewer scoped to site `a` gets 403 (authenticated, scope refused) on every global route, and 200 for site `a` / 403 for site `b` on every scoped action with fully valid requests. A mutation check confirms the test catches a removed grant check. The generated catalogue `CORE_A_C2_OPERATION_CATALOGUE.md` lists all 198 routes with role, scope, fence status and console exposure, and fails if the console offers a newly fenced route. Open for the owner: six console actions are refused by the server for every caller (crawl, sitemap clear, learn clear, AI test, AI unblock, notification apply). C2 stays OPEN until that decision and a side-effect review of global handlers.
+
+---
+
 # HA lanes 2–8 over the wire (2026-12-22 Asia/Taipei)
 
 `core_ha_two_node_lanes_test.go` sends each of peer lanes 2–8 between two real nodes over real TLS through the shipping routes, so every lane now has an end-to-end test. For each lane it checks lane selection, the exact change applied on the secondary, nothing node-local changed, matching digests, and audit on both nodes; for lane 8 it also checks that admission paused and resumed on both nodes. The fixture gained a real backend with a TCP monitor (rule rollouts require one) and an admin account (routing, topology, rules and upload changes need one). Finding for the owner: a node that starts with a locally configured upload OFF policy stays held, and a reviewed change cannot take that hold. Remaining roadmap order: A C2, then A C3–C5, then store replication.
