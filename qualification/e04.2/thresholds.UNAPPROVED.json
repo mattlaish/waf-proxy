@@ -1,0 +1,80 @@
+{
+  "format": "waf-e042-thresholds-v1",
+  "status": "UNAPPROVED",
+  "note": "Each drill object is passed to wafdrill analyze --thresholds on its own. Null keeps the metric NOT_APPROVED.",
+  "drills": {
+    "D1": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    },
+    "D2": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    },
+    "D3": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    },
+    "D4": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    },
+    "D5": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    },
+    "D6": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    },
+    "D7": {
+      "max_interruption_ms": null,
+      "max_normal_loss": null,
+      "max_duplicate_receipts": null,
+      "max_event_loss": null,
+      "max_duplicate_events": null,
+      "max_session_resets": null,
+      "max_dual_serving_seconds": null,
+      "max_attack_leaks": null
+    }
+  },
+  "restore": {
+    "required_verdict": "RESTORED_EXACT"
+  }
+}

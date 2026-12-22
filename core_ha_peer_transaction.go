@@ -45,6 +45,10 @@ type haPeerPage struct {
 	Topology     *haPeerTopology     `json:"topology,omitempty"`
 	RuleVersion  *siteRuleVersion    `json:"rule_version,omitempty"`
 	RulesSHA     string              `json:"rules_sha256,omitempty"`
+	// Lane 7 only, first row: reviewed shared runtime settings.
+	Runtime *haPeerRuntime `json:"runtime,omitempty"`
+	// Lane 8 only, every row: the site's reviewed upload scanning policy.
+	Upload *haPeerUpload `json:"upload,omitempty"`
 }
 
 type haPeerProof struct {
@@ -218,6 +222,12 @@ func haPeerPolicyVersion(before, after Config) int {
 	if haPeerTopologyOnly(before, after) {
 		return 6
 	}
+	if haPeerRuntimeOnly(before, after) {
+		return haPeerRuntimeVersion
+	}
+	if haPeerUploadOnly(before, after) {
+		return haPeerUploadVersion
+	}
 	if !haPeerLaneConfig(before.HA) || before.HA != after.HA ||
 		len(before.Sites) == 0 || len(before.Sites) > 128 || len(before.Sites) != len(after.Sites) {
 		return 0
@@ -256,6 +266,16 @@ func haPeerPolicyVersion(before, after Config) int {
 func haPeerPolicyOnly(before, after Config) bool { return haPeerPolicyVersion(before, after) != 0 }
 func haPeerPagesFor(c Config, version int) []haPeerPage {
 	out := haPeerPages(c)
+	if version == haPeerUploadVersion {
+		for i := range out {
+			out[i].Upload = haPeerUploadOfSite(c.Sites[i])
+		}
+		return out
+	}
+	if version == haPeerRuntimeVersion && len(out) > 0 {
+		out[0].Runtime = haPeerRuntimeOf(c)
+		return out
+	}
 	if version == 6 && len(out) > 0 {
 		out[0].Topology = haPeerTopologyProjection(reviewedTopology(c))
 		return out
@@ -291,6 +311,25 @@ func haPeerPagesFor(c Config, version int) []haPeerPage {
 }
 func haPeerProjectionPagesFor(raw []byte, version int) ([]haPeerPage, error) {
 	out, err := haPeerProjectionPages(raw)
+	if err == nil && version == haPeerUploadVersion {
+		var p reviewPolicySet
+		if json.Unmarshal(raw, &p) != nil || len(p.Sites) != len(out) {
+			return nil, errHAPeerState
+		}
+		for i := range out {
+			out[i].Upload = &haPeerUpload{Policy: p.Sites[i].UploadPolicy}
+		}
+		return out, nil
+	}
+	if err == nil && version == haPeerRuntimeVersion {
+		var p reviewPolicySet
+		if json.Unmarshal(raw, &p) != nil || len(out) == 0 || p.RuntimeSettings == nil {
+			return nil, errHAPeerState
+		}
+		v := p.RuntimeSettings
+		out[0].Runtime = &haPeerRuntime{v.ReadTimeoutSec, v.IdleTimeoutSec, v.BackendTimeoutSec, v.PassiveDiscoveryEnabled}
+		return out, nil
+	}
 	if err == nil && version == 6 {
 		var p reviewPolicySet
 		if json.Unmarshal(raw, &p) != nil || len(out) == 0 {
@@ -358,6 +397,9 @@ func haPeerContext(rt *runtimeState, version int) string {
 		return ""
 	}
 	c := sharedConfigForPeer(rt.cfg)
+	if version == haPeerRuntimeVersion {
+		haPeerSetRuntime(&c, haPeerRuntime{}) // pinned by the exact v7 base/target projection
+	}
 	if version == 6 {
 		c.Nodes, c.Pools = nil, nil // pinned by the exact v6 base/target projection
 	}
@@ -397,6 +439,9 @@ func haPeerContext(rt *runtimeState, version int) string {
 		if version == 2 {
 			s.EngineMode = ""
 		}
+		if version == haPeerUploadVersion {
+			s.UploadPolicy = nil // pinned by the exact v8 base/target projection
+		}
 		s.TLSLeafSHA256 = "" // deliberately node-local, like TLS paths and bind addresses
 	}
 	return haPeerHash(struct {
@@ -423,7 +468,7 @@ func haPeerMethod(actor string) string {
 	return ""
 }
 func (p haPeerProof) valid() bool {
-	if (p.Version < 1 || p.Version > 6) || !validDeliveryEventID(p.ID) || !validDeliveryEventID(p.Source) ||
+	if (p.Version < 1 || p.Version > haPeerMaxVersion) || !validDeliveryEventID(p.ID) || !validDeliveryEventID(p.Source) ||
 		!validDeliveryEventID(p.Target) || p.Source == p.Target || p.Method == "" ||
 		p.Method != haPeerMethod(p.Author) || p.Method != haPeerMethod(p.Reviewer) ||
 		len(p.Author) > 256 || len(p.Reviewer) > 256 || p.BaseDigest == p.TargetDigest {
@@ -450,6 +495,26 @@ func haPeerValidPages(p haPeerProof, pages []haPeerPage) bool {
 	}
 	seen := map[string]bool{}
 	for i, row := range pages {
+		if p.Version == haPeerUploadVersion {
+			if !haPeerValidUploadRow(row) || !scopeName(row.Site) || seen[row.Site] {
+				return false
+			}
+			seen[row.Site] = true
+			continue
+		}
+		if row.Upload != nil {
+			return false
+		}
+		if p.Version == haPeerRuntimeVersion {
+			if !haPeerValidRuntimeRow(i, row) || !scopeName(row.Site) || seen[row.Site] {
+				return false
+			}
+			seen[row.Site] = true
+			continue
+		}
+		if row.Runtime != nil {
+			return false
+		}
 		if p.Version != 4 && row.Routing != nil || p.Version != 5 && (row.RuleVersion != nil || row.RulesSHA != "") || p.Version != 6 && row.Topology != nil {
 			return false
 		}
@@ -1012,6 +1077,10 @@ func (a *adminServer) handleHAPeerTransactionStatus(w http.ResponseWriter, r *ht
 			version = 5
 		case "6":
 			version = 6
+		case "7":
+			version = haPeerRuntimeVersion
+		case "8":
+			version = haPeerUploadVersion
 		}
 	}
 	if e != nil || (version == 1 && len(q) != 1) || (version != 1 && len(q) != 2) || len(q["transaction_id"]) != 1 || !validDeliveryEventID(id) {
@@ -1078,6 +1147,9 @@ func haPeerCandidate(rt *runtimeState, m haPeerMessage) (Config, error) {
 		if m.Proof.Version == 5 {
 			c.Sites[i].RuleVersion = row.RuleVersion
 		}
+		if m.Proof.Version == haPeerUploadVersion {
+			c.Sites[i].UploadPolicy = row.Upload.Policy
+		}
 	}
 	if m.Proof.Version == 2 {
 		c.EngineMode = *m.Pages[0].GlobalMode
@@ -1091,6 +1163,9 @@ func haPeerCandidate(rt *runtimeState, m haPeerMessage) (Config, error) {
 	}
 	if m.Proof.Version == 6 && !haPeerApplyTopology(rt.cfg, &c, m.Pages[0].Topology) {
 		return Config{}, errHAConflict
+	}
+	if m.Proof.Version == haPeerRuntimeVersion {
+		haPeerSetRuntime(&c, *m.Pages[0].Runtime)
 	}
 	targetPages := haPeerPagesFor(c, m.Proof.Version)
 	if m.Proof.Version == 5 {
@@ -1258,14 +1333,29 @@ func (a *adminServer) handleHAPeerTransaction(w http.ResponseWriter, r *http.Req
 			http.Error(w, "peer predecessor changed", 409)
 			return
 		}
+		// An upload mode change quiesces the affected sites on this node too,
+		// exactly as on the primary. Nothing is written before the drain, so a
+		// busy refusal is safely retried by the sender.
+		uploadDrains, e := s.holdUploadModeChanges(rt.cfg, c)
+		if e != nil {
+			http.Error(w, "peer upload admission busy", 503)
+			return
+		}
+		if !waitUploadDrains(r.Context(), uploadDrains) {
+			releaseUploadDrains(uploadDrains)
+			http.Error(w, "peer upload drain incomplete", 503)
+			return
+		}
 		event, e := newDeliveryEventID()
 		if e != nil {
+			releaseUploadDrains(uploadDrains)
 			http.Error(w, "peer intent unavailable", 503)
 			return
 		}
 		attempt := haPeerAttempt{ReservationSHA: rec.ReservationSHA, OriginOutcomeSHA: m.OriginOutcomeSHA, AuditEventID: event, At: time.Now().UTC()}
 		digest, e := j.peerWrite(id, "attempt", attempt, haPeerMaxRecord)
 		if e != nil {
+			releaseUploadDrains(uploadDrains)
 			http.Error(w, "peer attempt uncertain", 503)
 			return
 		}
@@ -1273,11 +1363,13 @@ func (a *adminServer) handleHAPeerTransaction(w http.ResponseWriter, r *http.Req
 		intentDetail := haPeerAuditDetail(rec)
 		intent := a.audit.addCapacityEntry(haPeerAuditActor(m.Proof), "ha_peer.intent", intentDetail, event, nil, capacity)
 		if !intent.Durable || intent.Truncated || intent.EventID != event || intent.Detail != intentDetail || !j.confirmHAPeerRecord(rec) {
+			releaseUploadDrains(uploadDrains)
 			http.Error(w, "peer intent audit uncertain", 503)
 			return
 		}
 		rt.haAdmissionCommitted.Store(false)
 		if s.applyHAPeerReviewedLocked(c) != nil {
+			// Upload admission stays held (fail closed) until reconciled.
 			http.Error(w, "peer apply uncertain", 503)
 			return
 		}
@@ -1287,6 +1379,7 @@ func (a *adminServer) handleHAPeerTransaction(w http.ResponseWriter, r *http.Req
 			http.Error(w, "peer target readback uncertain", 503)
 			return
 		}
+		releaseUploadDrains(uploadDrains)
 	}
 	if a.audit == nil {
 		http.Error(w, "peer terminal unavailable", 503)
@@ -1349,7 +1442,7 @@ func haPeerRequest(ctx context.Context, client *http.Client, c HAConfig, method,
 		return out, e
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != 200 || decodeHAReply(resp.Body, &out) != nil || (out.Version < 1 || out.Version > 6) ||
+	if resp.StatusCode != 200 || decodeHAReply(resp.Body, &out) != nil || (out.Version < 1 || out.Version > haPeerMaxVersion) ||
 		out.Role != "secondary" || out.Source != c.NodeID || out.Target != c.PeerNodeID ||
 		!validHADigest(out.CurrentDigest) {
 		return haPeerAck{}, errHAPeerState

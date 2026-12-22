@@ -136,7 +136,14 @@ func TestOWISnapshotThreePagesDeltaAndTamper(t *testing.T) {
 	if delta.SyncMode != "INCREMENTAL" || len(delta.Records) == 0 {
 		t.Fatalf("expected non-empty delta %#v", delta)
 	}
-	tampered := final[:len(final)-1] + "A"
+	// Change a middle character (the last base64 character may carry only
+	// padding bits, and may already be the replacement character).
+	mid := len(final) / 2
+	repl := byte('A')
+	if final[mid] == repl {
+		repl = 'B'
+	}
+	tampered := final[:mid] + string(repl) + final[mid+1:]
 	if code, _, _ := owiRequest(t, h, token, http.MethodGet, owiBasePath+"/assets?limit=2&cursor="+tampered); code != 400 {
 		t.Fatalf("tampered cursor=%d", code)
 	}

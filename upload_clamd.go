@@ -78,8 +78,11 @@ func validateUploadScanning(c Config) error {
 	if p.DurableQuarantine && !p.Quarantine {
 		return errors.New("durable quarantine requires explicitly enabled quarantine")
 	}
-	if c.HA.Enabled || !nativeLifecycleAllowed(c) {
-		return errors.New("upload scanning requires standalone native listeners")
+	// HA pairs may scan uploads when they use typed peer transactions: each
+	// node keeps its own scanner and boundary; only per-site policy replicates
+	// (HA peer lane 8).
+	if (c.HA.Enabled && !haPeerLaneConfig(c.HA)) || !nativeLifecycleAllowed(c) {
+		return errors.New("upload scanning requires native listeners and, on HA, typed peer transactions")
 	}
 	// Preserve dedicated numeric listener restriction for every protected site.
 	ports := make(map[uint64]int)

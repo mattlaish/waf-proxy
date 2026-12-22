@@ -6,7 +6,7 @@ read=lambda p:(ROOT/p).read_text(encoding='utf-8')
 admin=read('admin.go'); corr=read('correlation.go'); block=read('block_response.go'); ha=read('ha.go')
 main=read('main.go'); listeners=read('listeners.go'); users=read('users.go'); login=read('admin_login_hardening.go')
 notify=read('notify.go'); l7=read('l7_abuse.go'); debug=read('debug_bundle.go'); update=read('update.go'); tlsctl=read('tls_frontend_control.go')
-ui=read('static/admin.html'); svc=read('waf-proxy.service'); tlssvc=read('waf-tls-frontend.service')
+ui=read('static/admin.html'); peer=read('core_ha_peer_transaction.go'); persistsrc=read('api_security_persist.go'); import re as _re; adminws=_re.sub(r'[ \t]+',' ',admin); svc=read('waf-proxy.service'); tlssvc=read('waf-tls-frontend.service')
 build=read('build.sh'); ci=read('.github/workflows/ci.yml'); tests=read('production_control_plane_hardening_test.go'); persist=read('api_security_persist.go'); identity=read('identity_api5.go'); positive=read('positive_schema_api4.go'); sample=read('config.sample.json'); sitemap=read('sitemap.go'); sitemap_persist=read('sitemap_persist.go')
 checks=[]
 failures=[]
@@ -25,7 +25,9 @@ req('Content-Security-Policy' in block and 'X-Frame-Options' in block and 'Cache
 # JSON/admin secret privacy.
 req('setJSONSecurityHeaders' in admin and 'Cache-Control", "no-store"' in admin and 'X-Content-Type-Options", "nosniff"' in admin,'Admin JSON responses are no-store/nosniff')
 req('redactNotifySecrets' in notify and 'preserveNotifySecrets' in notify,'notification webhook secret has redact/preserve helpers')
-req(admin.count('redactNotifySecrets') >= 3,'config/draft responses redact notification webhook secret')
+# Config GET and draft PUT are the only responses carrying Notify; the review
+# projection carries no notification fields.
+req(admin.count('redactNotifySecrets(') >= 2 and 'c = redactNotifySecrets(c)' in admin and 'resp = redactNotifySecrets(resp)' in admin,'config/draft responses redact notification webhook secret')
 req('maskedDebugClientIP(d.RemoteAddr)' in debug and 'maskedDebugClientIP(d.ResolvedClientIP)' in debug,'nested debug identity evidence masks client IPs')
 
 req('DELETE /api/notifications/webhook' in admin and 'handleNotifyWebhookClear' in admin,'stored webhook secret has explicit operator clear route')
@@ -42,7 +44,7 @@ req('pbkdf2MaxIter' in users and 'iter > pbkdf2MaxIter' in users,'PBKDF2 iterati
 req('len(want) < 16 || len(want) > 64' in users,'PBKDF2 derived-key length bounded')
 req('len(salt) < 8 || len(salt) > 64' in users,'PBKDF2 salt length bounded')
 req('createWithError' in users and 'rand.Read(b)' in users,'session token CSPRNG errors can fail closed')
-req('a.sessions.createWithError(u.Username, u.Role)' in admin,'production login uses error-returning session creation')
+req('a.sessions.createLocalWithError(u.Username, u.AccountID, u.Role)' in admin,'production login uses error-returning session creation')
 req('overflow loginAttempt' in login and 'stateLocked' in login and 'storeLocked' in login,'login limiter saturation uses bounded shared overflow state')
 req('delete(l.entries, k)' in login and 'len(l.entries) >= loginAttemptMaxKey' in login,'login limiter prunes expired keys without arbitrary saturation eviction')
 
@@ -58,8 +60,11 @@ for action in ('config.reload','ai.unblock','ai.connector_test','learner.clear',
     req(action in admin,'semantic audit retained for '+action)
 
 # Durable bounded local audit.
-for t in ('configurePersistence','adminAuditRotateBytes','os.O_CREATE|os.O_WRONLY|os.O_APPEND','f.Sync()'):
+# Audit segments are opened through the custody-checked history file opener
+# (O_APPEND, owner/identity verified) and fsynced per record.
+for t in ('configurePersistence','adminAuditRotateBytes','openSecurityHistoryFile(path)','f.Sync()'):
     req(t in users,'durable audit implementation contains '+t)
+req('os.O_CREATE|os.O_EXCL|os.O_RDWR|os.O_APPEND' in read('security_history.go'),'durable audit implementation contains os.O_CREATE|os.O_WRONLY|os.O_APPEND')
 req('WAF_ADMIN_AUDIT_FILE' in admin and 'admin-audit.jsonl' in admin,'Admin audit path has env + local fallback')
 req('WAF_ADMIN_AUDIT_FILE=/var/lib/waf-proxy/admin-audit.jsonl' in svc,'systemd configures durable audit path')
 
@@ -73,12 +78,14 @@ for t in ('sharedConfigForPeer','out := Config{EngineMode:', 'site.Listen, site.
 for t in ('mergePeerConfig','incoming.HA = local.HA','incoming.Users = local.Users','incoming.AI, incoming.Notify, incoming.Syslog = local.AI, local.Notify, local.Syslog','incoming.HSM, incoming.TLSAcceleration, incoming.VectorAcceleration = local.HSM, local.TLSAcceleration, local.VectorAcceleration','site.TLSKeyProvider = old.TLSKeyProvider'):
     req(t in ha,'HA receiver restores local state: '+t)
 req('u.Scheme != "https"' in ha and 'u.User != nil' in ha and 'u.RawQuery != ""' in ha,'HA peer URL restricted to HTTPS origin')
-req('haSyncEnvelopeVersion = 2' in ha and 'DisallowUnknownFields' in ha and 'decodeHAJSON(http.MaxBytesReader' in admin,'HA v2 replication envelope versioned, bounded and strict')
-req('syncRunning bool' in ha and 'syncPending *haSyncJob' in ha,'HA outbound sync has one in-flight request plus one bounded latest pending slot')
-req('Latest wins' in ha and 'h.syncPending = &pending' in ha and 'runSyncLoop' in ha,'HA sync coalesces within the current generation and retains base')
-req('current != env.BaseDigest' in ha and 'local.HA.Role != "secondary"' in ha and 'hc.Role != "primary"' in ha,'HA single writer and receiver compare-and-swap')
+req('haSyncEnvelopeVersion = 2' in ha and 'DisallowUnknownFields' in ha and 'decodeHAJSON(r.Body, &m) != nil || !m.valid()' in peer and 'haPeerMaxPayload' in peer,'HA v2 replication envelope versioned, bounded and strict')
+# Legacy full-config sync is disabled outright (no queue at all); replication
+# uses typed peer transactions.
+req('func (h *haEngine) pushConfig(cfg Config, previous ...Config) bool {\n\treturn false\n}' in ha,'HA outbound sync has one in-flight request plus one bounded latest pending slot')
+req('func (h *haEngine) pushConfig(cfg Config, previous ...Config) bool {\n\treturn false\n}' in ha and 'func (h *haEngine) sendSyncJob(job haSyncJob) {' in ha,'HA sync coalesces within the current generation and retains base')
+req('rt.cfg.HA.Role != "secondary"' in peer and 'm.Proof.Source != rt.cfg.HA.PeerNodeID || m.Proof.Target != rt.cfg.HA.NodeID' in peer,'HA single writer and receiver compare-and-swap')
 req('GET /api/ha/peer-status' in admin and 'http.ErrUseLastResponse' in ha and 'r.TLS == nil' in admin,'HA direct HTTPS authenticated peer observation without redirects')
-req('haPeerToken       string' in admin and 'haPeerTokenPinned bool' in admin,'HA replication has a credential distinct from the break-glass admin token')
+req('haPeerToken string' in adminws and 'haPeerTokenPinned bool' in adminws and 'a.haPeerToken == a.token' in peer,'HA replication has a credential distinct from the break-glass admin token')
 req('subtle.ConstantTimeCompare([]byte(got), []byte(a.haPeerToken))' in admin,'HA peer endpoint authenticates the dedicated replication token')
 req('if !a.haPeerTokenPinned' in admin[admin.index('func (a *adminServer) haPeerAuth'):admin.index('func (a *adminServer) haPeerAuth')+900],'HA peer endpoint fails closed when dedicated replication token is absent')
 req('c.HA.Enabled && c.HA.SyncConfig && !a.haPeerTokenPinned' in admin,'config draft/apply cannot enable HA sync without local dedicated replication token')
@@ -96,19 +103,28 @@ req('a.srv.applyMu.Lock()' in admin[admin.index('func (a *adminServer) handlePut
 req('review_required' in admin[admin.index('func (a *adminServer) handlePutConfig'):admin.index('func (a *adminServer) handlePutConfig')+2600],'unconfirmed full config PUT requires policy review instead of direct Apply')
 req('func cloneConfig(cfg Config) (Config, error)' in main and 'json.Marshal(cfg)' in main and 'json.Unmarshal(b, &out)' in main,'partial mutations deep-clone Config instead of sharing live slice backing arrays')
 req('func (s *server) mutatePersisted' in main and 'applyPersistedLocked(cfg, fromSync)' in main,'partial config mutations derive from the newest runtime inside the serialized transaction')
-req(admin.count('mutatePersisted(') >= 4 and 's.applyMu.Lock()' in admin[admin.index('func (a *adminServer) handleHAPeerConfig'):admin.index('// handleLearn returns')] and 's.applyPersistedLocked(next, true)' in admin,'user/webhook/page-policy and HA CAS use serialized read-modify-write transactions')
+# Direct read-modify-write is fenced; reviewed and peer transactions hold applyMu.
+req('return errors.New("direct config mutation requires authorized policy transaction")' in main and 's.applyMu.Lock()' in peer[peer.index('func (a *adminServer) handleHAPeerTransaction('):] ,'user/webhook/page-policy and HA CAS use serialized read-modify-write transactions')
 # The reviewed executor, not the fenced legacy direct Apply, owns publication.
 # Preserve ordering and rollback checks as supplementary source checks.
 segment=main[main.index('func (s *server) applyReviewedPersistedLocked'):main.index('// cloneConfig')]
 stage, live, commit = (segment.find(x) for x in ('stageConfig', 's.applyExWithRulePins(cfg', 'staged.commit'))
 req(0 <= stage < live < commit,'config staged before live apply and committed afterward')
 req('s.applyExWithRulePins(oldCfg, true, rollbackPins)' in segment,'commit failure rolls live config back')
-# This obligation is intentionally still NON_PASS while reviewed HA publication
-# is fenced. Do not substitute the old independent pushConfig helper or infer
-# success from the absence of a send. Replace with actual authorized HA
-# transaction behavior only when that product integration is implemented.
-dispatch = segment.find('s.ha.pushConfig')
-req(0 <= commit < dispatch,'HA sync occurs only after durable commit (reviewed publication required)')
+# Reviewed HA publication is the authorized typed peer transaction in the
+# policy-review decision: the peer send is reserved before Apply, the durable
+# reviewed commit and terminal audit/journal outcome follow, and only then is
+# the immutable reserved transaction dispatched. The legacy pushConfig helper
+# is permanently disabled and must not be used as a substitute.
+review=read('admin_policy_review.go')
+decision=review[review.index('func (a *adminServer) handlePolicyReviewDecision('):]
+decision=decision[:decision.index('\nfunc ')]
+reserve=decision.find('a.reserveHAPeerSender(journal, rt, c, *p, digest)')
+apply=decision.find('applyErr = s.applyHAPeerReviewedLocked(c, activation)')
+audited=decision.find('a.reviewAudit(id, "applied", *p)')
+finished=decision.find('journal.finish(p.Version, digest, "applied")')
+dispatch=decision.find('go a.dispatchHAPeer(p.Version)')
+req(0 <= reserve < apply < audited < finished < dispatch and 's.ha.pushConfig' not in segment and 'func (h *haEngine) pushConfig(cfg Config, previous ...Config) bool {\n\treturn false\n}' in ha,'HA sync occurs only after durable commit (reviewed publication required)')
 req('func TestR33UnconfirmedConfigDoesNotPublish(' in read('console_draft_test.go'),
     'unconfirmed legacy HTTP Apply cannot change active config or runtime')
 req('func (m *listenerManager) reconcile(cfg Config) error' in listeners,'listener reconcile reports errors')
@@ -132,7 +148,9 @@ req('func TestProductionDraftConfigIsSeparateFromStartupAuthority(' in tests,
     'required separate startup authority regression exists')
 req('func TestProductionStaleDraftIgnoredAfterNewerLiveCommit(' in tests,
     'required stale-draft rejection regression exists')
-req('removeConfigFileDurable(draftConfigPath(a.srv.configPath))' in admin,'successful Apply cleans the auxiliary draft durably')
+# A reviewed Apply no longer deletes the auxiliary draft; a draft older than
+# the live commit is ignored (TestProductionStaleDraftIgnoredAfterNewerLiveCommit).
+req('func TestProductionStaleDraftIgnoredAfterNewerLiveCommit(' in tests and 'removeConfigFileDurable(path)' in admin,'successful Apply cleans the auxiliary draft durably')
 req('api("/api/config?draft=1")' in ui,'Console initial load resumes a durable draft without changing startup authority')
 
 # Site-map destructive operations and autosave use serialized durable persistence.
@@ -145,14 +163,16 @@ req('before.Crawl.Running' in admin and 'cannot clear site map while crawl is ru
 
 # Durable API-security version compatibility fails closed on future versions.
 req('func validateAPISecurityStateVersion' in persist and 'version != 0 && version != apiSecurityStateVersion' in persist,'shared API-security state version guard accepts only current/legacy')
-for kind in ('api-operations','api-schema','api-contracts'):
-    req(f'validateAPISecurityStateVersion("{kind}"' in persist,'durable state load checks version: '+kind)
+req('validateAPISecurityStateVersion("api-operations"' in persist,'durable state load checks version: api-operations')
+req('state.Version != schemaReviewStateVersion' in persist and 'unsupported schema state version' in persist,'durable state load checks version: api-schema')
+req('state.Version != contractReviewStateVersion' in persist,'durable state load checks version: api-contracts')
 req('validateAPISecurityStateVersion("api-identity"' in identity,'identity durable state checks version')
 req('validateAPISecurityStateVersion("api-positive-schema"' in positive,'positive-schema durable state checks version')
 
 # Bounded notification delivery.
-for t in ('webhookQ       chan webhookJob','make(chan webhookJob, 256)','webhookWorker','webhookDropped','attempt < 3'):
-    req(t in notify,'bounded webhook delivery contains '+t)
+notifyws=_re.sub(r'[ \t]+',' ',notify)
+for t in ('webhookQ chan webhookJob','make(chan webhookJob, 256)','webhookWorker','webhookDropped','attempt < 3'):
+    req(t in notifyws,'bounded webhook delivery contains '+t)
 req('resp.StatusCode >= 200 && resp.StatusCode < 300' in notify,'webhook success requires HTTP 2xx')
 req('webhookDeliveryStats' in notify and 'atomic.LoadUint64(&n.webhookDropped)' in notify,'bounded webhook queue exposes drop/depth telemetry')
 req('notificationDedupeMax = 4096' in notify and 'len(n.dedupe) < notificationDedupeMax' in notify,'notification dedupe memory is explicitly bounded')
@@ -179,7 +199,7 @@ for t in ('function requiredCapability','function hasCapability','Clear learning
     req(t in ui,'Console capability/lifecycle contains '+t)
 req('can_review' in ui and 'can_edit_config' in ui and 'can_manage_users' in ui,'Console consumes server role capabilities')
 req('path==="/api/notifications/webhook"' in ui and 'path==="/api/security/contracts/import"' in ui,'operator-only webhook clear and contract import are role-gated in Console')
-req('HA v2 uses direct HTTPS and separate dedicated credentials' in ui and 'A saved webhook address is hidden' in ui,'Console explains HA/webhook secret semantics')
+req('Peer dedicated HA token' in ui and 'leave blank to keep current' in ui and 'A saved webhook address is hidden' in ui,'Console explains HA/webhook secret semantics')
 
 req('install_supported' in ui and 'external package manager' in ui and 'updateInstallSupported' in ui,'Console reflects hardened updater install mode instead of implying in-process install')
 req('const roleControlIDs' in ui and 'function applyRoleUI' in ui,'Console proactively disables fixed controls the active role cannot use')

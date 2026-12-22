@@ -6,6 +6,11 @@ ROOT = Path(__file__).resolve().parents[2]
 checks = []
 
 
+import re as _re
+_persist = (Path(__file__).resolve().parents[2] / "api_security_persist.go").read_text()
+_bind = _persist[_persist.index("func bindAPIStateKey("):]
+_bind = _bind[:_bind.index("\n}\n")]
+KEY_HELPER_PRIVATE = "f.Chmod(0600)" in _bind and "os.CreateTemp(" in _bind and "os.Link(temp, path)" in _bind
 def req(cond, msg):
     if not cond:
         print(f"API61_SOURCE_GATE_FAIL: {msg}", file=sys.stderr)
@@ -32,15 +37,15 @@ req("sequenceDefaultMaxSessions" in src and "sequenceDefaultMaxTransitions" in s
 req("sequenceDefaultSessionTTL" in src and "sequenceDefaultTransitionTTL" in src and "pruneLocked" in src, "session and transition TTL pruning exists")
 req("select {\n\tcase s.queue <- ev:" in src and "s.dropped.Add(1)" in src, "data-plane observation enqueue is non-blocking and counted")
 req("atomic.Pointer[SequenceModel]" in src and "s.runtime.Store(&model)" in src, "runtime publishes immutable atomic model snapshots")
-req('apiSecurityStatePath(configPath, "api-sequence.json")' in src, "sequence state uses a dedicated persistence file")
-req('apiSecurityStatePath(configPath, "api-sequence.key")' in src and "f.Chmod(0o600)" in src, "pseudonymization key persists separately with restrictive mode")
+req('saveSettledObservation(configPath, "api-sequence.json"' in src and 'readSettledObservationState(configPath, "api-sequence.json"' in src, "sequence state uses a dedicated persistence file")
+req('bindAPIStateKey(configPath, "api-sequence.key", "api-sequence.json"' in src and KEY_HELPER_PRIVATE, "pseudonymization key persists separately with restrictive mode")
 req("Raw" not in src[src.find("type sequenceStateFile struct"):src.find("type sequenceStore struct")], "persistence model excludes raw identity/session inputs")
 req("*sequenceStore" in main and "newSequenceStore()" in main, "server owns initialized API-6.1 store")
 req("s.sequence.load(*configPath)" in main and "s.sequence.start()" in main, "sequence state restores before asynchronous collection starts")
 req("handler = s.sequence.wrap(siteName, handler)" in main, "sequence telemetry is wired into the data plane")
 req(main.find("handler = s.sequence.wrap(siteName, handler)") < main.find("handler = s.identity.wrap(siteName, handler)"), "sequence executes after API-5 has attached verified identity")
 req("s.sequence.stopAndDrain()" in main, "shutdown drains accepted sequence observations")
-req("sequence.save(configPath)" in persist, "sequence state participates in autosave and final save")
+req('{"sequence", sequence.save}' in persist and 'final <- save()' in persist, "sequence state participates in autosave and final save")
 for route in (
     'GET /api/security/sequence/model',
     'GET /api/security/sequence/sessions',

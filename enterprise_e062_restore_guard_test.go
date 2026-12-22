@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -48,7 +49,9 @@ func TestE062R28RestoredDeliveryHolds(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			if e := n.stopOutbox(ctx); e != nil {
+			// A configured durable outbox that was held closed cannot confirm
+			// a clean shutdown; it must say so rather than report success.
+			if e := n.stopOutbox(ctx); e == nil || !strings.Contains(e.Error(), "persistent outbox unavailable") {
 				t.Fatal(e)
 			}
 			n.closeIncidentRecovery()

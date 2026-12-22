@@ -71,7 +71,7 @@ for symbol in [
     require(symbol in schema, f'API-2 learning symbol missing: {symbol}')
 for media in ['application/json', 'application/x-www-form-urlencoded', 'multipart/form-data']:
     require(media in schema, f'API-2 collector missing media type: {media}')
-require('p.schema.note(op, samples)' in obs, 'live observation plane is not feeding API-2')
+require('noteOperationReferences(p.apiOps, p.schema,' in obs and 'schema.note(op, samples)' in obs, 'live observation plane is not feeding API-2')
 require('buildAPIObservationMeta' in main, 'reverse proxy does not build API observation metadata')
 require('requestBodyPrefixWrap(captureForAI, cfg.PassiveDiscoveryEnabled, true, ' in main,
         'API-2 body capture still depends on passive discovery or AI')

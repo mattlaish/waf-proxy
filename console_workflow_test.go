@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -94,7 +97,9 @@ func TestWorkflowDeliveryTestGenerationAndHealth(t *testing.T) {
 		t.Fatalf("facility zero not used: %q", line)
 	}
 	stats := engine.deliveryStats()
-	if stats["state"] != "last_send_succeeded" || stats["sent"] != uint64(1) || stats["receipt_verified"] != false {
+	// Syslog has no application receipt, so a successful send is reported
+	// as sent but unconfirmed.
+	if stats["state"] != "sent_unconfirmed" || stats["sent"] != uint64(1) || stats["receipt_verified"] != false {
 		t.Fatalf("test health incorrect: %v", stats)
 	}
 }
@@ -112,7 +117,7 @@ func TestWorkflowDeliveryTestsRequireCorrectRole(t *testing.T) {
 			want := 401
 			if role != "" {
 				want = 403
-				r.Header.Set("Authorization", "Bearer "+a.sessions.create("user", role))
+				r.Header.Set("Authorization", "Bearer "+testLiveSession(a, "user", role))
 			}
 			w := httptest.NewRecorder()
 			h.ServeHTTP(w, r)
@@ -130,20 +135,30 @@ func TestWorkflowWebhookActiveTestAndConflict(t *testing.T) {
 	n := newNotifier(slog.New(slog.NewTextHandler(io.Discard, nil)))
 	n.configure(NotifyConfig{WebhookURL: destination.URL, WebhookAllowHTTP: true, WebhookAllowPrivate: true})
 	a := &adminServer{srv: &server{notify: n}, token: "admin-test", sessions: newSessionStore(), audit: newAuditLog()}
-	for _, body := range []string{`{"expected_generation":999}`, `{"expected_generation":1}`, `{"url":"http://attacker.example"}`} {
-		r := httptest.NewRequest("POST", "/api/notifications/test", strings.NewReader(body))
-		r.Header.Set("Authorization", "Bearer admin-test")
+	if err := a.audit.configurePersistence(filepath.Join(t.TempDir(), "audit.jsonl"), nil); err != nil {
+		t.Fatal(err)
+	}
+	defer a.audit.persistLock.Close()
+	operator := testLiveSession(a, "delivery-operator", roleOperator)
+	n.mu.Lock()
+	gen, tok := n.delivery.current(), n.delivery.configToken()
+	n.mu.Unlock()
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{fmt.Sprintf(`{"expected_generation":%d,"expected_token":%q}`, gen+999, tok), 409},
+		{fmt.Sprintf(`{"expected_generation":%d,"expected_token":%q}`, gen, "stale-token"), 409},
+		{fmt.Sprintf(`{"expected_generation":%d,"expected_token":%q}`, gen, tok), 200},
+		{`{"url":"http://attacker.example"}`, 400},
+	} {
+		r := httptest.NewRequest("POST", "/api/notifications/test", strings.NewReader(tc.body))
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("Authorization", "Bearer "+operator)
 		w := httptest.NewRecorder()
 		a.handler().ServeHTTP(w, r)
-		want := 409
-		if strings.Contains(body, `":1}`) {
-			want = 200
-		}
-		if strings.Contains(body, `"url"`) {
-			want = 400
-		}
-		if w.Code != want {
-			t.Fatalf("body=%s code=%d want=%d result=%s", body, w.Code, want, w.Body)
+		if w.Code != tc.want {
+			t.Fatalf("body=%s code=%d want=%d result=%s", tc.body, w.Code, tc.want, w.Body)
 		}
 	}
 	if hits.Load() != 1 || n.delivery.snapshot(true, 0, 1, 0)["sent"] != uint64(1) {

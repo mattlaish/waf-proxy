@@ -60,9 +60,18 @@ func TestE053ReviewCopiesAndBinds(t *testing.T) {
 	}
 }
 func TestE053MutationDefaultDeny(t *testing.T) {
-	for _, p := range []string{"PUT /api/config", "DELETE /api/config", "POST /api/reload", "POST /api/learn/apply", "POST /api/notifications/apply", "POST /api/pagepolicy/upsert", "POST /api/scoped/virtual-patch", "POST /api/ha/sync", "PUT /api/ha/peer-config", "POST /api/security/graphql/policies", "POST /api/update/rollback", "POST /api/users/update", "POST /api/new-unreviewed", ""} {
+	for _, p := range []string{"PUT /api/config", "DELETE /api/config", "POST /api/reload", "POST /api/learn/apply", "POST /api/notifications/apply", "POST /api/pagepolicy/upsert", "PUT /api/ha/peer-config", "POST /api/update/rollback", "POST /api/new-unreviewed", ""} {
 		if policyReviewMutationAllowed("POST", p) || policyReviewMutationAllowed("PUT", p) || policyReviewMutationAllowed("DELETE", p) {
 			t.Fatalf("allowed %s", p)
+		}
+	}
+	// Later reviewed lanes deliberately admit these routes through the fence;
+	// each handler re-checks named identity, exact binding and review state:
+	// scoped virtual patch (bound site/page digest), HA resume (typed peer
+	// lane), account prepare (two-step review), GraphQL policy authoring.
+	for _, p := range []string{"POST /api/scoped/virtual-patch", "POST /api/ha/sync", "POST /api/users/update", "POST /api/security/graphql/policies"} {
+		if !policyReviewMutationAllowed("POST", p) || policyReviewMutationAllowed("PUT", p) {
+			t.Fatalf("reviewed lane %s not admitted exactly", p)
 		}
 	}
 	for _, p := range []string{"POST /api/policy-review", "POST /api/policy-review/decision", "POST /api/logout", "POST /api/admin/oidc/revoke", "POST /api/notifications/read", "POST /api/notifications/handle", "POST /api/notifications/dismiss"} {

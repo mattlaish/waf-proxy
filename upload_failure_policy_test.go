@@ -218,6 +218,8 @@ func TestE113NamedMFAQuarantineRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The listing reports per-site policy state from the live runtime.
+	a.srv.rt.Store(&runtimeState{cfg: defaultConfig()})
 	mux := a.handler()
 	request := func(method, path, token, body string, want int) {
 		r := httptest.NewRequest(method, "https://admin.invalid"+path, strings.NewReader(body))

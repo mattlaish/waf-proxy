@@ -161,8 +161,13 @@ jobs:
         if: success() || failure()
         run: |
           python3 -B tools/tests/test-e071-release-admission.py
-          python3 -B tools/tests/test-e072-offline-maintenance.py
+          # The offline maintenance tool is root-only and runs the real target
+          # binary as the waf service user; build it here and run as root.
+          getent passwd waf >/dev/null || sudo useradd --system --no-create-home --shell /usr/sbin/nologin waf
+          go build -trimpath -o "$RUNNER_TEMP/waf-proxy-target" .
+          sudo env "PATH=$PATH" "WAF_E072_TARGET_BINARY=$RUNNER_TEMP/waf-proxy-target" python3 -B tools/tests/test-e072-offline-maintenance.py
           python3 -B tools/tests/test-e072-package-admission.py
+          python3 -B tools/tests/test-e042-restore-verify.py
           bash packaging/qualification/tests/test-qualification-source.sh
           bash packaging/deb/tests/test-deb-packaging.sh
           bash packaging/rpm/tests/test-rpm-source.sh

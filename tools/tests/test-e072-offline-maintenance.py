@@ -15,6 +15,62 @@ import sys
 spec=importlib.util.spec_from_file_location('maintenance',Path(__file__).resolve().parents[1]/'waf_offline_maintenance.py')
 m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 
+# Exact bytes written by openNotificationOutbox for a fresh, empty, committed
+# outbox; the target checker verifies the seal rather than trusting fixtures.
+EMPTY_COMMITTED_OUTBOX=b'{"state":{"version":1,"records":null,"transport_accepted":0,"terminal_refused":0,"expired":0},"sha256":"e7749e42f7a3d1c03f327d2284bcd5b09d2c5e5f68b66efd51564cb732a56b25"}'
+def _bootstrap():
+    """Environment the tool genuinely requires, made explicit.
+
+    The maintenance tool runs as root, executes the pinned *real* target
+    binary as the non-root ``waf`` service user to verify captured state, and
+    refuses inputs under group/world-writable directories such as /tmp. A
+    missing prerequisite is a hard failure, never a silent skip.
+    """
+    import pwd
+    if '--kill-upgrade' in sys.argv:
+        # Child process of the real SIGKILL test: it is killed mid-upgrade and
+        # needs no fixtures, temp base or build.
+        return os.environ.get('WAF_E072_TARGET_BINARY','')
+    if os.geteuid()!=0:
+        raise SystemExit('test-e072-offline-maintenance: must run as root (the tool is root-only); e.g. sudo -E python3 -B ...')
+    try:pwd.getpwnam('waf')
+    except KeyError:
+        raise SystemExit("test-e072-offline-maintenance: 'waf' service user required (useradd --system --no-create-home waf)")
+    base=Path(tempfile.mkdtemp(prefix='waf-e072-',dir='/root'))
+    os.chmod(base,0o700); tempfile.tempdir=str(base)
+    import atexit; atexit.register(shutil.rmtree,base,True)
+    binary=os.environ.get('WAF_E072_TARGET_BINARY')
+    if not binary:
+        binary=str(base/'waf-proxy-target')
+        r=subprocess.run(['go','build','-trimpath','-o',binary,'.'],cwd=Path(__file__).resolve().parents[2],capture_output=True,text=True)
+        if r.returncode!=0:
+            raise SystemExit('test-e072-offline-maintenance: cannot build target waf-proxy: '+r.stderr[-2000:])
+    os.environ['WAF_E072_TARGET_BINARY']=binary
+    return binary
+
+TARGET_BINARY=_bootstrap()
+
+def apply_packaged_ownership(root):
+    """Mirror packaging/deb/maintainer/postinst so the non-root target checker
+    (run as the waf service user) can read state exactly as on a real node."""
+    import pwd
+    waf=pwd.getpwnam('waf'); uid,gid=waf.pw_uid,waf.pw_gid
+    def own(rel,u,g,mode):
+        p=root/rel
+        if p.exists(): os.chown(p,u,g); p.chmod(mode)
+    own('etc/waf',0,gid,0o770)
+    for d in ('etc/waf/certs','etc/waf/crs','etc/waf/crs/rules'): own(d,0,gid,0o750)
+    own('etc/waf/config.json',uid,gid,0o600)
+    own('etc/waf/coraza.conf',0,gid,0o640)
+    own('etc/waf/crs/rules/test.conf',0,gid,0o640)
+    own('etc/waf/certs/site.key',0,gid,0o640)
+    for d in ('var/lib/waf-proxy','var/log/waf'):
+        p=root/d
+        if not p.exists(): continue
+        for q in [p,*p.rglob('*')]:
+            # Top-level state directories are 0750; service-created stores are private.
+            os.chown(q,uid,gid); q.chmod((0o750 if q==p else 0o700) if q.is_dir() else 0o600)
+
 class Maintenance(unittest.TestCase):
     def setUp(self):
         self.t=tempfile.TemporaryDirectory(); self.addCleanup(self.t.cleanup)
@@ -26,12 +82,13 @@ class Maintenance(unittest.TestCase):
               'var/lib/waf-proxy/admin-audit.jsonl':b'{"event_id":"fixture-audit"}\n',
               'var/lib/waf-proxy/admin-audit.jsonl.1':b'legacy-audit\n',
               'var/lib/waf-proxy/admin-audit.jsonl.lock':b'',
-              'var/lib/waf-proxy/notification-outbox/state.json':b'{"fixture":"pending"}',
+              'var/lib/waf-proxy/notification-outbox/state.json':EMPTY_COMMITTED_OUTBOX,
               'var/lib/waf-proxy/notification-outbox/outbox.lock':b'',
               'var/lib/waf-proxy/api-policy.json':b'{"fixture":"policy"}',
               'var/log/waf/audit.log':b'fixture-log'}
         for rel,b in data.items():
             p=self.root/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(b);p.chmod(0o600)
+        apply_packaged_ownership(self.root)
         os.setxattr(self.root/'etc/waf/config.json','user.waf-fixture',b'preserve')
         for name,rel in m.SWAP.items():
             p=self.root/rel;p.parent.mkdir(parents=True,exist_ok=True)
@@ -39,7 +96,7 @@ class Maintenance(unittest.TestCase):
             if name.endswith('.service'):
                 p.write_text('# old unit\n');target.write_text('# new unit\n')
             else:
-                shutil.copyfile('/bin/true',p);shutil.copyfile('/bin/false',target);p.chmod(0o755);target.chmod(0o755)
+                shutil.copyfile('/bin/true',p);shutil.copyfile(TARGET_BINARY if name=='waf-proxy' else '/bin/false',target);p.chmod(0o755);target.chmod(0o755)
         self.original=m.inventory(self.root)
     def prepare(self):
         m.backup_image(self.root,self.backup)
@@ -49,7 +106,11 @@ class Maintenance(unittest.TestCase):
         m.upgrade(self.root,self.candidate,self.backup,approval,lambda:None,replace)
     def test_backup_restore_exact_bytes_and_metadata(self):
         self.prepare(); self.assertEqual(m.verify(self.backup)['entries'],self.original)
-        dst=self.home/'recovery';m.stage_restore(self.backup,dst)
+        dst=self.home/'recovery'
+        # Restores of managed state require an independent manifest pin and a
+        # pinned target checker (the real target binary).
+        checker=self.candidate/'waf-proxy'
+        m.stage_restore(self.backup,dst,manifest_pin=m.digest(self.backup/'manifest.json'),package_target=checker,package_target_pin=m.digest(checker))
         self.assertEqual(m.verify(dst,True)['entries'],self.original)
         with self.assertRaises(ValueError):m.verify(dst)
         with self.assertRaises(ValueError):m.restore_activation_check(dst/'image')
@@ -62,14 +123,14 @@ class Maintenance(unittest.TestCase):
         os.chown(d,user.pw_uid,user.pw_gid)
         for name,raw in [('workflow.lock',b''),('workflow.v1',b'fixture-checker-wiring-only')]:
             p=d/name;p.write_bytes(raw);p.chmod(0o600);os.chown(p,user.pw_uid,user.pw_gid)
-        self.original=m.inventory(self.root); checker=self.candidate/'waf-proxy'; pin='a'*64
+        self.original=m.inventory(self.root); checker=self.candidate/'waf-proxy'; pin=m.digest(checker)
         with self.assertRaisesRegex(ValueError,'pinned checker'):m.backup_image(self.root,self.backup)
-        with mock.patch.object(m,'check_evidence_binary'),mock.patch.object(m,'check_soc_image') as semantic:
+        with mock.patch.object(m,'check_soc_image') as semantic:
             m.backup_image(self.root,self.backup,soc_checker=checker,soc_checker_pin=pin)
             self.assertEqual(semantic.call_count,1)
             dst=self.home/'soc-stage'; manifest_pin=m.digest(self.backup/'manifest.json')
             with self.assertRaisesRegex(ValueError,'manifest SHA-256'):m.stage_restore(self.backup,dst,soc_checker=checker,soc_checker_pin=pin)
-            m.stage_restore(self.backup,dst,manifest_pin=manifest_pin,soc_checker=checker,soc_checker_pin=pin)
+            m.stage_restore(self.backup,dst,manifest_pin=manifest_pin,soc_checker=checker,soc_checker_pin=pin,package_target=checker,package_target_pin=pin)
             self.assertEqual(semantic.call_count,2)
             self.assertEqual(m.verify(dst,True)['entries'],self.original)
             self.assertTrue((dst/'image'/m.SOC_ROOT/m.RESTORE_HOLD).is_file())
@@ -153,8 +214,8 @@ class Maintenance(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'manifest SHA-256'):m.stage_restore(self.backup,dst)
         with self.assertRaisesRegex(ValueError,'target checker'):m.stage_restore(self.backup,dst,manifest_pin=manifest_pin)
         checker=self.candidate/'waf-proxy'
-        with mock.patch.object(m,'check_evidence_binary'),mock.patch.object(m,'package_check_review_state') as semantic:
-            m.stage_restore(self.backup,dst,manifest_pin=manifest_pin,package_target=checker,package_target_pin='a'*64)
+        with mock.patch.object(m,'package_check_review_state') as semantic:
+            m.stage_restore(self.backup,dst,manifest_pin=manifest_pin,package_target=checker,package_target_pin=m.digest(checker))
             self.assertEqual(semantic.call_count,1)
         self.assertEqual(m.verify(dst,True)['entries'],self.original)
         self.assertTrue((dst/'image/etc/waf'/m.RESTORE_HOLD).is_file())
@@ -269,7 +330,7 @@ class Maintenance(unittest.TestCase):
         self.assertNotEqual(m.package_stable_rows(before,m.PACKAGE_STATE_ROOTS),m.package_stable_rows(after,m.PACKAGE_STATE_ROOTS))
     def test_package_intent_blocks_managed_activation(self):
         m.write_json(self.home/m.PACKAGE_INTENT,{'schema':1,'activation':'NOT_RUN'})
-        with self.assertRaisesRegex(ValueError,'replacement; activation HOLD'):m.raw_activation_check(self.root,self.home)
+        with self.assertRaisesRegex(ValueError,'incomplete replacement or schema migration; activation HOLD'):m.raw_activation_check(self.root,self.home)
         self.assertTrue((self.home/m.PACKAGE_INTENT).is_file())
     def test_no_overwrite_or_extra_image_paths(self):
         self.prepare()

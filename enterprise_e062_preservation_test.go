@@ -173,6 +173,7 @@ func TestE062R14StaleAndUnavailable(t *testing.T) {
 				if e := os.Rename(filepath.Join(dir, historySegmentName(0)), filepath.Join(dir, "test-only-segment")); e != nil {
 					t.Fatal(e)
 				}
+				r6Faulted.Store(h, true) // custody deliberately broken
 				want = errSecurityHistory
 			case "cancelled":
 				var cancel context.CancelFunc

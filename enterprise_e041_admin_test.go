@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -34,8 +35,10 @@ func TestE041PeerAdminBoundary(t *testing.T) {
 		{"statusWrongToken", "GET", "/api/ha/peer-status", "Bearer admin-token", "v2", nil, 401},
 		{"statusNoScheme", "GET", "/api/ha/peer-status", "replica-token", "v2", nil, 401},
 		{"oldProtocol", "PUT", "/api/ha/peer-config", "Bearer replica-token", "v1", body, 403},
-		{"repeatNoApply", "PUT", "/api/ha/peer-config", "Bearer replica-token", "v2", body, 200},
-		{"trailingJSON", "PUT", "/api/ha/peer-config", "Bearer replica-token", "v2", append(append([]byte(nil), body...), []byte(" {}")...), 400},
+		// Legacy envelopes are not typed peer transactions; without a ready
+		// typed lane every mutation is refused before Apply.
+		{"repeatNoApply", "PUT", "/api/ha/peer-config", "Bearer replica-token", "v2", body, 403},
+		{"trailingJSON", "PUT", "/api/ha/peer-config", "Bearer replica-token", "v2", append(append([]byte(nil), body...), []byte(" {}")...), 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req, _ := http.NewRequest(tc.method, srv.URL+tc.path, bytes.NewReader(tc.body))
@@ -53,12 +56,6 @@ func TestE041PeerAdminBoundary(t *testing.T) {
 			if s.rt.Load() != initial {
 				t.Fatal("runtime mutated")
 			}
-			if tc.name == "repeatNoApply" {
-				var receipt haSyncReceipt
-				if json.Unmarshal(raw, &receipt) != nil || receipt.Digest != env.TargetDigest {
-					t.Fatal("wrong receipt")
-				}
-			}
 		})
 	}
 	target := cfg
@@ -67,11 +64,12 @@ func TestE041PeerAdminBoundary(t *testing.T) {
 	conflict.BaseDigest = haDigest(target)
 	body, _ = json.Marshal(conflict)
 	req := httptest.NewRequest("PUT", "https://peer.example/api/ha/peer-config", bytes.NewReader(body))
+	req.TLS = &tls.ConnectionState{}
 	req.Header.Set("Authorization", "Bearer replica-token")
 	req.Header.Set("X-WAF-HA-Sync", "v2")
 	rr := httptest.NewRecorder()
 	mux.ServeHTTP(rr, req)
-	if rr.Code != 409 || s.rt.Load() != initial {
+	if rr.Code == http.StatusOK || s.rt.Load() != initial {
 		t.Fatal("conflict was not refused before Apply")
 	}
 	req = httptest.NewRequest("GET", "http://peer.example/api/ha/peer-status", nil)

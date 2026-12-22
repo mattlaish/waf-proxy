@@ -324,12 +324,20 @@ func TestE052ActualHTTPSRoutes(t *testing.T) {
 		}
 	})
 	t.Run("stale binding after runtime replacement", func(t *testing.T) {
+		prior := srv.rt.Load().cfg
+		_, staleBinding, _ := siteScopeBinding(prior, "a")
+		stalePage := scopedPageSHA(prior.Sites[0])
 		changed := e052Config()
 		changed.Nodes[0].Host = "new.invalid"
 		srv.rt.Store(&runtimeState{cfg: changed})
 		check("GET", "/api/scoped/sites", reviewer, "", 200, "[]", "a.example.invalid")
 		check("GET", "/api/scoped/pagepolicy?site=a", reviewer, "", 403, "", "")
-		check("POST", "/api/scoped/virtual-patch", reviewer, `{"site":"a","path":"/new"}`, 403, "", "")
+		// A commit bound to the pre-replacement site scope is refused. This
+		// fixture has no review store, so refusal happens at the readiness
+		// fence (503) before any grant lookup; the stale-digest conflict with
+		// a ready store is covered by TestEnterpriseE052ScopedPatchRuntime.
+		stale, _ := json.Marshal(scopedPatchCommitRequest{Site: "a", Path: "/new", Binding: staleBinding, PageSHA: stalePage})
+		check("POST", "/api/scoped/virtual-patch", reviewer, string(stale), 503, "", "")
 	})
 	t.Run("separate HA authority", func(t *testing.T) {
 		for _, tok := range []string{reviewer, scopedAdmin, e052Token(), a.token} {

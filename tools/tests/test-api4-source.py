@@ -42,7 +42,7 @@ req("positiveHandler = s.positiveSchema.wrap(siteName, positiveHandler)" in main
 req("relationshipHandler := positiveHandler" in main and "graphqlHandler := relationshipHandler" in main and "requestBodyPrefixWrap(captureForAI, cfg.PassiveDiscoveryEnabled, true, graphqlHandler)" in main, "API-4 remains inside bounded body capture through later API-7.2/API-8 wrapper composition")
 req("*positiveSchemaStore" in main and "newPositiveSchemaStore()" in main, "server owns initialized API-4 store")
 req("s.positiveSchema.load(*configPath)" in main, "API-4 state restored at startup")
-req("positive.save(configPath)" in persist, "API-4 participates in autosave")
+req('{"positive_schema", positive.save}' in persist, "API-4 participates in autosave")
 for route in (
     'POST /api/security/schema/{id}/enforcement',
     'GET /api/security/schema/enforcement',

@@ -328,6 +328,7 @@ func TestE062R9ShippingArchivedRoutes(t *testing.T) {
 	if e := os.Chmod(filepath.Join(filepath.Dir(h.path), historySealName(0)), 0644); e != nil {
 		t.Fatal(e)
 	}
+	r6Faulted.Store(h, true) // custody deliberately broken
 	call(global, g, 503)
 	call(scoped, sp, 503)
 }

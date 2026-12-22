@@ -57,7 +57,7 @@ req("*apiIdentityStore" in main and "newAPIIdentityStore()" in main, "server own
 req("s.identity.load(*configPath)" in main, "API-5 state restores at startup")
 req("handler = s.identity.wrap(siteName, handler)" in main, "API-5 middleware is wired into data plane")
 req(main.find("handler = s.identity.wrap(siteName, handler)") < main.find("handler = l7Abuse.wrap(siteName, handler)"), "identity policy executes inside abuse gate and before schema/Coraza/backend")
-req("identity.save(configPath)" in persist, "API-5 participates in autosave")
+req('{"identity", identity.save}' in persist, "API-5 participates in autosave")
 for route in (
     'GET /api/security/identity/issuers',
     'POST /api/security/identity/issuers',

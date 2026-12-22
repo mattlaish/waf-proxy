@@ -828,6 +828,9 @@ func (a *adminServer) handleBOLAPolicies(w http.ResponseWriter, r *http.Request)
 }
 
 func (a *adminServer) handleBOLAPolicyUpsert(w http.ResponseWriter, r *http.Request) {
+	if !a.requireNamedGovernance(w, r, roleReviewer) {
+		return
+	}
 	var req struct {
 		OperationID   string `json:"operation_id"`
 		LocatorID     string `json:"locator_id"`
@@ -858,6 +861,9 @@ func (a *adminServer) handleBOLAPolicyUpsert(w http.ResponseWriter, r *http.Requ
 }
 
 func (a *adminServer) handleBOLAPolicyDelete(w http.ResponseWriter, r *http.Request) {
+	if !a.requireNamedGovernance(w, r, roleReviewer) {
+		return
+	}
 	id := r.PathValue("policy_id")
 	raw, err := hex.DecodeString(id)
 	if r.URL.RawQuery != "" || r.ContentLength != 0 || len(r.TransferEncoding) != 0 || err != nil || len(raw) != 20 || hex.EncodeToString(raw) != id {

@@ -71,7 +71,7 @@ req('sync.RWMutex' in src, 'candidate state is concurrency protected')
 req('bolaCandidateStateVersion' in src, 'candidate persistence is versioned')
 req('api-bola-candidates.json' in src, 'candidate state has dedicated persistence file')
 req('state.Version != 0 && state.Version != bolaCandidateStateVersion' in src, 'unknown candidate state versions fail closed')
-req('validBOLACandidate(row, now)' in src, 'restored candidates are revalidated')
+req('if !validBOLACandidate(v, now) {' in src, 'restored candidates are revalidated')
 req('len(row.ID) != 40' in src and 'len(row.IdentityFingerprint) != 40' in src and 'len(row.ObjectFingerprint) != 40' in src, 'restored keyed digests are structurally validated')
 req('hex.DecodeString(digest)' in src, 'restored keyed digests must be valid hex')
 
@@ -83,7 +83,7 @@ req('bolaCandidates      *bolaDetectionStore' in main, 'server owns API-7.3 stor
 req('bolaCandidates:      newBOLADetectionStore()' in main, 'server initializes API-7.3 store')
 req('s.objectRelationships.detector = s.bolaCandidates' in main, 'canonical API-7.2 worker is wired to API-7.3 detector')
 req('s.bolaCandidates.load(*configPath)' in main, 'API-7.3 state restores before traffic')
-req('bolaCandidates.save(configPath)' in persist, 'API autosave persists API-7.3 evidence')
+req('{"bola_candidate", bolaCandidates.save}' in persist and 'final <- save()' in persist, 'API autosave persists API-7.3 evidence')
 req('s.objectRelationships.start()' in main, 'API-7.2 async worker remains authoritative processing plane')
 
 # No enforcement/ownership authority in API-7.3.

@@ -1,3 +1,24 @@
+> 2026-12-22: HA lane 8. Upload scanning is allowed on HA with typed peer transactions. Each node scans with its own ClamAV; only the reviewed per-site upload policy replicates, and in-flight uploads on a failed node must be retried. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+> 2026-12-22: HA lane 7. Reviewed timeout and passive-discovery changes now replicate to the HA peer (durable ingress stays standalone-only). See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+
+---
+
+> 2026-12-22: A–F pass. Package tests now executed and passing (A 139, B 26, C 38, D 28, E 2 plus waffleet, F 24); reviewed routes check named identity before parsing; HA gate checks the real reviewed publication order; 26/27 gates. A–F still PARTIAL. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+
+---
+
+> 2026-12-22: E07.2 offline-maintenance tests 41/41 (real target binary, root + `waf` user, CI updated). Package A: 139/139 core tests pass, plus a new 198-route authorization matrix test with 3 findings (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). C1–C5 still OPEN.
+
+---
+
+> 2026-12-22: E04.2 HA failure drills started (owner instruction). Drill tooling `cmd/wafdrill` and `tools/e042_restore_verify.py`, plus method and templates in `qualification/e04.2/`. Tooling tests pass; no drill has run on a real lab. Ledger 37 PARTIAL / 0 PLANNED / 0 accepted. See `E04.2_IMPLEMENTATION_FIRST.md`.
+
+---
+
+> 2026-12-18: test and gate repair on `claude/ai-handoff-review-l8lj16`. Go build, vet, all tests, race and real-Coraza pass. Fixed per-field CRS exclusions (`ARGS_POST:` removal was a no-op; added a guarded `ARGS:` removal) and native console prompts. 23/26 source gates pass. Still red: one deliberate HA-publication NON_PASS, the markdown review ledger (147 unreviewed imported docs), E07.2 offline-maintenance (15/41, needs root/`waf` user/real checker binary), and 10 pre-existing Playwright failures. See `AI_HANDOFF.md`.
+
+---
+
 > 2026-12-16: R33 worktree imported on branch `claude/ai-handoff-review-l8lj16` from `main` `360d028`, with three compile fixes (`observedLoginAttempt` rename; CSRF key window methods via `key.config`; R33 positive-schema test fields). Build, tidy and vet pass; root `go test` has 45 failures (9 regress tests that pass on `main`) and 14/19 CI source gates fail. Not merged to `main`. See the top entry of `AI_HANDOFF.md`.
 
 ---
