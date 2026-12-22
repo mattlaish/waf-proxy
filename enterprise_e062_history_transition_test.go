@@ -66,7 +66,7 @@ func TestE062R10ResumePhases(t *testing.T) {
 			before := r9Read(t, h.path)
 			r10Stage(t, h, phase)
 			receipt := r9Read(t, filepath.Join(dir, historyTransitionName(0)))
-			r6Stop(t, h)
+			r6StopFaulted(t, h)
 			h = r6Open(t, dir)
 			r := r6Query(t, h, "limit=1", now)
 			if r.Matched != 1 || !r.SecurityHistory.ArchiveRecoveredOnOpen || r.SecurityHistory.ArchiveTransitionReceipts != 1 || h.bytes != 0 {
@@ -95,14 +95,14 @@ func TestE062R10LegacyThenRecovery(t *testing.T) {
 	now := time.Now().UTC()
 	h.append(r9Batch(now, strings.Repeat("a", 32)))
 	r10Stage(t, h, "legacy")
-	r6Stop(t, h)
+	r6StopFaulted(t, h)
 	h = r6Open(t, dir)
 	if h.archiveFirst != -1 || len(h.archives) != 1 {
 		t.Fatal("legacy incompatible")
 	}
 	h.append(r9Batch(now, strings.Repeat("b", 32)))
 	r10Stage(t, h, "next")
-	r6Stop(t, h)
+	r6StopFaulted(t, h)
 	h = r6Open(t, dir)
 	r := r6Query(t, h, "limit=3", now)
 	if r.Matched != 2 || h.archiveFirst != 1 || r.SecurityHistory.ArchiveTransitionReceipts != 1 || !h.archiveRecovered {
@@ -131,10 +131,11 @@ func TestE062R10RefuseUntrustedTransition(t *testing.T) {
 			old := h.path
 			if strings.HasPrefix(name, "committed-") {
 				r9Rotate(t, h)
+				r6Stop(t, h)
 			} else {
 				r10Stage(t, h, "intent")
+				r6StopFaulted(t, h)
 			}
-			r6Stop(t, h)
 			intent := filepath.Join(dir, historyTransitionName(i))
 			seal := filepath.Join(dir, historySealName(i))
 			next := filepath.Join(dir, historySegmentName(i+1))

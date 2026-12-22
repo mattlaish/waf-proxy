@@ -1,0 +1,22 @@
+{
+  "format": "waf-e042-run-evidence-v1",
+  "status": "NOT_RUN",
+  "run_id": null,
+  "approval_sha256": null,
+  "thresholds_sha256": null,
+  "same_version_identity_sha256": null,
+  "wafdrill_binary_sha256": null,
+  "environment": {
+    "node_a": null,
+    "node_b": null,
+    "vip": null,
+    "backend": null,
+    "event_receiver": null,
+    "generator": null,
+    "clock_sync": null
+  },
+  "drills": [],
+  "restore_reports": [],
+  "artifact_sha256_map": {},
+  "operator_notes": null
+}

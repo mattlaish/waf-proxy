@@ -1,3 +1,20 @@
+> 2026-12-22: HA lane 8. Upload scanning is allowed on HA with typed peer transactions. Each node scans with its own ClamAV; only the reviewed per-site upload policy replicates, and in-flight uploads on a failed node must be retried. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+> 2026-12-22: HA lane 7. Reviewed timeout and passive-discovery changes now replicate to the HA peer (durable ingress stays standalone-only). See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+
+---
+
+> 2026-12-22: A–F pass. Package tests now executed and passing (A 139, B 26, C 38, D 28, E 2 plus waffleet, F 24); reviewed routes check named identity before parsing; HA gate checks the real reviewed publication order; 26/27 gates. A–F still PARTIAL. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+
+---
+
+> 2026-12-22: E07.2 offline-maintenance tests 41/41 (real target binary, root + `waf` user, CI updated). Package A: 139/139 core tests pass, plus a new 198-route authorization matrix test with 3 findings (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). C1–C5 still OPEN.
+
+---
+
+> 2026-12-22: E04.2 HA failure drills started (owner instruction). Drill tooling `cmd/wafdrill` and `tools/e042_restore_verify.py`, plus method and templates in `qualification/e04.2/`. Tooling tests pass; no drill has run on a real lab. Ledger 37 PARTIAL / 0 PLANNED / 0 accepted. See `E04.2_IMPLEMENTATION_FIRST.md`.
+
+---
+
 # R33 — Reviewed equivalent referenced custom-profile retirement (2026-12-16 Asia/Taipei)
 
 Exact immediate parent `6ae4684430f5167eb34ca0a23dc3acf69e7a41ddc0a6187caf9bfd3d2a931219`. Same unfinished R33 worktree; no new version, phase, Slice, Gate or engine. Gemini paused; independent E and Option A unchanged.

@@ -1,3 +1,69 @@
+# HA lane 8: upload scanning, simple model (2026-12-22 Asia/Taipei)
+
+Owner asked for the simple model. Local upload scanning is now allowed on an HA node with typed peer transactions. Each node scans with its own ClamAV under its own local boundary (never replicated), and only each site's reviewed upload policy replicates, through new peer lane 8 (`core_ha_peer_upload.go`). The receiver drains upload admission before applying and stays held if the apply fails. In-flight uploads on a failed node are lost and must be retried; quarantine is per node. Tests in `core_ha_peer_upload_test.go`; all 18 packages, real-Coraza and HA race pass. There is no live two-node test. F remains PARTIAL.
+
+---
+
+# HA lane 7: shared runtime settings (2026-12-22 Asia/Taipei)
+
+Owner chose runtime timeouts as the first HA-capable addition. Reviewed read/idle/backend timeout and passive discovery changes are now allowed on an HA primary with typed peer transactions and replicate through new peer lane 7 (`core_ha_peer_runtime.go`). The durable ingress switches stay standalone-only. Tests in `core_ha_peer_runtime_test.go`; all 18 packages and real-Coraza pass. There is no live two-node transfer test. F remains PARTIAL.
+
+---
+
+# Convergence A–F pass (2026-12-22 Asia/Taipei)
+
+Test evidence and fixes only; A–F remain PARTIAL and C1–C5 OPEN. See `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md`.
+- Tests that the package documents recorded as NOT_RUN now run and pass: A 139, B 26, C 38, D 28, E 2 plus `cmd/waffleet`, F 24.
+- Fixed: reviewed governance routes (8) now refuse non-named callers before parsing input (`requireNamedGovernance`); the account-review state is no longer disclosed (earlier in this pass).
+- The HA hardening gate now verifies the real reviewed publication order (reserve → HA reviewed apply → terminal audit → journal outcome → dispatch). 26/27 gates pass; only the markdown review gate remains red.
+- Remaining by owner: external systems/lab, owner decisions and the large F/A design items listed in the evidence document.
+
+---
+
+# Offline-maintenance tests repaired; package A evidence (2026-12-22 Asia/Taipei)
+
+- **E07.2 `test-e072-offline-maintenance.py`: 41/41 pass (was 15 failing).** The tests now run the tool as it really runs: as root, with the `waf` service user, under a private root-owned temp base, and with a freshly built real `waf-proxy` as the pinned target checker instead of `/bin/true`/`/bin/false`. Fixture ownership mirrors `packaging/deb/maintainer/postinst`. The outbox fixture uses the exact sealed snapshot the product writes. Restores supply the independent manifest and checker pins the tool requires. Missing root or `waf` user is a hard failure, not a skip. CI creates the user, builds the binary and runs the suite with sudo.
+- **Package A:** all 139 `core_*` test functions run and pass, though the package status still recorded them as NOT_RUN. New `TestCoreRouteAuthorizationMatrix` covers all 198 admin routes. Only the 6 public routes succeed without credentials, a viewer never succeeds on a state-changing route apart from 2 self-service routes, and no route panics. Matrix in `CORE_A_ROUTE_AUTHORIZATION_MATRIX.md`; three findings in `CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md` (finding 1, account-review state disclosed to unauthorized callers, fixed; 2 and 3 for owner review). C1–C5 still OPEN.
+- The per-field CRS exclusion fix was also applied to the owner's pre-pack code (`claude/test-e5j6pr` working copy) with a real-Coraza regression test.
+
+---
+
+# E04.2 HA failure drills started (2026-12-22 Asia/Taipei)
+
+On the owner's instruction, E04.2 (the one PLANNED slice) is now PARTIAL / DRILL_TOOLING_DELIVERED / NOT_RUN. Ledger: 37 PARTIAL, 0 PLANNED, 0 accepted. Production NO-GO.
+
+- `cmd/wafdrill`: receipt backend, fixed-rate VIP traffic with traceable 32-hex `X-Request-ID`s, webhook/syslog event receiver, and an analyzer for cutover time, request loss/duplication, per-second serving node, dual serving, session resets, event loss/duplication and attack leakage. No limit means verdict NOT_APPROVED; a saturated generator is never certified.
+- `tools/e042_restore_verify.py`: offline restore evidence (keys, config, policy, data, programs exact; logs may be new) on the E07.2 inventory.
+- `qualification/e04.2/`: procedures, D1–D7 matrix, unapproved campaign and threshold templates, NOT_RUN evidence. See `E04.2_IMPLEMENTATION_FIRST.md`.
+- Tests: wafdrill unit tests and a loopback failover simulation (race-clean, 10/10 repeat); restore verifier 7 cases, added to CI. No drill has run on a real two-node lab; every acceptance item remains open.
+
+---
+
+# Test and gate repair on `claude/ai-handoff-review-l8lj16` (2026-12-18 Asia/Taipei)
+
+Go 1.26.9: tidy clean, build, vet, `go test ./...` (all packages, run twice), `-race` on the root package and `-tags realcoraza` all pass. Previously 45 root tests failed. Source gates: 23 of 26 pass (previously 14 of 19 listed gates failed).
+
+## Product fix
+- **Per-field rule exclusions never took effect** (also present on `main`). Coraza removes targets by exact variable, and CRS rules inspect `ARGS`, so the generated `ARGS_POST:<field>` removal was a no-op. `pagePolicyDirectives` now also emits a guarded `ARGS:<field>` removal that applies only when the query string has no argument of the same name. A query-string value with that name stays inspected. Verified with a real-Coraza test (`TestRealCorazaEnterpriseE011FieldIsolation`).
+- Console: the ~15 native `prompt()` dialogs that had come back were replaced with the in-page `askForm` dialog (new `askText` helper). The three chained ticket+reason and host+path prompts became single two-field forms.
+
+## Test and gate updates (code intentionally changed; expectations were stale)
+- Named sessions must be backed by live configured users over TLS (`testLiveSession`, `withTestTLS`). Fixtures were given valid `acct_<32hex>` IDs, a valid site, captured rule snapshots, a real runtime via startup `apply`, and durable audit. Direct persisted apply is fenced.
+- Legacy full-config HA sync is disabled (`pushConfig` returns false). The old envelope and sender tests now assert that it fails closed. Positive coverage of the typed peer lanes remains unit-level only.
+- Other updated expectations: positive-schema ENFORCE cannot swap profiles in place; sequence mode accepts DETECT only; scoped patch binds the site and page digests; security-history shutdown reports refused or broken custody; operations state is v2/v3; restorative and reviewed routes are admitted through the fence.
+- Gates were re-pointed at refactored code: the shared autosave table, `bindAPIStateKey`, `noteOperationReferences`, the observation and investigation transactions, and digest-based reopen. The console test harness now uses `deliveryState`/`renderWebhookHealth`.
+- `TestOWISnapshotThreePagesDeltaAndTamper` was flaky: the cursor tamper could be a no-op. It now changes a middle character.
+- `TestCoreRecoveryMarkerReceiptRetry` was reduced to fail-closed checks. **Coverage gap:** the prepared/published retry journey needs real pending store images.
+
+## Still failing (not papered over)
+- `test-production-control-plane-hardening-source.py`: one check, "HA sync occurs only after durable commit". Its own comment says it must stay NON_PASS until reviewed HA publication is implemented.
+- `test-markdown-review-source.py`: 147 imported documents have no review marker or ledger entry. The R33 ledger says they were deliberately "not retroactively declared reviewed". This needs a real documentation review.
+- `test-e072-offline-maintenance.py`: 15 of 41 fail. They need root, a `waf` system user, a root-owned temp base, and a real target-binary checker in place of `/bin/true`/`/bin/false`. The suite has drifted from the tool's hardened API.
+- `test-console-workflows.mjs` (Playwright): 10 of 40 fail. 11 already failed on the unmodified imported console; none are caused by this change.
+- Contract matching no longer refreshes object-locator declared sources inline. They refresh at startup and on every locator inventory read.
+
+---
+
 # R33 pack imported onto branch `claude/ai-handoff-review-l8lj16` (2026-12-16 Asia/Taipei)
 
 Base: `main` at `360d028`. The uploaded R33 development worktree (a successor of `main`; it already contains `9669ad0`) was copied in unchanged except for three compile fixes. The two nested 2026-10-06 archives and `release-evidence/provenance.json` on `main` were left as they are. Not merged to `main`; no PR.

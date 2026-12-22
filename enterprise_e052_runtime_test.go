@@ -55,11 +55,20 @@ func TestEnterpriseE052ScopedPatchRuntime(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	n := newNotifierBase(log)
 	s := &server{log: log, configPath: filepath.Join(dir, "config.json"), notify: n, ha: newHAEngine(log, n), metrics: newMetrics(), access: newAccessRing(32), matches: newMatchRing(32), syslog: newSyslogEngine(log), ai: &aiEngine{}}
-	if err := s.applyPersisted(cfg, false); err != nil {
+	// Startup publication path; direct persisted apply is fenced behind the
+	// authorized policy transaction.
+	if err := saveConfig(s.configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.apply(cfg); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { s.rt.Load().close() }()
-	a := &adminServer{srv: s, token: strings.Repeat("z", 40), sessions: newSessionStore(), audit: newAuditLog(), log: log, oidcRequired: true, scopeRequired: true, scopePolicy: e052Policy(t, cfg)}
+	a := &adminServer{srv: s, token: strings.Repeat("z", 40), sessions: newSessionStore(), audit: newAuditLog(), log: log, oidcRequired: true, scopeRequired: true, scopePolicy: e052Policy(t, cfg), socOutbox: filepath.Join(dir, "notification-outbox")}
+	if err := a.audit.configurePersistence(filepath.Join(dir, "admin-audit.jsonl"), nil); err != nil {
+		t.Fatal(err)
+	}
+	defer a.audit.persistLock.Close()
 	admin := httptest.NewTLSServer(a.handler())
 	defer admin.Close()
 	a.oidc = &adminOIDC{host: strings.TrimPrefix(admin.URL, "https://")}
@@ -95,9 +104,22 @@ func TestEnterpriseE052ScopedPatchRuntime(t *testing.T) {
 			}
 		}
 	}
+	stalePage := ""
 	patch := func(method, site string, want int) {
 		t.Helper()
-		payload, _ := json.Marshal(scopedDenyRequest{Site: site, Path: "/blocked"})
+		// The commit binds the exact current site scope and page-policy digest.
+		live := s.rt.Load().cfg
+		_, binding, _ := siteScopeBinding(live, site)
+		var pageSHA string
+		for _, v := range live.Sites {
+			if v.Name == site {
+				pageSHA = scopedPageSHA(v)
+			}
+		}
+		if stalePage != "" {
+			pageSHA, stalePage = stalePage, ""
+		}
+		payload, _ := json.Marshal(scopedPatchCommitRequest{Site: site, Path: "/blocked", Binding: binding, PageSHA: pageSHA})
 		req, err := http.NewRequest(method, admin.URL+"/api/scoped/virtual-patch", strings.NewReader(string(payload)))
 		if err != nil {
 			t.Fatal(err)
@@ -116,8 +138,12 @@ func TestEnterpriseE052ScopedPatchRuntime(t *testing.T) {
 	send("a.example.invalid", 204, true)
 	send("b.example.invalid", 204, true)
 	patch("POST", "b", 403)
+	before := scopedPageSHA(s.rt.Load().cfg.Sites[0])
 	patch("POST", "a", 200)
 	send("a.example.invalid", 403, false)
+	// A commit bound to the superseded page-policy digest is refused.
+	stalePage = before
+	patch("DELETE", "a", 409)
 	send("b.example.invalid", 204, true)
 	var disk Config
 	raw, err := os.ReadFile(s.configPath)

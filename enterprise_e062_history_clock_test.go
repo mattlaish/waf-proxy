@@ -136,11 +136,12 @@ func TestE062R7ClockCustody(t *testing.T) {
 					t.Fatal("changed custody accepted")
 				}
 				if name == "missing" {
+					// Broken clock custody fences further appends rather
+					// than silently recreating the clock.
 					h.recordAccess(accessRec{Site: "shop", Status: 200, At: now})
-					r6Wait(t, h, 2)
-					original, _ = os.ReadFile(h.path)
+					r6WaitRefused(t, h, 1)
 				}
-				r6Stop(t, h)
+				r6StopFaulted(t, h)
 			}
 			if name != "replace" {
 				if reopened, e := openSecurityHistory(dir); e == nil {

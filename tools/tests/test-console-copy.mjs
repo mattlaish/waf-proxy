@@ -23,9 +23,11 @@ test('security notification settings round-trip and delivery states do not imply
   copy.fillNotify(settings);
   const collected = copy.collectNotify();
   for(const [key,value] of Object.entries(settings))assert.equal(collected[key],value);
-  assert.match(copy.deliveryText('SIEM',{enabled:true,state:'unverified'}),/Not verified/);
-  assert.match(copy.deliveryText('SIEM',{state:'last_send_succeeded',sent:2,failures:1,dropped:3,last_success:'today'}),/not a receipt/);
-  assert.match(copy.deliveryText('SIEM',{state:'degraded',failures:1,dropped:3}),/failures 1 · dropped 3/);
+  assert.match(copy.deliveryState('unverified'),/Not verified/);
+  assert.match(copy.deliveryState('last_send_succeeded'),/not a receipt/);
+  assert.match(copy.deliveryState('sent_unconfirmed'),/unconfirmed/);
+  assert.equal(copy.deliveryState('__proto__'),'Unknown');
+  assert.equal(copy.deliveryCount(3),'3');assert.equal(copy.deliveryCount(-1),'unknown');assert.equal(copy.deliveryCount('3'),'unknown');
   assert.equal(element('nt_allow_http').checked,true);
 });
 
@@ -38,6 +40,12 @@ test('IPv6 limiter exceptions are serialized only when explicitly supplied', () 
 const html = readFileSync(new URL('../../static/admin.html', import.meta.url), 'utf8');
 const script = html.match(/<script\b[^>]*>([\s\S]*?)<\/script>/i)[1];
 
+// Rendered text of a fake element tree (textContent plus appended children).
+function renderedText(node) {
+  if (!node) return '';
+  return [node.textContent || '', ...(node.children || []).map(renderedText)].filter(Boolean).join('\n');
+}
+
 // Execute the shipping console, including its startup code and event bindings.
 // No browser, live WAF, credentials, or external service is needed.
 function consoleHarness(fixtures = {}) {
@@ -45,10 +53,15 @@ function consoleHarness(fixtures = {}) {
   const element = id => {
     if (!elements.has(id)) elements.set(id, {
       value: '', checked: false, disabled: false, hidden: false, title: '',
-      textContent: '', innerHTML: '', style: {}, dataset: {}, options: [],
+      textContent: '', innerHTML: '', style: {}, dataset: {}, options: [{ value: '', disabled: false }],
       classList: { contains: () => false, toggle() {}, add() {}, remove() {} },
       addEventListener() {}, removeAttribute() {}, querySelectorAll: () => [],
-      setAttribute() {}, before() {}, append() {},
+      querySelector: () => null, closest: () => null, rows: [],
+      get firstElementChild() { return (this.children || [])[0] || (this.firstChildStub ||= { textContent: '' }); },
+      parentElement: { before() {}, append() {} },
+      setAttribute() {}, before() {},
+      append(...c) { (this.children ||= []).push(...c); },
+      replaceChildren(...c) { this.children = [...c]; },
     });
     return elements.get(id);
   };
@@ -64,6 +77,7 @@ function consoleHarness(fixtures = {}) {
       json: async () => fixtures[path] ?? [],
     }),
     setInterval() {}, setTimeout() {}, clearTimeout() {}, URL, AbortController,
+    Option: function Option(text = '', value = '') { this.text = text; this.value = value; },
     window: { addEventListener() {} },
   });
   const exports = `
@@ -71,7 +85,8 @@ function consoleHarness(fixtures = {}) {
       policyCard, loadAPISecurity, loadDoctor, collectL7Abuse, collectCIDRPolicy,
       configChanges, changeTable, stableConfig, affectedSites, validListen,
       validBackend, buildWizardSite, pageContext, pageErrors, pageRecord,
-      loadOIDCStatus, loadWhoami, showGate, rgRefresh, startConsole, hasCapability, requiredCapability, attentionItems, renderL7ScopeStatus, renderListenerResources, renderHAStatus, api, loadIndependent, uxState, fillNotify, collectNotify, deliveryText, collectSyslog, workflowLogMatch, workflow };
+      loadOIDCStatus, loadWhoami, showGate, rgRefresh, startConsole, hasCapability, requiredCapability, attentionItems, renderL7ScopeStatus, renderListenerResources, renderHAStatus, api, loadIndependent, uxState, fillNotify, collectNotify, deliveryState, deliveryCount, renderWebhookHealth, collectSyslog, workflowLogMatch, workflow,
+      setUserForTest(u) { curUser = u; } };
   `;
   assert.equal((script.match(/  resume\(\);/g) || []).length, 1);
   vm.runInContext(script.replace('  resume();', exports + '\n  resume();'), context);
@@ -155,10 +170,14 @@ test('API protection renders friendly findings and keeps mode-change payload sel
     '/api/security/graphql/policies': [{ id: 'gql', endpoint_operation_id: 'op', mode: 'DETECT' }],
     '/api/security/graphql/violations?limit=100': [{ type: 'DEPTH_LIMIT', mode: 'DETECT', action: 'detect' }],
   });
+  // API security loads only for a signed-in console session.
+  copy.setUserForTest({ user: 'fixture', role: 'admin' });
   await copy.loadAPISecurity();
   for (const id of ['api_enforce_body', 'api_graphql_policies']) {
     const content = element(id).innerHTML;
-    assert.ok(content.includes('data-mode="ENFORCE"'), id);
+    // Schema enforcement posts the target mode; GraphQL posts the reviewed
+    // lifecycle action (detect / enforce / return_detect).
+    assert.ok(content.includes(id === 'api_graphql_policies' ? 'data-mode="enforce"' : 'data-mode="ENFORCE"'), id);
     assert.ok(content.includes('>Block</button>'), id);
     assert.ok(content.includes('>Monitor</span>'), id);
   }
@@ -373,11 +392,12 @@ test('HA status is advisory, displays drift and clears stale observations',()=>{
 
 
 test('durable delivery health distinguishes pending, holds, outcomes and receipt',()=>{
- const {copy}=consoleHarness();
- const text=copy.deliveryText('Webhook',{state:'last_send_succeeded',outbox:{state:'ready',durable_pending:2,capacity:256,held_policy_mismatch:1,transport_accepted:3,terminal_refused:4,expired:5}});
- assert.match(text,/durable pending 2\/256/);assert.match(text,/held \(policy changed\) 1/);assert.match(text,/transport accepted 3/);assert.match(text,/terminal refusals 4/);assert.match(text,/expired 5/);assert.match(text,/matching receiver assertions 0/);assert.match(text,/external storage\/index not independently verified/);
- const receiptText=copy.deliveryText('Webhook',{state:'last_send_succeeded',outbox:{state:'ready',receiver_assertions:2,receiver_reported_duplicates:1}});assert.match(receiptText,/matching receiver assertions 2/);assert.match(receiptText,/receiver-reported duplicates 1/);assert.match(receiptText,/external storage\/index not independently verified/);
- assert.match(copy.deliveryText('Webhook',{state:'degraded',outbox:{state:'storage_error'}}),/durable outbox unavailable/);
+ const {copy,element}=consoleHarness();
+ const render=stats=>{const parent=element('delivery-fixture-'+Math.random());copy.renderWebhookHealth(parent,stats);return renderedText(parent);};
+ const text=render({state:'last_send_succeeded',outbox:{state:'ready',durable_pending:2,capacity:256,held_policy_mismatch:1,transport_accepted:3,terminal_refused:4,expired:5,receiver_assertions:0}});
+ assert.match(text,/Durable pending: 2 \/ 256/);assert.match(text,/Held \(policy mismatch\): 1/);assert.match(text,/Transport accepted: 3/);assert.match(text,/terminal refused: 4/);assert.match(text,/expired: 5/);assert.match(text,/Matching HTTPS receiver assertions: 0/);assert.match(text,/not independent confirmation of external index\/storage/);
+ const receiptText=render({state:'last_send_succeeded',outbox:{state:'ready',receiver_assertions:2,receiver_reported_duplicates:1}});assert.match(receiptText,/Matching HTTPS receiver assertions: 2/);assert.match(receiptText,/Receiver-reported duplicates: 1/);assert.match(receiptText,/not independent confirmation of external index\/storage/);
+ assert.match(render({state:'degraded',outbox:{state:'storage_error'}}),/No trustworthy current durable snapshot: Storage error/);
 });
 
  test('OIDC gate reflects enabled and unavailable modes without implying local MFA',async()=>{
@@ -393,11 +413,12 @@ test('durable delivery health distinguishes pending, holds, outcomes and receipt
  });
 
  test('R8 degraded incident recovery is visible even with webhook disabled',()=>{
-  const {copy}=consoleHarness();const stats={state:'disabled',enabled:false,active_incident_recovery:'degraded_process_local',active_incident_refused_observations:2};
-  assert.match(copy.deliveryText('Webhook',stats),/fresh process-local tracking only/);
+  const {copy,element}=consoleHarness();const stats={state:'disabled',enabled:false,active_incident_recovery:'degraded_process_local',active_incident_refused_observations:2};
+  const render=st=>{const parent=element('r8-fixture-'+Math.random());copy.renderWebhookHealth(parent,st);return renderedText(parent);};
+  assert.match(render(stats),/fresh process-local tracking only/);
   const items=copy.attentionItems({sites:[],webhook_delivery:stats},[],[],[],[]);
   assert.equal(items.length,2);assert.match(items[0].text,/restart continuity is not assured/);assert.match(items[1].text,/refused 2 observations/);
-  assert.match(copy.deliveryText('Webhook',{state:'disabled',active_incident_recovery:'ready'}),/durable tracking ready/);
+  assert.match(render({state:'disabled',active_incident_recovery:'ready'}),/durable tracking ready/);
  });
 
  test('R13 actual Console identity and gate hooks prevent unauthorized governance loads',async()=>{

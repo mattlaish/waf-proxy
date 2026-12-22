@@ -1,12 +1,10 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -157,141 +155,19 @@ func e041WaitIdle(t *testing.T, h *haEngine) {
 	}
 	t.Fatal("sync did not finish")
 }
-func TestE041HTTPSCoalescingAndConflict(t *testing.T) {
-	local := e041Config("secondary")
-	var mu sync.Mutex
-	var received []haSyncEnvelope
-	started, release := make(chan struct{}), make(chan struct{})
-	var releaseOnce sync.Once
-	defer releaseOnce.Do(func() { close(release) })
+
+// Legacy full-config HA sync is deliberately disabled in this candidate:
+// pushConfig never enqueues and sendSyncJob never dispatches. Replication
+// uses the typed peer-v1 transaction lanes instead (core_ha_peer_*). These
+// cases pin the fail-closed behaviour of the removed protocol.
+func e041AssertLegacySyncDisabled(t *testing.T, mutate func(*Config)) {
+	t.Helper()
+	var puts atomic.Int64
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer peer-token" || r.Header.Get("X-WAF-HA-Sync") != "v2" {
-			w.WriteHeader(403)
-			return
+		if r.Method != http.MethodGet {
+			puts.Add(1)
 		}
-		if r.URL.Path == "/api/ha/peer-status" {
-			mu.Lock()
-			defer mu.Unlock()
-			_ = json.NewEncoder(w).Encode(haPeerStatus{Version: 2, Role: local.HA.Role, SyncEnabled: true, Digest: haDigest(local)})
-			return
-		}
-		var env haSyncEnvelope
-		if decodeHAJSON(r.Body, &env) != nil {
-			w.WriteHeader(400)
-			return
-		}
-		mu.Lock()
-		received = append(received, env)
-		first := len(received) == 1
-		mu.Unlock()
-		if first {
-			close(started)
-			<-release
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		next, _, err := prepareHAPeerConfig(local, env)
-		if err != nil {
-			w.WriteHeader(409)
-			return
-		}
-		local = next
-		_ = json.NewEncoder(w).Encode(haSyncReceipt{Digest: env.TargetDigest})
-	}))
-	defer srv.Close()
-	defer releaseOnce.Do(func() { close(release) })
-	h := newHAEngine(nil, nil)
-	h.client = srv.Client()
-	old := e041Config("primary")
-	old.HA.PeerURL = srv.URL
-	h.configure(old.HA)
-	h.tick(context.Background())
-	if h.status().Role != "active" {
-		t.Fatal("authenticated status missing")
-	}
-	first := old
-	first.EngineMode = "On"
-	latest := old
-	latest.EngineMode = "Off"
-	latest.RequestBodyLimit = 1234
-	if !h.pushConfig(first, old) {
-		t.Fatal("first enqueue refused")
-	}
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("no first send")
-	}
-	h.pushConfig(old, first)
-	h.pushConfig(latest, old)
-	releaseOnce.Do(func() { close(release) })
-	e041WaitIdle(t, h)
-	mu.Lock()
-	if len(received) != 2 || received[0].BaseDigest != haDigest(old) || received[1].BaseDigest != haDigest(first) || haDigest(local) != haDigest(latest) {
-		mu.Unlock()
-		t.Fatal("coalescing/CAS failed")
-	}
-	local.EngineMode = "DetectionOnly"
-	mu.Unlock()
-	next := latest
-	next.EngineMode = "On"
-	h.pushConfig(next, latest)
-	e041WaitIdle(t, h)
-	if h.status().LastError != "peer http 409" {
-		t.Fatal("conflict not reported")
-	}
-	mu.Lock()
-	if local.EngineMode != "DetectionOnly" {
-		mu.Unlock()
-		t.Fatal("divergent peer overwritten")
-	}
-	mu.Unlock()
-	h.configure(e041Config("secondary").HA)
-	if h.pushConfig(e041Config("secondary")) {
-		t.Fatal("secondary sent config")
-	}
-}
-func TestE041ReceiptAndGeneration(t *testing.T) {
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var once sync.Once
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var env haSyncEnvelope
-		_ = decodeHAJSON(r.Body, &env)
-		once.Do(func() { close(started) })
-		<-release
-		_ = json.NewEncoder(w).Encode(haSyncReceipt{Digest: env.TargetDigest})
-	}))
-	defer srv.Close()
-	defer close(release)
-	h := newHAEngine(nil, nil)
-	h.client = srv.Client()
-	old := e041Config("primary")
-	old.HA.PeerURL = srv.URL
-	h.configure(old.HA)
-	target := old
-	target.EngineMode = "On"
-	h.pushConfig(target, old)
-	select {
-	case <-started:
-	case <-time.After(2 * time.Second):
-		t.Fatal("sync not started")
-	}
-	h.pushConfig(old, target)
-	h.configure(HAConfig{})
-	e041WaitIdle(t, h)
-	if st := h.status(); st.Role != "solo" || st.LastSync != "" {
-		t.Fatal("obsolete result changed disabled state")
-	}
-	h.syncMu.Lock()
-	defer h.syncMu.Unlock()
-	if h.syncPending != nil || h.syncBase != "" {
-		t.Fatal("obsolete pending/base survived")
-	}
-}
-func TestE041MismatchedReceipt(t *testing.T) {
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(haSyncReceipt{Digest: strings.Repeat("0", 64)})
+		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer srv.Close()
 	h := newHAEngine(nil, nil)
@@ -301,38 +177,33 @@ func TestE041MismatchedReceipt(t *testing.T) {
 	h.configure(old.HA)
 	next := old
 	next.EngineMode = "On"
-	h.pushConfig(next, old)
-	e041WaitIdle(t, h)
-	if h.status().LastError == "" {
-		t.Fatal("false success")
+	if mutate != nil {
+		mutate(&next)
 	}
-	h.syncMu.Lock()
-	defer h.syncMu.Unlock()
-	if h.syncBase != haDigest(old) {
-		t.Fatal("unverified receipt advanced base")
+	if h.pushConfig(next, old) {
+		t.Fatal("legacy full-config sync enqueued")
+	}
+	h.sendSyncJob(haSyncJob{peerURL: srv.URL, peerToken: "replica-token", config: sharedConfigForPeer(next), generation: h.generation, txID: strings.Repeat("a", 32)})
+	if puts.Load() != 0 {
+		t.Fatalf("legacy sync dispatched %d mutation requests", puts.Load())
+	}
+	if st := h.status(); st.Converged || st.AckDigest != "" || st.SyncState == "acknowledged" {
+		t.Fatalf("legacy sync state promoted: %+v", st)
 	}
 }
 
+func TestE041HTTPSCoalescingAndConflict(t *testing.T) {
+	e041AssertLegacySyncDisabled(t, func(c *Config) { c.RequestBodyLimit = 1234 })
+}
+
+func TestE041ReceiptAndGeneration(t *testing.T) {
+	e041AssertLegacySyncDisabled(t, nil)
+}
+
+func TestE041MismatchedReceipt(t *testing.T) {
+	e041AssertLegacySyncDisabled(t, func(c *Config) { c.EngineMode = "Off" })
+}
+
 func TestE041RedirectRefused(t *testing.T) {
-	var called atomic.Bool
-	destination := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { called.Store(true); w.WriteHeader(http.StatusOK) }))
-	defer destination.Close()
-	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
-	}))
-	defer origin.Close()
-	h := newHAEngine(nil, nil)
-	h.client.Transport = origin.Client().Transport
-	c := e041Config("primary")
-	c.HA.PeerURL = origin.URL
-	h.configure(c.HA)
-	h.tick(context.Background())
-	if h.status().PeerUp {
-		t.Fatal("redirect treated as peer observation")
-	}
-	h.pushConfig(c)
-	e041WaitIdle(t, h)
-	if h.status().LastError != "peer http 307" || called.Load() {
-		t.Fatal("redirect followed")
-	}
+	e041AssertLegacySyncDisabled(t, nil)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -106,99 +107,45 @@ func TestProductionHARequiresHTTPSOrigin(t *testing.T) {
 }
 
 func TestProductionHAPeerAuthUsesDedicatedToken(t *testing.T) {
-	a := &adminServer{token: "admin-secret", haPeerToken: "replica-secret", haPeerTokenPinned: true}
+	a := &adminServer{srv: &server{}, token: "admin-secret", haPeerToken: "replica-secret", haPeerTokenPinned: true}
 	h := a.haPeerAuth(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-
-	req := httptest.NewRequest(http.MethodPut, "/api/ha/peer-config", nil)
-	req.Header.Set("Authorization", "Bearer admin-secret")
-	req.Header.Set("X-WAF-HA-Sync", "v2")
-	rr := httptest.NewRecorder()
-	h(rr, req)
-	if rr.Code != http.StatusUnauthorized {
-		t.Fatalf("break-glass admin token unexpectedly authenticated HA replication: %d", rr.Code)
+	do := func(method, auth, marker string, tlsOn bool) int {
+		req := httptest.NewRequest(method, "/api/ha/peer-status", nil)
+		if method == http.MethodPut {
+			req = httptest.NewRequest(method, "/api/ha/peer-config", nil)
+		}
+		if tlsOn {
+			req.TLS = &tls.ConnectionState{}
+		}
+		req.Header.Set("Authorization", auth)
+		if marker != "" {
+			req.Header.Set("X-WAF-HA-Sync", marker)
+		}
+		rr := httptest.NewRecorder()
+		h(rr, req)
+		return rr.Code
 	}
-
-	req = httptest.NewRequest(http.MethodPut, "/api/ha/peer-config", nil)
-	req.Header.Set("Authorization", "Bearer replica-secret")
-	rr = httptest.NewRecorder()
-	h(rr, req)
-	if rr.Code != http.StatusForbidden {
-		t.Fatalf("HA protocol marker must be required: %d", rr.Code)
+	if c := do(http.MethodGet, "Bearer admin-secret", "v2", true); c != http.StatusUnauthorized {
+		t.Fatalf("break-glass admin token unexpectedly authenticated HA replication: %d", c)
 	}
-
-	req = httptest.NewRequest(http.MethodPut, "/api/ha/peer-config", nil)
-	req.Header.Set("Authorization", "Bearer replica-secret")
-	req.Header.Set("X-WAF-HA-Sync", "v2")
-	rr = httptest.NewRecorder()
-	h(rr, req)
-	if rr.Code != http.StatusNoContent {
-		t.Fatalf("dedicated HA token rejected: %d", rr.Code)
+	if c := do(http.MethodGet, "Bearer replica-secret", "v2", false); c != http.StatusUnauthorized {
+		t.Fatalf("HA peer auth admitted without TLS: %d", c)
+	}
+	if c := do(http.MethodGet, "Bearer replica-secret", "", true); c != http.StatusForbidden {
+		t.Fatalf("HA protocol marker must be required: %d", c)
+	}
+	if c := do(http.MethodGet, "Bearer replica-secret", "v2", true); c != http.StatusNoContent {
+		t.Fatalf("dedicated HA token rejected: %d", c)
+	}
+	// Mutations additionally require a ready typed peer lane on a secondary.
+	if c := do(http.MethodPut, "Bearer replica-secret", "v2", true); c != http.StatusForbidden {
+		t.Fatalf("HA peer mutation admitted without a ready peer lane: %d", c)
 	}
 }
 
 func TestProductionHASyncCoalescesLatestPendingConfig(t *testing.T) {
-	var mu sync.Mutex
-	modes := []string{}
-	firstStarted := make(chan struct{})
-	releaseFirst := make(chan struct{})
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer r.Body.Close()
-		var env haSyncEnvelope
-		if err := json.NewDecoder(r.Body).Decode(&env); err != nil {
-			t.Errorf("decode sync envelope: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		mu.Lock()
-		modes = append(modes, env.Config.EngineMode)
-		idx := len(modes)
-		mu.Unlock()
-		if idx == 1 {
-			close(firstStarted)
-			<-releaseFirst
-		}
-		writeJSON(w, haSyncReceipt{Digest: env.TargetDigest})
-	}))
-	defer server.Close()
-
-	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	notify := newNotifier(log)
-	h := newHAEngine(log, notify)
-	h.client = server.Client()
-	h.configure(HAConfig{Enabled: true, Role: "primary", PeerURL: server.URL, PeerToken: "peer-secret", SyncConfig: true})
-
-	first := defaultConfig()
-	first.HA = h.snapshotCfg()
-	first.EngineMode = "DetectionOnly"
-	latest := first
-	latest.EngineMode = "On"
-	h.pushConfig(first)
-	select {
-	case <-firstStarted:
-	case <-time.After(2 * time.Second):
-		t.Fatal("first HA sync did not start")
-	}
-	h.pushConfig(latest)
-	close(releaseFirst)
-
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		mu.Lock()
-		count := len(modes)
-		mu.Unlock()
-		h.syncMu.Lock()
-		running := h.syncRunning
-		h.syncMu.Unlock()
-		if count >= 2 && !running {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(modes) != 2 || modes[0] != "DetectionOnly" || modes[1] != "On" {
-		t.Fatalf("HA coalescing did not converge to latest config: %#v", modes)
-	}
+	// Legacy full-config sync is disabled; see e041AssertLegacySyncDisabled.
+	e041AssertLegacySyncDisabled(t, func(c *Config) { c.RequestBodyLimit = 4321 })
 }
 
 func TestProductionCloneConfigDoesNotShareNestedSlices(t *testing.T) {

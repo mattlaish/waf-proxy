@@ -899,6 +899,9 @@ func (a *adminServer) handleObjectLocatorOverrides(w http.ResponseWriter, r *htt
 }
 
 func (a *adminServer) handleObjectLocatorOverrideUpsert(w http.ResponseWriter, r *http.Request) {
+	if !a.requireNamedGovernance(w, r, roleReviewer) {
+		return
+	}
 	var req ObjectLocatorOverride
 	if r.URL.RawQuery != "" {
 		http.Error(w, "invalid query", 400)
@@ -940,6 +943,9 @@ func (a *adminServer) handleObjectLocatorOverrideUpsert(w http.ResponseWriter, r
 }
 
 func (a *adminServer) handleObjectLocatorOverrideDelete(w http.ResponseWriter, r *http.Request) {
+	if !a.requireNamedGovernance(w, r, roleReviewer) {
+		return
+	}
 	id := r.PathValue("override_id")
 	if r.URL.RawQuery != "" || !validSequenceOperationID(id) {
 		http.Error(w, "invalid override selector", 400)

@@ -5,24 +5,33 @@ import (
 )
 
 func TestC2C5PolicyReviewObservationFence(t *testing.T) {
-	pendingReview := []struct {
-		method  string
-		pattern string
-	}{
-		{"POST", "POST /api/security/operations/{id}/ignore"},
+	type route struct{ method, pattern string }
+	// Still fenced pending source closure.
+	pendingReview := []route{
 		{"POST", "POST /api/security/operations/reclassify"},
-		{"POST", "POST /api/security/sequence/mode"},
 		{"POST", "POST /api/security/sequence/relearn"},
 		{"POST", "POST /api/security/sequence/exceptions"},
+	}
+	for _, tc := range pendingReview {
+		if policyReviewMutationAllowed(tc.method, tc.pattern) {
+			t.Fatalf("expected %s %s to remain fenced pending source closure", tc.method, tc.pattern)
+		}
+	}
+	// Admitted through the fence for restorative / non-suppressing actions
+	// only; the handlers and stores refuse Ignore, LEARN, overwrites and
+	// other variants (see policyReviewMutationAllowed).
+	restorative := []route{
+		{"POST", "POST /api/security/operations/{id}/ignore"},
+		{"POST", "POST /api/security/sequence/mode"},
 		{"DELETE", "DELETE /api/security/sequence/exceptions/{exception_id}"},
 		{"POST", "POST /api/security/object-locators/overrides"},
 		{"DELETE", "DELETE /api/security/object-locators/overrides/{override_id}"},
 		{"POST", "POST /api/security/bola/policies"},
 		{"DELETE", "DELETE /api/security/bola/policies/{policy_id}"},
 	}
-	for _, tc := range pendingReview {
-		if policyReviewMutationAllowed(tc.method, tc.pattern) {
-			t.Fatalf("expected %s %s to remain fenced pending source closure", tc.method, tc.pattern)
+	for _, tc := range restorative {
+		if !policyReviewMutationAllowed(tc.method, tc.pattern) {
+			t.Fatalf("expected restorative lane %s %s to be admitted", tc.method, tc.pattern)
 		}
 	}
 	// Legacy unreviewed routes remain fenced.

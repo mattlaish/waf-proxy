@@ -1,0 +1,35 @@
+{
+  "schema": "waf.e042.implementation-first.v1",
+  "numbered_ancestor": "R33",
+  "original_scope": "網路分割、雙主、程序／主機重啟、憑證輪替、滾動更新及備份還原演練",
+  "original_dependencies": "E04.1、E07.2",
+  "original_acceptance": "記錄切換時間、請求／session／事件損失與重複；驗證 VIP 與實際流量；離線復原設定、政策、keys 及資料，不只確認 /healthz 回應",
+  "authorized_by": "owner instruction 2026-12-22 (start E04.2)",
+  "implementation_status": "IMPLEMENTATION_PARTIAL",
+  "delivery_status": "DRILL_TOOLING_DELIVERED",
+  "tests": "TOOLING_TESTS_PASS (cmd/wafdrill incl. loopback failover simulation; tools/tests/test-e042-restore-verify.py)",
+  "drills": "NOT_RUN",
+  "build": "PASS (go build/vet ./...)",
+  "formal_review": "DEFERRED",
+  "native_qualification": "DEFERRED",
+  "drill_rows": 7,
+  "approved_numeric_thresholds": 0,
+  "authorization_to_execute": false,
+  "product_code_changed": false,
+  "dependency_acceptance": {
+    "E04.1": "PARTIAL",
+    "E07.2": "PARTIAL"
+  },
+  "ledger": {
+    "partial": 37,
+    "planned": 0,
+    "accepted": 0
+  },
+  "remaining": "All acceptance items OPEN: real two-node lab with external VIP, approved campaign and thresholds, same-version identity, measured drills D1-D7 and an offline restore of a real node.",
+  "formal_accepted": false,
+  "production": "NO-GO",
+  "scope_complete": false,
+  "full_regression_green": false,
+  "release_eligible": false,
+  "installation_approved": false
+}

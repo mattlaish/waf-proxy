@@ -276,6 +276,18 @@ func (a *adminServer) reviewIdentity(r *http.Request, min string) bool {
 // This extension is deliberately confined to the existing global policy
 // proposal/decision workflow. Other durable stores keep their own validators
 // and admission requirements until their compatibility is implemented.
+// requireNamedGovernance answers 403 before any input parsing when the caller
+// is not a live named governance identity, so unauthorized callers learn
+// nothing about input shape or store state. Handlers still re-check under
+// their own locks.
+func (a *adminServer) requireNamedGovernance(w http.ResponseWriter, r *http.Request, min string) bool {
+	if a.policyReviewIdentity(r, min) {
+		return true
+	}
+	http.Error(w, "named governance identity required", http.StatusForbidden)
+	return false
+}
+
 func (a *adminServer) policyReviewIdentity(r *http.Request, min string) bool {
 	if a.reviewIdentity(r, min) {
 		return true
@@ -609,6 +621,13 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 	id := who(r)
 	accountRoute := r.URL.Path == "/api/users/decision"
 	account := a.review.Account != nil
+	// Do not tell an unauthorized caller whether an account review is
+	// pending: without one, only a named admin may learn that state. A
+	// pending review is then checked against its author below.
+	if accountRoute && !account && !a.policyReviewIdentity(r, roleAdmin) {
+		http.Error(w, "account authority required", http.StatusForbidden)
+		return
+	}
 	if accountRoute && (r.URL.RawQuery != "" || !account || (in.Action != "apply" && in.Action != "withdraw")) {
 		http.Error(w, "account decision required", 409)
 		return

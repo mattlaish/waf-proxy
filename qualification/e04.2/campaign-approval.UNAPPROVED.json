@@ -1,0 +1,25 @@
+{
+  "format": "waf-e042-campaign-approval-v1",
+  "status": "UNAPPROVED",
+  "owner_reference": null,
+  "approved_at": null,
+  "expires_at": null,
+  "lab": {
+    "description": null,
+    "node_a": null,
+    "node_b": null,
+    "vip_and_load_balancer": null,
+    "backend_host": null,
+    "event_receiver_host": null,
+    "generator_host": null,
+    "isolation_statement": null,
+    "clock_sync": null
+  },
+  "window": {"start": null, "end": null},
+  "drills_permitted": {"D1": null, "D2": null, "D3": null, "D4": null, "D5": null, "D6": null, "D7": null},
+  "traffic": {"rate_rps": null, "duration": null, "sessions": null, "attack_every": null, "attack_path_reviewed": null},
+  "stop_conditions": null,
+  "recovery_owner": null,
+  "same_version_identity_sha256": null,
+  "thresholds_sha256": null
+}

@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,21 +19,41 @@ func r33LocalGovernanceFixture(t *testing.T) (*adminServer, string) {
 	cfgPath := filepath.Join(dir, "config.json")
 	cfg := defaultConfig()
 	cfg.EngineMode = "DetectionOnly"
-	cfg.Sites = []SiteConfig{{Name: "site-a", Listen: "127.0.0.1:0", Policy: "default", EngineMode: "DetectionOnly"}}
+	// Start from the valid default site so account candidates validate.
+	cfg.Sites[0].Name = "site-a"
+	cfg.Sites[0].EngineMode = "DetectionOnly"
+	rules := filepath.Join(dir, "local.rules")
+	if err := os.WriteFile(rules, []byte("SecRule REQUEST_URI \"@contains r33\" \"id:9100,phase:1,deny,log\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg.Policies[0].RulesPath = rules
 	hash, err := hashPassword("StrongPass#2026")
 	if err != nil {
 		t.Fatal(err)
 	}
 	cfg.Users = []UserConfig{
-		{AccountID: "acct_op_1", Username: "alice", PasswordHash: hash, Role: roleOperator},
-		{AccountID: "acct_rev_1", Username: "bob", PasswordHash: hash, Role: roleReviewer},
-		{AccountID: "acct_adm_1", Username: "carol", PasswordHash: hash, Role: roleAdmin},
+		{AccountID: "acct_0000000000000000000000000000a001", Username: "alice", PasswordHash: hash, Role: roleOperator},
+		{AccountID: "acct_0000000000000000000000000000a002", Username: "bob", PasswordHash: hash, Role: roleReviewer},
+		{AccountID: "acct_0000000000000000000000000000a003", Username: "carol", PasswordHash: hash, Role: roleAdmin},
 	}
 	if err := saveConfig(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
-	srv := &server{configPath: cfgPath, ha: newHAEngine(nil, nil)}
-	srv.rt.Store(&runtimeState{cfg: cfg})
+	cfg.Pools[0].Monitor.Type = "none"
+	cfg.Sites[0].AIMode = "off"
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	n := newNotifierBase(log)
+	srv := &server{log: log, configPath: cfgPath, notify: n, ha: newHAEngine(log, n), metrics: newMetrics(), access: newAccessRing(32), matches: newMatchRing(32), syslog: newSyslogEngine(log), ai: &aiEngine{}}
+	// Build a real runtime via the startup path (config already saved) so
+	// reviewed applies can rebuild it; direct persisted apply is fenced.
+	if err := srv.apply(cfg); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { srv.rt.Load().close() })
+	// Persist the normalized runtime image so the review predecessor matches.
+	if err := saveConfig(cfgPath, srv.rt.Load().cfg); err != nil {
+		t.Fatal(err)
+	}
 	a := &adminServer{srv: srv, token: "break-glass-admin-token-0123456789abcdef", sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog()}
 	auditPath := filepath.Join(dir, "admin-audit.jsonl")
 	_ = a.audit.configurePersistenceWithExpansion(auditPath, nil, "")
@@ -40,7 +62,7 @@ func r33LocalGovernanceFixture(t *testing.T) (*adminServer, string) {
 
 func TestR33StandaloneLocalNamedAccountGovernance(t *testing.T) {
 	a, _ := r33LocalGovernanceFixture(t)
-	h := a.handler()
+	h := withTestTLS(a.handler())
 
 	// Login as standalone named operator -> receives session bound to AccountID.
 	loginBody, _ := json.Marshal(map[string]string{"username": "alice", "password": "StrongPass#2026"})
@@ -56,7 +78,7 @@ func TestR33StandaloneLocalNamedAccountGovernance(t *testing.T) {
 		AccountID string `json:"account_id"`
 		Role      string `json:"role"`
 	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &loginResp); err != nil || loginResp.Token == "" || loginResp.AccountID != "acct_op_1" {
+	if err := json.Unmarshal(rec.Body.Bytes(), &loginResp); err != nil || loginResp.Token == "" || loginResp.AccountID != "acct_0000000000000000000000000000a001" {
 		t.Fatalf("unexpected login response: %+v err=%v", loginResp, err)
 	}
 
@@ -92,22 +114,17 @@ func TestR33StandaloneLocalNamedAccountGovernance(t *testing.T) {
 		t.Fatalf("standalone named operator blocked from policy-review: %d %s", rec.Code, rec.Body)
 	}
 
-	// Delete + recreate with same username gets a new AccountID and invalidates old session.
-	delBody, _ := json.Marshal(map[string]string{"username": "alice"})
-	req = httptest.NewRequest(http.MethodPost, "/api/users/delete", bytes.NewReader(delBody))
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("user delete failed: %d %s", rec.Code, rec.Body)
+	// Delete + recreate with same username gets a new AccountID and invalidates
+	// old session. Account changes are prepared, then explicitly applied by a
+	// named admin through the review journal; break-glass is not an author.
+	admin, err := a.sessions.createLocalWithError("carol", "acct_0000000000000000000000000000a003", roleAdmin)
+	if err != nil {
+		t.Fatal(err)
 	}
-	createBody, _ := json.Marshal(map[string]string{"username": "alice", "password": "NewStrongPass#2026", "role": roleOperator})
-	req = httptest.NewRequest(http.MethodPost, "/api/users/create", bytes.NewReader(createBody))
-	req.Header.Set("Authorization", "Bearer "+a.token)
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("user recreate failed: %d %s", rec.Code, rec.Body)
+	r33AccountChange(t, h, admin, "/api/users/delete", map[string]any{"username": "alice", "account_id": "acct_0000000000000000000000000000a001"})
+	newID := r33AccountChange(t, h, admin, "/api/users/create", map[string]any{"username": "alice", "password": "NewStrongPass#2026", "role": roleOperator})
+	if newID == "" || newID == "acct_0000000000000000000000000000a001" {
+		t.Fatalf("recreated account reused identity: %q", newID)
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
@@ -121,14 +138,15 @@ func TestR33StandaloneLocalNamedAccountGovernance(t *testing.T) {
 
 func TestR33ReviewerPagePolicyBoundary(t *testing.T) {
 	a, _ := r33LocalGovernanceFixture(t)
-	h := a.handler()
+	h := withTestTLS(a.handler())
 
-	tok, err := a.sessions.createLocalWithError("bob", "acct_rev_1", roleReviewer)
+	tok, err := a.sessions.createLocalWithError("bob", "acct_0000000000000000000000000000a002", roleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Reviewer can upsert a page policy through the reviewed transaction executor.
+	// The legacy direct page-policy upsert route is fenced: page policy changes
+	// must go through the reviewed /api/policy-review transaction.
 	ppBody, _ := json.Marshal(map[string]any{
 		"site":   "site-a",
 		"policy": PagePolicy{Path: "/login", Match: "prefix", Mode: "On", Source: "manual"},
@@ -137,8 +155,8 @@ func TestR33ReviewerPagePolicyBoundary(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer "+tok)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("reviewer pagepolicy upsert failed: %d %s", rec.Code, rec.Body)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("legacy pagepolicy upsert not fenced: %d %s", rec.Code, rec.Body)
 	}
 
 	// Reviewer cannot submit a non-page-policy change (e.g. engine_mode) via /api/policy-review.
@@ -167,9 +185,9 @@ func TestR33ReviewerPagePolicyBoundary(t *testing.T) {
 
 func TestR33EnterprisePreflightAndCompatibilityRoutes(t *testing.T) {
 	a, _ := r33LocalGovernanceFixture(t)
-	h := a.handler()
+	h := withTestTLS(a.handler())
 
-	tok, err := a.sessions.createLocalWithError("carol", "acct_adm_1", roleAdmin)
+	tok, err := a.sessions.createLocalWithError("carol", "acct_0000000000000000000000000000a003", roleAdmin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,51 +207,68 @@ func TestR33EnterprisePreflightAndCompatibilityRoutes(t *testing.T) {
 
 func TestR33PositiveSchemaEnforceLifecycle(t *testing.T) {
 	now := time.Now().UTC()
-	base := positiveSchemaStateFile{
-		Version: corePositiveVersion,
-		Profiles: map[string]PositiveSchemaProfileVersion{
-			"prof_v1": {ID: "prof_v1", OperationID: "POST /v1/orders", Fields: []PositiveSchemaField{{Location: "body", Path: "id"}}},
-			"prof_v2": {ID: "prof_v2", OperationID: "POST /v1/orders", Fields: []PositiveSchemaField{{Location: "body", Path: "id"}}},
-		},
-		VersionsByOperation: map[string][]string{"POST /v1/orders": {"prof_v1", "prof_v2"}},
-		Deployments: map[string]PositiveSchemaDeployment{
-			"POST /v1/orders": {
-				OperationID:      "POST /v1/orders",
-				ProfileVersionID: "prof_v1",
-				Mode:             positiveSchemaModeEnforce,
-				BlockStatus:      400,
-			},
-		},
-		Exceptions: map[string]PositiveSchemaException{},
+	base, op := coreLifecycleFixture()
+	req := corePositiveLifecycleRequest{ProfileVersionID: positiveSchemaProfileID(op, 2), Reason: "promote newer approved schema profile"}
+	// A live ENFORCE deployment cannot swap its enforced profile in place; the
+	// operator must first step the mode down (fail closed).
+	d := base.Deployments[op]
+	d.Mode = positiveSchemaModeEnforce
+	base.Deployments[op] = d
+	if _, _, err := corePositiveLifecycleCandidate(base, req, "activate", op, "", "alice", now); err == nil {
+		t.Fatal("ENFORCE profile swapped in place")
 	}
-	next, _, err := corePositiveLifecycleCandidate(base, corePositiveLifecycleRequest{
-		ProfileVersionID: "prof_v2",
-		Reason:           "promote newer approved schema profile",
-	}, "activate", "POST /v1/orders", "", "alice", now)
-	if err != nil {
-		t.Fatalf("ENFORCE activate to newer approved profile failed: %v", err)
+	d.Mode = positiveSchemaModeDetect
+	base.Deployments[op] = d
+	next, _, err := corePositiveLifecycleCandidate(base, req, "activate", op, "", "alice", now)
+	if err != nil || next.Deployments[op].ProfileVersionID != req.ProfileVersionID {
+		t.Fatalf("DETECT activate to newer approved profile failed: %v", err)
 	}
-	if next.Deployments["POST /v1/orders"].ProfileVersionID != "prof_v2" {
-		t.Fatalf("profile not updated: %+v", next.Deployments["POST /v1/orders"])
-	}
-
-	// Enabled exception blocks ENFORCE profile activate.
+	// An enabled exception bound to the target profile blocks activation so
+	// it cannot silently regain effect.
 	exp := now.Add(time.Hour)
-	base.Exceptions["ex1"] = PositiveSchemaException{
-		ID:               "ex1",
-		OperationID:      "POST /v1/orders",
-		ProfileVersionID: "prof_v1",
-		ViolationType:    "TYPE_MISMATCH",
-		Field:            "body|id",
-		Enabled:          true,
-		ExpiresAt:        &exp,
-		CreatedBy:        "alice",
+	base.Exceptions["ex1"] = PositiveSchemaException{ID: "ex1", OperationID: op, ProfileVersionID: req.ProfileVersionID, ViolationType: "ENUM_MISMATCH", Field: "body|currency", Enabled: true, ExpiresAt: &exp, CreatedBy: "alice"}
+	if _, _, err := corePositiveLifecycleCandidate(base, req, "activate", op, "", "alice", now); err == nil {
+		t.Fatal("activate succeeded despite enabled exception for target profile")
 	}
-	if _, _, err := corePositiveLifecycleCandidate(base, corePositiveLifecycleRequest{
-		ProfileVersionID: "prof_v2",
-		Reason:           "should block with active exception",
-	}, "activate", "POST /v1/orders", "", "alice", now); err == nil {
-		t.Fatal("ENFORCE activate succeeded despite enabled exception")
+}
+
+// r33AccountChange prepares one account change and applies it, returning the
+// resulting account identity from the prepared change.
+func r33AccountChange(t *testing.T, h http.Handler, token, path string, body map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s prepare failed: %d %s", path, rec.Code, rec.Body)
 	}
-	_ = os.RemoveAll
+	var prep struct {
+		Version string `json:"version"`
+		Target  string `json:"target_sha256"`
+		Change  struct {
+			After *struct {
+				AccountID string `json:"account_id"`
+			} `json:"after"`
+			Before *struct {
+				AccountID string `json:"account_id"`
+			} `json:"before"`
+		} `json:"account_change"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &prep); err != nil {
+		t.Fatal(err)
+	}
+	dec, _ := json.Marshal(map[string]string{"version": prep.Version, "target_sha256": prep.Target, "action": "apply"})
+	req = httptest.NewRequest(http.MethodPost, "/api/users/decision", bytes.NewReader(dec))
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("%s apply failed: %d %s", path, rec.Code, rec.Body)
+	}
+	if prep.Change.After != nil {
+		return prep.Change.After.AccountID
+	}
+	return ""
 }

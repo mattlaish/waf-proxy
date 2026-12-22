@@ -4,6 +4,7 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[2]
 checks=[]
+txn = (ROOT / 'core_observation_transactions.go').read_text(encoding='utf-8')
 def req(cond,msg):
     if not cond:
         print(f"API64_SOURCE_GATE_FAIL: {msg}", file=sys.stderr); sys.exit(1)
@@ -34,7 +35,7 @@ req('MaxRecentSessions' in base and 'RecentSessionTTL' in base and 'evictedRecen
 req('recordRecentSessionLocked(session, at)' in learn, 'expired/evicted active sessions enter bounded recent-session evidence')
 req('pruneOperationsLocked(now)' in base and 'v.ExpiresAt.After(now)' in src, 'recent-session TTL cleanup is wired into pruning')
 req('resetAndRelearn' in src and 'result.PreservedExceptions' in src and 'c.Mode = sequenceDetectionLearn' in src, 'site reset/relearn preserves exceptions and returns to LEARN')
-req('if v.Site == site' in src and 'delete(s.workflows, id)' in src and 'delete(s.transitions, id)' in src, 'reset/relearn is site-scoped across learned/runtime state')
+req(src.count('if v.Site == site {') >= 2 and 'v != nil && v.Site == site' in src and 'result.RemovedTransitions++' in src and 'result.RemovedWorkflows++' in src, 'reset/relearn is site-scoped across learned/runtime state')
 req('createSequenceException' in src and 'exception must include workflow or normalized operation scope' in src, 'exception CRUD rejects broad site-only exemptions')
 req('sequenceMaximumExceptionTTL' in src and 'exception ttl exceeds maximum' in src, 'new exceptions are TTL bounded')
 req('len(s.exceptions) >= s.settings.MaxExceptions' in src, 'exception CRUD enforces existing cardinality cap')
@@ -54,8 +55,11 @@ for route in (
 req('authRole(roleReviewer, a.handleSequenceMode)' in admin and 'authRole(roleReviewer, a.handleSequenceRelearn)' in admin, 'sequence control mutations require Reviewer-or-higher RBAC')
 req('authRole(roleReviewer, a.handleSequenceExceptionCreate)' in admin and 'authRole(roleReviewer, a.handleSequenceExceptionDelete)' in admin, 'exception mutations require Reviewer-or-higher RBAC')
 for action in ('api_sequence.mode','api_sequence.relearn','api_sequence.exception_create','api_sequence.exception_delete'):
-    req(action in src, f'control mutation is audited: {action}')
-req('persistSequenceMutation' in src and 'a.srv.sequence.save(a.srv.configPath)' in src, 'sequence control mutations persist durable state immediately')
+    # Management mutations run through the shared observation transaction,
+    # which audits '<family>.intent' / '.committed' with the kind in detail.
+    kind = action.split('.', 1)[1]
+    req(f'commitManagement(a.srv.configPath, "{kind}"' in src and 'audit(family+".intent"' in txn and 'audit(family+".committed"' in txn and 'return "api_sequence_management"' in txn, f'control mutation is audited: {action}')
+req('commitObservationImage(configPath, "api-sequence.json"' in txn and 'writeObservationImage(configPath, name, reserved)' in txn, 'sequence control mutations persist durable state immediately')
 for label in ('API usage patterns','Learning progress','Active / recent sessions','Learned workflows','Unusual request order','Exceptions','Reset / relearn'):
     req(label in ui, f'operations console exposes {label}')
 req('/api/security/sequence/learning-state' in ui and '/api/security/sequence/recent-sessions' in ui and '/api/security/sequence/exceptions' in ui, 'console reads operations endpoints')

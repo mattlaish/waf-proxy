@@ -4,6 +4,12 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[2]
 checks=[]
+import re as _re
+_persist = (Path(__file__).resolve().parents[2] / "api_security_persist.go").read_text()
+_bind = _persist[_persist.index("func bindAPIStateKey("):]
+_bind = _bind[:_bind.index("\n}\n")]
+KEY_HELPER_PRIVATE = "f.Chmod(0600)" in _bind and "os.CreateTemp(" in _bind and "os.Link(temp, path)" in _bind
+txn=(ROOT/'core_observation_transactions.go').read_text(encoding='utf-8')
 def req(cond,msg):
     if not cond:
         print(f"API71_SOURCE_GATE_FAIL: {msg}", file=sys.stderr); sys.exit(1)
@@ -42,7 +48,7 @@ req('objectLocatorTypeEligible' in src, 'query/body discovery uses typed evidenc
 req('objectValue string // transient API-7.1 input; never persisted' in schema, 'raw object sample is unexported transient-only state')
 req('hmac.New(sha256.New, key)' in src and 'digestValue' in src, 'object values are keyed with HMAC-SHA256')
 req('h.Sum(nil)[:20]' in src, 'persisted object value digest is bounded')
-req('api-object-locator.key' in src and 'f.Chmod(0o600)' in src, 'separate fingerprint key is persisted mode 0600')
+req('bindAPIStateKey(configPath, "api-object-locator.key", "api-object-locators.json"' in src and KEY_HELPER_PRIVATE, 'separate fingerprint key is persisted mode 0600')
 req('api-object-locators.json' in src, 'object locator state has dedicated durable file')
 req('objectLocatorMaxLocators      = 4096' in src, 'global locator cardinality is bounded')
 req('objectLocatorMaxPerOperation  = 32' in src, 'per-operation locator cardinality is bounded')
@@ -57,21 +63,22 @@ req('ObjectValue' not in schema, 'no exported raw ObjectValue field exists in sc
 
 # Async integration and persistence/restart.
 req('objectLocators *objectLocatorStore' in obs, 'bounded observation plane owns API-7.1 store integration')
-req('p.objectLocators.noteObservation(op, samples)' in obs, 'background observation consumer performs locator discovery')
-req('s.objectLocators.noteObservation(op, samples)' in main, 'minimal-server fallback retains locator discovery')
+req('noteOperationReferences(p.apiOps, p.schema, p.objectLocators,' in obs and 'locators.noteObservation(op, samples)' in obs, 'background observation consumer performs locator discovery')
+req('noteOperationReferences(s.apiOps, s.schema, s.objectLocators,' in main, 'minimal-server fallback retains locator discovery')
 req('*objectLocatorStore' in main and 'newObjectLocatorStore()' in main, 'server initializes API-7.1 store')
 req('s.objectLocators.load(*configPath)' in main, 'API-7.1 state restores before traffic')
 req('s.objectLocators.refreshContractSources(s.contracts)' in main, 'declared contract locators are rebuilt on startup')
 req('s.observations.objectLocators = s.objectLocators' in main, 'production observation plane receives API-7.1 store')
-req('objectLocators *objectLocatorStore' in persist and 'objectLocators.save(configPath)' in persist, 'API autosave/final flush includes API-7.1 state')
-req('a.srv.objectLocators.refreshContractSources(a.srv.contracts)' in contract, 'OpenAPI matching refreshes API-7.1 declared sources')
+req('objectLocators *objectLocatorStore' in persist and '{"object_locator", objectLocators.save}' in persist and 'final <- save()' in persist, 'API autosave/final flush includes API-7.1 state')
+# Declared OpenAPI sources refresh at startup and on every locator inventory read.
+req('s.objectLocators.refreshContractSources(s.contracts)' in main and 'a.srv.objectLocators.refreshContractSources(a.srv.contracts)' in src, 'OpenAPI matching refreshes API-7.1 declared sources')
 req('state.Version != 0 && state.Version != objectLocatorStateVersion' in src, 'durable object-locator state is versioned fail-closed')
 req('validObjectLocator(v, now)' in src and 'validObjectLocatorOverride(v)' in src, 'restart restore revalidates durable locator/control state')
 
 # Operator semantics, RBAC, audit, and no authorization authority.
 req('objectLocatorOverrideInclude' in src and 'objectLocatorOverrideSuppress' in src, 'operator INCLUDE/SUPPRESS semantics exist')
 req('maximum object locator overrides reached' in src, 'operator configuration cap is enforced')
-req('removeOperatorSourceLocked' in src, 'override replacement/deletion reconciles operator source cleanly')
+req('removeLocatorOperatorSource(' in src, 'override replacement/deletion reconciles operator source cleanly')
 for route in (
     'GET /api/security/object-locators',
     'GET /api/security/object-locators/overrides',
@@ -82,8 +89,12 @@ for route in (
 req('authRole(roleReviewer, a.handleObjectLocators)' in admin, 'locator evidence read requires Reviewer-or-higher')
 req('authRole(roleReviewer, a.handleObjectLocatorOverrideUpsert)' in admin and 'authRole(roleReviewer, a.handleObjectLocatorOverrideDelete)' in admin, 'locator mutations require Reviewer-or-higher')
 for action in ('api_object_locator.view','api_object_locator.override_view','api_object_locator.override_upsert','api_object_locator.override_delete'):
-    req(action in src, f'API-7.1 admin action is audited: {action}')
-req('persistObjectLocatorMutation' in src and 'a.srv.objectLocators.save(a.srv.configPath)' in src, 'operator mutations persist immediately')
+    kind = action.split('.', 1)[1]
+    if kind.endswith('view'):
+        req(action in src, f'API-7.1 admin action is audited: {action}')
+    else:
+        req(f'commitManagement(a.srv.configPath, "{kind}"' in src and 'audit(family+".intent"' in txn and 'return "api_locator_management"' in txn, f'API-7.1 admin action is audited: {action}')
+req('commitObservationImage(configPath, "api-object-locators.json"' in txn and 'writeObservationImage(configPath, name, reserved)' in txn, 'operator mutations persist immediately')
 req('BOLA_CANDIDATE' not in src and 'OWNER_MATCH' not in src and 'OWNER_MISMATCH' not in src, 'API-7.1 introduces no BOLA or ownership verdict')
 req('StatusForbidden' not in src and 'StatusUnauthorized' not in src, 'API-7.1 has no request authorization/blocking response primitive')
 req('func (s *objectLocatorStore) wrap' not in src, 'API-7.1 does not install a request-path enforcement wrapper')

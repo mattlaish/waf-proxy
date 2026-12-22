@@ -275,24 +275,44 @@ func TestAPI64V3MigrationDefaultsToLearnAndV4PersistsControls(t *testing.T) {
 func TestAPI64AdminControlsRequireReviewerPersistAndAudit(t *testing.T) {
 	settings := api63TestSettings()
 	s := testSequenceStore(settings)
+	// Only explicit activation of mature-workflow monitoring (LEARN -> DETECT)
+	// is admitted through the management transaction, so train first.
+	a1 := apiOperationID("admin64", http.MethodPost, "/login")
+	b1 := apiOperationID("admin64", http.MethodGet, "/profile")
+	api64TrainWithoutMode(s, "admin64", "admin64", []string{a1, b1}, 3, time.Date(2026, 9, 24, 16, 0, 0, 0, time.UTC))
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.json")
-	a := &adminServer{srv: &server{sequence: s, configPath: configPath}, token: "break-glass", sessions: newSessionStore(), audit: newAuditLog()}
-	h := a.handler()
-	viewer := a.sessions.create("viewer-user", roleViewer)
-	req := httptest.NewRequest(http.MethodPost, "/api/security/sequence/mode", bytes.NewBufferString(`{"site":"admin64","mode":"LEARN"}`))
-	req.Header.Set("Authorization", "Bearer "+viewer)
-	rr := httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
-	if rr.Code != http.StatusForbidden {
+	// Management commits start from the verified saved observation.
+	if err := s.save(configPath); err != nil {
+		t.Fatal(err)
+	}
+	srv := &server{sequence: s, configPath: configPath}
+	srv.rt.Store(&runtimeState{cfg: defaultConfig()})
+	a := &adminServer{srv: srv, token: "break-glass", sessions: newSessionStore(), audit: newAuditLog(), socOutbox: filepath.Join(dir, "notification-outbox")}
+	if err := a.audit.configurePersistence(filepath.Join(dir, "admin-audit.jsonl"), nil); err != nil {
+		t.Fatal(err)
+	}
+	defer a.audit.persistLock.Close()
+	h := withTestTLS(a.handler())
+	post := func(token, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/security/sequence/mode", bytes.NewBufferString(body))
+		req.Header.Set("Authorization", "Bearer "+token)
+		rr := httptest.NewRecorder()
+		h.ServeHTTP(rr, req)
+		return rr
+	}
+	viewer := testLiveSession(a, "viewer-user", roleViewer)
+	if rr := post(viewer, `{"site":"admin64","mode":"DETECT"}`); rr.Code != http.StatusForbidden {
 		t.Fatalf("viewer status=%d want 403", rr.Code)
 	}
-
-	reviewer := a.sessions.create("review-user", roleReviewer)
-	req = httptest.NewRequest(http.MethodPost, "/api/security/sequence/mode", bytes.NewBufferString(`{"site":"admin64","mode":"LEARN"}`))
-	req.Header.Set("Authorization", "Bearer "+reviewer)
-	rr = httptest.NewRecorder()
-	h.ServeHTTP(rr, req)
+	reviewer := testLiveSession(a, "review-user", roleReviewer)
+	if rr := post(reviewer, `{"site":"admin64","mode":"LEARN"}`); rr.Code != http.StatusForbidden {
+		t.Fatalf("LEARN demotion admitted: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := post("break-glass", `{"site":"admin64","mode":"DETECT"}`); rr.Code == http.StatusOK {
+		t.Fatal("break-glass admitted as named reviewer")
+	}
+	rr := post(reviewer, `{"site":"admin64","mode":"DETECT"}`)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("reviewer status=%d body=%s", rr.Code, rr.Body.String())
 	}
@@ -300,8 +320,8 @@ func TestAPI64AdminControlsRequireReviewerPersistAndAudit(t *testing.T) {
 		t.Fatalf("mode mutation not persisted: %v", err)
 	}
 	found := false
-	for _, e := range a.audit.list(20) {
-		if e.Action == "api_sequence.mode" && e.User == "review-user" {
+	for _, e := range a.audit.list(50) {
+		if strings.HasPrefix(e.Action, "api_sequence_management.") && strings.Contains(e.Detail, "mode") {
 			found = true
 		}
 	}

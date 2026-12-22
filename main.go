@@ -2333,6 +2333,25 @@ func pagePolicyDirectives(pages []PagePolicy) string {
 			fmt.Fprintf(&b, " SecRule REQUEST_METHOD \"@rx %s\" \"t:none%s\"\n", methodRX, fieldActs.String())
 			id++
 		}
+		// Coraza removes targets by exact variable, and CRS rules inspect the
+		// ARGS collection, so an ARGS_POST:<name> removal alone never reaches
+		// them. Also remove ARGS:<name>, but only when the query string carries
+		// no argument of the same name: ARGS:<name> covers query values too,
+		// and a same-named query argument must stay inspected.
+		for _, fp := range pp.Fields {
+			ids := sanitizeIDs(fp.ExcludeRuleIDs)
+			if len(ids) == 0 || (fp.Source != "" && fp.Source != "ARGS_POST") {
+				continue
+			}
+			var argActs strings.Builder
+			for _, rid := range ids {
+				fmt.Fprintf(&argActs, ",ctl:ruleRemoveTargetById=%d;ARGS:%s", rid, fp.Name)
+			}
+			fmt.Fprintf(&b, "SecRule REQUEST_FILENAME \"%s %s\" \"id:%d,phase:1,pass,nolog,chain\"\n", op, path, id)
+			fmt.Fprintf(&b, " SecRule REQUEST_METHOD \"@rx %s\" \"t:none,chain\"\n", methodRX)
+			fmt.Fprintf(&b, "  SecRule &ARGS_GET:%s \"@eq 0\" \"t:none%s\"\n", fp.Name, argActs.String())
+			id++
+		}
 
 		// A partial argument collection must not be treated as a successful field
 		// validation. Keep this guard inside the same page and method scope.

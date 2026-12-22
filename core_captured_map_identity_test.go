@@ -28,7 +28,7 @@ func TestCapturedMapIdentityAdmission(t *testing.T) {
 		{"control sites", "api-sequence.json", "api-sequence.key", `{"version":2,"sessions":[],"transitions":[],"controls":[{"site":"local"},{"site":"local"}]}`, true},
 		{"locator IDs", "api-object-locators.json", "api-object-locator.key", `{"locators":[{"id":"one"},{"id":"one"}],"overrides":[]}`, true},
 		{"override IDs", "api-object-locators.json", "api-object-locator.key", `{"locators":[],"overrides":[{"id":"one"},{"id":"one"}]}`, true},
-		{"separate locator maps", "api-object-locators.json", "api-object-locator.key", `{"locators":[{"id":"one"}],"overrides":[{"id":"one"}]}`, false},
+		{"separate locator maps", "api-object-locators.json", "api-object-locator.key", `{"locators":[{"id":"one"}],"overrides":[{"id":"one"}]}`, true}, // synthetic rows fail full row validation
 		{"relationship IDs", "api-object-relationships.json", "api-object-relationship.key", `{"relationships":[{"id":"one"},{"id":"one"}]}`, true},
 		{"candidate IDs", "api-bola-candidates.json", "", `{"candidates":[{"id":"one"},{"id":"one"}]}`, true},
 		{"distinct candidate IDs", "api-bola-candidates.json", "", `{"candidates":[{"id":"one"},{"id":"two"}]}`, false},
@@ -46,7 +46,15 @@ func TestCapturedMapIdentityAdmission(t *testing.T) {
 				}
 			}
 			if err := packageDecodeAPIState(c.file, []byte(c.raw)); err != nil {
-				t.Fatalf("fixture envelope: %v", err)
+				// Locator state is fully row-validated at decode (including
+				// duplicate identities), which subsumes the map identity check.
+				if c.file != "api-object-locators.json" || !c.refused {
+					t.Fatalf("fixture envelope: %v", err)
+				}
+				if err := verifyPackageAPIStateDir(dir); err == nil {
+					t.Fatal("offline admission accepted invalid locator state")
+				}
+				return
 			}
 			if err := verifyPackageAPIStateDir(dir); (err != nil) != c.refused {
 				t.Fatalf("offline admission: %v; want refused=%v", err, c.refused)

@@ -163,10 +163,16 @@ SecRule REQUEST_HEADERS:Content-Type "@beginsWith application/json" "id:187102,p
 				if it := tx.ProcessRequestHeaders(); it != nil {
 					t.Fatalf("header interrupt: %+v", it)
 				}
-				if !tx.IsRequestBodyAccessible() {
-					if mode == "Off" {
-						return
+				// With the engine Off, Coraza (v3.8+) performs no body
+				// buffering or inspection at all, even if the body is nominally
+				// accessible; there is nothing further to evaluate.
+				if mode == "Off" {
+					if it, _, err := tx.WriteRequestBody([]byte(tc.body)); err != nil || it != nil {
+						t.Fatalf("engine Off interrupted: %+v %v", it, err)
 					}
+					return
+				}
+				if !tx.IsRequestBodyAccessible() {
 					t.Fatal("body inaccessible")
 				}
 				if it, n, err := tx.WriteRequestBody([]byte(tc.body)); err != nil || it != nil || int64(n) != int64(len(tc.body)) {

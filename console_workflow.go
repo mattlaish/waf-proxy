@@ -174,6 +174,9 @@ func (a *adminServer) handleNotificationAuditMutation(w http.ResponseWriter, r *
 func (a *adminServer) runReviewedDeliveryTest(w http.ResponseWriter, r *http.Request, kind string,
 	observe func() (uint64, string, bool), send func(*deliveryTestRequest, string) error, stats func() map[string]any) {
 	var in deliveryTestRequest
+	if !a.requireNamedGovernance(w, r, roleOperator) {
+		return
+	}
 	if r.URL.RawQuery != "" {
 		http.Error(w, "invalid delivery test selector", 400)
 		return

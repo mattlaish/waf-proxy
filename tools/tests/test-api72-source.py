@@ -4,6 +4,11 @@ import sys
 
 ROOT=Path(__file__).resolve().parents[2]
 checks=[]
+import re as _re
+_persist = (Path(__file__).resolve().parents[2] / "api_security_persist.go").read_text()
+_bind = _persist[_persist.index("func bindAPIStateKey("):]
+_bind = _bind[:_bind.index("\n}\n")]
+KEY_HELPER_PRIVATE = "f.Chmod(0600)" in _bind and "os.CreateTemp(" in _bind and "os.Link(temp, path)" in _bind
 def req(cond,msg):
     if not cond:
         print(f"API72_SOURCE_GATE_FAIL: {msg}", file=sys.stderr); sys.exit(1)
@@ -33,7 +38,7 @@ req('verifiedAPIIdentity(r)' in src, 'only API-5 verified request identity is co
 req('apiIdentityContextKey' not in src, 'API-7.2 does not manufacture/replace API-5 verification context')
 req('id.Subject' in src and 'id.ClientID' in src and 'id.TenantID' in src, 'only fields from verified API-5 context feed pseudonyms')
 req('hmac.New(sha256.New, key)' in src, 'identity evidence uses keyed HMAC-SHA256')
-req('api-object-relationship.key' in src and 'f.Chmod(0o600)' in src, 'relationship pseudonym key is dedicated and mode 0600')
+req('bindAPIStateKey(configPath, "api-object-relationship.key", "api-object-relationships.json"' in src and KEY_HELPER_PRIVATE, 'relationship pseudonym key is dedicated and mode 0600')
 req('h.Sum(nil)[:20]' in src, 'identity pseudonym is a bounded keyed digest')
 req('Issuer' not in ''.join(line for line in src.splitlines() if 'json:' in line), 'durable relationship JSON has no raw issuer field')
 req('Subject ' not in ''.join(line for line in src.splitlines() if 'json:' in line), 'durable relationship JSON has no raw subject field')
@@ -79,7 +84,7 @@ req('objectRelationshipStateVersion' in src, 'relationship durable schema is exp
 req('state.Version != 0 && state.Version != objectRelationshipStateVersion' in src, 'unknown relationship state versions fail closed')
 req('validObjectRelationship(v, now)' in src, 'restored relationship rows are revalidated')
 req('len(s.relationships) >= objectRelationshipMaxRelations' in src and 'countIdentityLocked' in src and 'countObjectLocked' in src, 'restart restoration reapplies cardinality limits')
-req('objectRelationships.save(configPath)' in persist, 'API autosave/final flush persists API-7.2 state')
+req('{"object_relationship", objectRelationships.save}' in persist and 'final <- save()' in persist, 'API autosave/final flush persists API-7.2 state')
 req('s.objectRelationships.load(*configPath)' in main, 'API-7.2 state restores before traffic')
 req('s.objectRelationships.start()' in main, 'API-7.2 async worker starts before listeners')
 req('s.objectRelationships.stopAndDrain()' in main, 'API-7.2 accepted observations drain before final persistence')

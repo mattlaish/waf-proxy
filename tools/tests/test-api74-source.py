@@ -15,6 +15,10 @@ build=(ROOT/'build.sh').read_text(encoding='utf-8')
 ci=(ROOT/'.github/workflows/ci.yml').read_text(encoding='utf-8')
 
 checks=[]
+inv=(ROOT/'investigation_e022.go').read_text(encoding='utf-8')
+rec=(ROOT/'core_investigation_recovery.go').read_text(encoding='utf-8')
+import re as _re
+srcws=_re.sub(r'[ \t]+',' ',src)
 def req(cond,msg):
     if not cond:
         raise SystemExit('API74_SOURCE_GATE_FAIL: '+msg)
@@ -44,14 +48,15 @@ req('reason_code is required for reviewed workflow states' in src,'reviewed stat
 req('unsupported reason_code' in src,'unrecognized workflow reason rejected')
 
 # Evidence view joins detector candidate without mutating/removing detector evidence.
-for token in ('type BOLAEvidenceView struct','BOLACandidate `json:"candidate"`','EffectiveAction','WorkflowState','Reopened','Suppressed'):
-    req(token in src,f'evidence view includes {token}')
+for token in ('type BOLAEvidenceView struct','Candidate BOLACandidate `json:"candidate"`','EffectiveAction','WorkflowState','Reopened','Suppressed'):
+    req(token in srcws,f'evidence view includes {token}')
 req('EffectiveAction: bolaPolicyActionReview' in src,'default evidence action is REVIEW')
 req('view.Suppressed = p.Action == bolaPolicyActionSuppress' in src,'SUPPRESS is evidence visibility/routing metadata')
 req('candidates.snapshot()' in src,'API-7.4 reads API-7.3 evidence snapshot')
 req('delete(candidates' not in src and 'delete(srv.bolaCandidates' not in src,'API-7.4 never deletes detector candidates')
-req('CandidateLastSeen' in src and 'c.LastSeen.After(r.CandidateLastSeen)' in src,'new detector evidence reopens dismissed/resolved workflow')
-req('view.WorkflowState = bolaWorkflowOpen' in src and 'view.Reopened = true' in src,'reopened evidence returns to OPEN state')
+# Closure binds the exact observed evidence digest; any new evidence reopens it.
+req('CandidateLastSeen' in src and 'r.EvidenceSHA256 != digest' in inv and 'v.Reopened = r.State != bolaWorkflowOpen' in inv,'new detector evidence reopens dismissed/resolved workflow')
+req('v := investigationView{State: bolaWorkflowOpen' in inv and 'view.WorkflowState = view.Investigation.State' in src and 'view.Reopened = view.Investigation.Reopened' in src,'reopened evidence returns to OPEN state')
 
 # Deterministic, bounded policy matching.
 req('bolaPolicyID(operationID, locatorID, candidateType, minConfidence string)' in src,'policy ID derives from normalized scope')
@@ -64,11 +69,11 @@ req('p.CandidateType == "" || p.CandidateType == c.Type' in src,'optional candid
 req('locator_id must belong to operation_id' in src,'locator scope cross-validated against API-7.1 operation')
 
 # Resource bounds and lifecycle.
-req('bolaPolicyMaxRules     = 1024' in src,'policy cardinality bounded')
-req('bolaReviewMaxRecords   = 4096' in src,'review cardinality bounded')
-req('bolaPolicyDefaultTTL   = 30 * 24 * time.Hour' in src,'policy default TTL bounded')
-req('bolaPolicyMaxTTL       = 180 * 24 * time.Hour' in src,'policy maximum TTL bounded')
-req('bolaReviewDefaultTTL   = 30 * 24 * time.Hour' in src,'review TTL bounded')
+req('bolaPolicyMaxRules = 1024' in srcws,'policy cardinality bounded')
+req('bolaReviewMaxRecords = 4096' in srcws,'review cardinality bounded')
+req('bolaPolicyDefaultTTL = 30 * 24 * time.Hour' in srcws,'policy default TTL bounded')
+req('bolaPolicyMaxTTL = 180 * 24 * time.Hour' in srcws,'policy maximum TTL bounded')
+req('bolaReviewDefaultTTL = 30 * 24 * time.Hour' in srcws,'review TTL bounded')
 req('len(s.policies) >= bolaPolicyMaxRules' in src,'policy cap enforced')
 req('len(s.reviews) >= bolaReviewMaxRecords' in src,'review cap enforced')
 req('ttl < time.Minute || ttl > bolaPolicyMaxTTL' in src,'policy TTL range enforced')
@@ -77,15 +82,15 @@ req('!p.ExpiresAt.After(now)' in src and '!r.ExpiresAt.After(now)' in src,'expir
 req('sync.RWMutex' in src,'API-7.4 state is concurrency protected')
 
 # Restart-safe persistence.
-req('bolaPolicyStateVersion = 1' in src,'API-7.4 state is versioned')
+req('bolaPolicyStateVersion = 3' in srcws,'API-7.4 state is versioned')
 req('api-bola-policy.json' in src,'API-7.4 has dedicated durable state file')
-req('state.Version != 0 && state.Version != bolaPolicyStateVersion' in src,'unknown API-7.4 state versions fail closed')
-req('validBOLAPolicy(p, now)' in src,'restored policies revalidated')
-req('validBOLAEvidenceReview(r, now)' in src,'restored reviews revalidated')
+req('state.Version != 0 && state.Version != 1 && state.Version != 2 && state.Version != bolaPolicyStateVersion' in src and 'unsupported BOLA policy state version' in src,'unknown API-7.4 state versions fail closed')
+req('!validBOLAPolicy(p, p.UpdatedAt)' in src,'restored policies revalidated')
+req('!validBOLAEvidenceReview(r, r.UpdatedAt)' in src,'restored reviews revalidated')
 req('bolaPolicy          *bolaPolicyStore' in main,'server owns API-7.4 store')
 req('bolaPolicy:          newBOLAPolicyStore()' in main,'server initializes API-7.4 store')
 req('s.bolaPolicy.load(*configPath)' in main,'API-7.4 state restores before traffic')
-req('bolaPolicy.save(configPath)' in persist,'API security autosave persists API-7.4 state')
+req('{"bola_policy", bolaPolicy.save}' in persist and 'final <- save()' in persist,'API security autosave persists API-7.4 state')
 req('s.bolaPolicy' in main[main.index('startAPISecurityAutosave'):], 'main autosave call includes API-7.4 store')
 
 # API-7.4 is not on the request-path/detection authority chain.
@@ -117,17 +122,25 @@ for route in routes:
 for handler in ('handleBOLAEvidence','handleBOLAEvidenceWorkflow','handleBOLAPolicies','handleBOLAPolicyUpsert','handleBOLAPolicyDelete','handleBOLAPolicyStatus'):
     req(f'authRole(roleReviewer, a.{handler})' in admin,f'{handler} requires Reviewer-or-higher')
 for event in ('api_bola.policies_view','api_bola.policy_upsert','api_bola.policy_delete','api_bola.evidence_view','api_bola.evidence_workflow','api_bola.policy_status_view'):
-    req(event in src,f'audit event exists: {event}')
-req('persistBOLAPolicyMutation' in src and 'bolaPolicy.save(a.srv.configPath)' in src,'mutations persist before success')
+    if event == 'api_bola.evidence_workflow':
+        req('a.handleInvestigationWorkflow(w, r, "BOLA"' in src and 'a.srv.bolaPolicy.commitInvestigation(' in inv and 'audit("api_investigation.intent"' in inv and 'audit("api_investigation.committed"' in inv,f'audit event exists: {event}')
+        continue
+    if event in ('api_bola.policy_upsert','api_bola.policy_delete'):
+        # Mutations are audited by the shared investigation transaction.
+        req('a.srv.bolaPolicy.commitPolicyMutation(' in src and 'audit("api_investigation.intent"' in rec and 'audit("api_investigation.committed"' in rec,f'audit event exists: {event}')
+    else:
+        req(event in src,f'audit event exists: {event}')
+req('s.writeInvestigationSnapshotLocked(configPath)' in rec and 's.confirmPolicyMutationLocked(configPath)' in rec,'mutations persist before success')
 
 # Console completeness and authority messaging.
 for token in ('Possible unauthorized record access','api_bola_evidence','api_bola_policies','api_bola_policy_save','api_bola_policy_action','api_bola_policy_type','api_bola_policy_conf','api_bola_policy_ttl'):
     req(token in ui,f'Admin console includes {token}')
-for action in ('Investigate','Dismiss','Resolve','Reopen'):
-    req(f'>{action}<' in ui,f'Admin console workflow action exists: {action}')
+# Workflow buttons are rendered from an escaped [state, reason, label] table.
+for action in ('Investigate','Dismiss as false positive','Resolve after fix','Reopen'):
+    req(f'"{action}"]' in ui and 'api-investigation-workflow' in ui,f'Admin console workflow action exists: {action}')
 req('These are signals for investigation' in ui,'console labels inferred evidence as non-authoritative')
 req('they do not establish record ownership or block requests' in ui,'console states no BOLA request blocking')
-req('Choose which record-access findings need review and which should be ignored' in ui,'console explains evidence-policy semantics')
+req('Add an enabled review rule at a new policy identity' in ui and 'adding suppression is unavailable' in ui and 'These settings do not block requests' in ui,'console explains evidence-policy semantics')
 actions=re.search(r'<select id="api_bola_policy_action">(.*?)</select>',ui,re.S)
 req(actions is not None and re.findall(r'<option value="([^"]+)"',actions.group(1)) == ['REVIEW','SUPPRESS'],'console exposes REVIEW/SUPPRESS only')
 req('These settings do not block requests' in ui,'console explicitly rejects ENFORCE policy semantics')

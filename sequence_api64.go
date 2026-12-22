@@ -483,6 +483,9 @@ func (a *adminServer) handleSequenceExceptionCreate(w http.ResponseWriter, r *ht
 }
 
 func (a *adminServer) handleSequenceExceptionDelete(w http.ResponseWriter, r *http.Request) {
+	if !a.requireNamedGovernance(w, r, roleReviewer) {
+		return
+	}
 	id := r.PathValue("exception_id")
 	if r.URL.RawQuery != "" || len(id) != 40 || id != strings.TrimSpace(id) {
 		http.Error(w, "invalid exception selector", 400)

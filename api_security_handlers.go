@@ -19,6 +19,9 @@ func (a *adminServer) handleAPIOperationDetail(w http.ResponseWriter, r *http.Re
 }
 
 func (a *adminServer) handleAPIOperationIgnore(w http.ResponseWriter, r *http.Request) {
+	if !a.requireNamedGovernance(w, r, roleReviewer) {
+		return
+	}
 	id := r.PathValue("id")
 	var req struct {
 		Ignored *bool `json:"ignored"`

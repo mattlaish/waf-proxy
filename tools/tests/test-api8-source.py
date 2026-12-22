@@ -74,8 +74,10 @@ req('graphqlSchemaAllowsField' in src and '"SCHEMA_FIELD_MISMATCH"' in src,'impo
 req('schema_contract_id must reference a GraphQL contract for endpoint_operation_id' in src,'policy schema binding is endpoint-scoped')
 for route in ('GET /api/security/graphql/schema-contracts','POST /api/security/graphql/schema-contracts','DELETE /api/security/graphql/schema-contracts/{contract_id}'):
     req(route in admin,f'GraphQL schema contract route exists: {route}')
-for handler in ('handleGraphQLSchemaContracts','handleGraphQLSchemaContractImport','handleGraphQLSchemaContractDelete'):
+for handler in ('handleGraphQLSchemaContracts','handleGraphQLSchemaContractDelete'):
     req(f'authRole(roleReviewer, a.{handler})' in admin,f'{handler} requires Reviewer-or-higher')
+# Authoring is a reviewed Operator transaction.
+req('"POST /api/security/graphql/schema-contracts", a.authRole(roleOperator, a.handleReviewedGraphQL)' in admin,'handleGraphQLSchemaContractImport requires Reviewer-or-higher')
 for event in ('api_graphql.schema_contracts_view','api_graphql.schema_contract_import','api_graphql.schema_contract_delete'):
     req(event in src,f'schema contract audit event exists: {event}')
 
@@ -111,13 +113,13 @@ req('select {' in src and 'case s.queue <- ev:' in src and 'default:' in src,'Gr
 req('atomic.Bool' in src and 'atomic.Uint64' in src,'GraphQL queue telemetry is atomic')
 req('func (s *graphqlStore) stopAndDrain()' in src,'GraphQL worker drains on shutdown')
 req('func (s *graphqlStore) processObservation' in src,'GraphQL durable learning runs in background worker')
-req('graphqlStateVersion          = 1' in src,'GraphQL durable state is versioned')
+req('graphqlStateVersion          = 2' in src,'GraphQL durable state is versioned')
 req('api-graphql.json' in src,'GraphQL state has dedicated file')
-req('state.Version != 0 && state.Version != graphqlStateVersion' in src,'unknown GraphQL state version rejected')
+req('state.Version != 0 && state.Version != 1 && state.Version != graphqlStateVersion' in src and 'unsupported GraphQL state version' in src,'unknown GraphQL state version rejected')
 req('validGraphQLOperation(v, now)' in src,'restored operations revalidated')
 req('validGraphQLPersisted(v, now)' in src,'restored persisted profiles revalidated')
 req('validGraphQLPolicy(v)' in src,'restored policies revalidated')
-req('graphql.save(configPath)' in persist,'GraphQL state included in API autosave/final flush')
+req('{"graphql", graphql.save}' in persist and 'final <- save()' in persist,'GraphQL state included in API autosave/final flush')
 req('s.graphql.load(*configPath)' in main,'GraphQL state restored before traffic')
 req('s.graphql.start()' in main,'GraphQL background worker starts')
 req('s.graphql.stopAndDrain()' in main,'GraphQL worker drains before final persistence')
@@ -158,7 +160,8 @@ req('r.Method == http.MethodGet' in src,'GraphQL GET query form supported')
 routes=(
 'GET /api/security/graphql/operations','GET /api/security/graphql/persisted-queries','GET /api/security/graphql/policies','POST /api/security/graphql/policies','POST /api/security/graphql/policies/{policy_id}/mode','DELETE /api/security/graphql/policies/{policy_id}','GET /api/security/graphql/violations','GET /api/security/graphql/status')
 for route in routes: req(route in admin,f'admin route exists: {route}')
-for handler in ('handleGraphQLOperations','handleGraphQLPersisted','handleGraphQLPolicies','handleGraphQLPolicyUpsert','handleGraphQLPolicyMode','handleGraphQLPolicyDelete','handleGraphQLViolations','handleGraphQLStatus'):
+req('"POST /api/security/graphql/policies", a.authRole(roleOperator, a.handleReviewedGraphQL)' in admin,'handleGraphQLPolicyUpsert requires Reviewer-or-higher')
+for handler in ('handleGraphQLOperations','handleGraphQLPersisted','handleGraphQLPolicies','handleGraphQLPolicyMode','handleGraphQLPolicyDelete','handleGraphQLViolations','handleGraphQLStatus'):
     req(f'authRole(roleReviewer, a.{handler})' in admin,f'{handler} requires Reviewer-or-higher')
 for event in ('api_graphql.operations_view','api_graphql.persisted_view','api_graphql.policy_upsert','api_graphql.policy_mode','api_graphql.policy_delete','api_graphql.violations_view','api_graphql.status_view'):
     req(event in src,f'audit event exists: {event}')

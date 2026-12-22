@@ -14,7 +14,11 @@ func TestE072APIStateFormatCompatibility(t *testing.T) {
 		{`{"operations":[]}`, true},
 		{`{"version":0,"operations":[]}`, true},
 		{`{"version":1,"operations":[]}`, true},
-		{`{"version":2,"operations":[]}`, false},
+		// Version 2 is the current clean format; 3 is reserved for a pending
+		// transaction marker and requires one; later versions are unknown.
+		{`{"version":2,"operations":[]}`, true},
+		{`{"version":3,"operations":[]}`, false},
+		{`{"version":4,"operations":[]}`, false},
 		{`{"version":null,"operations":[]}`, false},
 		{`{"version":0,"version":1,"operations":[]}`, false},
 		{`{"Version":1,"operations":[]}`, false},

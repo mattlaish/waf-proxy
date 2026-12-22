@@ -43,8 +43,21 @@ func applyReviewedRuntimeSettings(current Config, target *Config, next reviewPol
 	before := policyProjection(current)
 	// An isolated settings review cannot combine with policy/rule/exception
 	// changes. Existing rule pins are required by the normal apply authority.
-	if current.HA.Enabled || next.EngineMode != before.EngineMode || !reflect.DeepEqual(next.Policies, before.Policies) || !reflect.DeepEqual(next.Sites, before.Sites) {
-		return errors.New("runtime settings change must be isolated and standalone")
+	if next.EngineMode != before.EngineMode || !reflect.DeepEqual(next.Policies, before.Policies) || !reflect.DeepEqual(next.Sites, before.Sites) {
+		return errors.New("runtime settings change must be isolated")
+	}
+	// On an HA pair only the shared values (timeouts, passive discovery) may
+	// change; they replicate through HA peer lane 7. The durable ingress
+	// switches select node-local storage behaviour and stay standalone-only.
+	if current.HA.Enabled {
+		if !haPeerLaneConfig(current.HA) {
+			return errors.New("runtime settings on HA require typed peer transactions")
+		}
+		v := next.RuntimeSettings
+		if v.DurableNotificationIngress != current.Notify.DurableIngress ||
+			(v.DurableSecurityHistoryIngress != nil && *v.DurableSecurityHistoryIngress != current.DurableSecurityHistoryIngress) {
+			return errors.New("durable ingress settings are standalone-only")
+		}
 	}
 	for _, site := range current.Sites {
 		if site.TemporaryException != nil {

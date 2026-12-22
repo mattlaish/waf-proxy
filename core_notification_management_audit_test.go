@@ -2,6 +2,7 @@ package main
 
 // Authored only; execution requires separate owner authorization.
 import (
+	"crypto/tls"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -21,7 +22,7 @@ func TestCoreNotificationManagementAudit(t *testing.T) {
 				n.push(notifyInfo, "info", "test", "body", "", "", nil)
 				row := n.list(1)[0]
 				a := &adminServer{srv: &server{notify: n}, sessions: newSessionStore(), audit: newAuditLog(), token: "admin-test"}
-				token := a.sessions.create("reviewer", roleReviewer)
+				token := testLiveSession(a, "reviewer", roleReviewer)
 				if mode != "volatile" {
 					if err := a.audit.configurePersistence(filepath.Join(t.TempDir(), "audit.jsonl"), nil); err != nil {
 						t.Fatal(err)
@@ -43,6 +44,7 @@ func TestCoreNotificationManagementAudit(t *testing.T) {
 				}
 				body, _ := json.Marshal(map[string]any{"id": row.ID})
 				r := httptest.NewRequest("POST", "/api/notifications/"+tc.path, strings.NewReader(string(body)))
+				r.TLS = &tls.ConnectionState{}
 				r.Header.Set("Authorization", "Bearer "+token)
 				w := httptest.NewRecorder()
 				a.handler().ServeHTTP(w, r)
@@ -90,7 +92,7 @@ func TestCoreNotificationManagementAudit(t *testing.T) {
 
 func TestCoreLogoutAuditFailureDoesNotKeepSession(t *testing.T) {
 	a := &adminServer{srv: &server{}, sessions: newSessionStore(), audit: newAuditLog(), token: "admin-test"}
-	token := a.sessions.create("reviewer", roleReviewer)
+	token := testLiveSession(a, "reviewer", roleReviewer)
 	r := httptest.NewRequest("POST", "/api/logout", nil)
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()

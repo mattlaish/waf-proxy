@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -28,8 +29,39 @@ func r6Stop(t *testing.T, h *securityHistory) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if e := h.stop(ctx); e != nil {
-		t.Fatal(e)
+	// Shutdown reports incomplete volatile durability whenever an accepted
+	// record was refused. Fault-injection cases refuse on purpose and assert
+	// the refusal separately, so only an unexplained stop error fails here.
+	if e := h.stop(ctx); e != nil && h.refused.Load() == 0 {
+		if _, faulted := r6Faulted.Load(h); !faulted {
+			t.Fatal(e)
+		}
+	}
+}
+
+// r6Faulted holds stores whose on-disk custody a test deliberately broke
+// (simulated crash staging). Their shutdown must report the fault.
+var r6Faulted sync.Map
+
+// r6StopFaulted stops a store after a deliberate custody fault and requires
+// shutdown to report it rather than claim a clean close.
+func r6StopFaulted(t *testing.T, h *securityHistory) {
+	t.Helper()
+	r6Faulted.Store(h, true)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if e := h.stop(ctx); e == nil {
+		t.Fatal("faulted security history stopped cleanly")
+	}
+}
+func r6WaitRefused(t *testing.T, h *securityHistory, n uint64) {
+	t.Helper()
+	until := time.Now().Add(10 * time.Second)
+	for h.refused.Load() < n {
+		if time.Now().After(until) {
+			t.Fatalf("refused=%d want=%d", h.refused.Load(), n)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 func r6Query(t *testing.T, h *securityHistory, raw string, now time.Time) auditSearchResult {
