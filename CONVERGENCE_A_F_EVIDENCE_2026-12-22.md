@@ -25,9 +25,9 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - All packages: native qualification, browser end-to-end, throughput, and the E04.2 two-node drills.
 
 **Needs owner decisions**
-- Break-glass may mark notifications read or dismissed (deliberate today): confirm or remove.
+- ~~Break-glass may mark notifications read or dismissed: confirm or remove.~~ **Decided 2026-12-22: keep** (owner). No code change.
 - Whether to review, or explicitly exempt, the 147 unreviewed imported documents.
-- RPO/RTO, loss tolerance and the drill and performance thresholds (all templates null).
+- RPO/RTO, loss tolerance and the drill and performance thresholds. A proposal now exists (`qualification/e04.2/RECOVERY_TARGETS_PROPOSAL.md`, `thresholds.PROPOSED.json`) and is awaiting owner approval; the template stays unapproved until then.
 
 **HA lane 7 — shared runtime settings (implemented)**
 - Read/idle/backend timeouts and passive discovery are shared intent but had no peer lane, so a reviewed change to them was refused on an HA pair. They now replicate through typed peer lane 7 (`core_ha_peer_runtime.go`), with the same reservation, durable commit, audit and dispatch order as the other lanes. The receiver rebuilds the change from its own config and refuses it if its current values have drifted.

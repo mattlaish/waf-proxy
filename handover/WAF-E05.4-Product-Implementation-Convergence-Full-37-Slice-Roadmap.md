@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** planning record. Its status lines are dated; the slice definitions and criteria remain the reference. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise — Product Implementation Convergence / Full 37-Slice Roadmap
 
 日期：2026-12-10 Asia/Taipei。唯讀分析；**提案，未授權實作**。不是新的正式 Roadmap、版本、Slice 或 Release Gate。
@@ -557,3 +559,5 @@
 - **remaining**: Actual normal real-time application/browser/backend/Coraza, policy update/rollback/reconnect, drain/copy join/close and privacy, audit capacity/durability/recovery/latency, HA consistency/failover rehearsal, E14.2/E06.1/E04.1 acceptance OPEN. All prior obligations retained; original acceptance NOT_RUN. No other slice started.
 - **formal_accepted**: false
 - 來源定位：`handover/37-Slice-Status-Ledger.csv`；`handover/ORIGINAL-ENTERPRISE_WAF_ROADMAP.md`；`E14.3_IMPLEMENTATION_FIRST.md`；`E14.3_IMPLEMENTATION_FIRST_STATUS.json`。
+
+<!-- documentation-review: 2026-12-22; classification: roadmap / planning record; current-authority: DOCUMENTATION_INDEX.md -->

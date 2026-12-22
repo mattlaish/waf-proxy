@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — SOC Receipt Recovery (R33)
 
 2026-12-10 TPE. Filename identifier only; no new numbered ancestor, Slice, substage, criterion or gate. Sole parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Multiple-Pending-Outcome-Recovery-Worktree-NO-GO.zip`, SHA-256 `280dec0acfd75e670f3c204e5579e754f55ab211de815b7b0b39cc9de196b189`. Parent detached 6/6, manifest 808/808 and CRC PASS.
@@ -13,3 +15,5 @@ The existing local SOC store already persists canonical full-journal operation r
 Only already-retained canonical receipts under the existing cooperative node-local lock qualify. Absent, damaged or ambiguous evidence cannot prove a result. Fenced process remains fenced even after successful receipt confirmation; no general automatic repair or reset. Existing disabled/HA restrictions remain, including no incident recovery through disabled/HA incident paths. No external audit reconstruction, no exactly-once/external receipt claim, no hostile-root or power-cut proof. Other Store transaction gaps, full historical manual repair, partial/overlapping/multi-applied Policy Journal cases, finite retention/reclaim, all-producer Audit/Outbox durability, C1/C2/C4/C5 and native qualification remain open. Existing six API Store recovery and Policy Review recovery unchanged. No new diagnostics or custody receipts.
 
 C1–C5 OPEN; A PARTIAL / IMPLEMENTED_UNTESTED; 0/5 SOURCE_CLOSED; 36 PARTIAL / 1 PLANNED / 0 accepted; original 37 contracts, fixed criteria and 87 historical gates retained unwaived. B–F NOT_STARTED; E04.2 PLANNED. Historical five detached lists missing, E08.3 outer archive unavailable, historical SOURCE_MANIFEST discrepancy and Legacy Markdown NON_PASS unchanged. Build/formal tests/review/native/scan/Git/CI/install/deploy NOT_RUN or DEFERRED; installer NOT_BUILT; all release flags false; Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — GraphQL Named Lifecycle (R33)
 
 2026-12-10 TPE. Filename identifier only; no new numbered ancestor, Slice, substage, criterion or gate. Sole parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-SOC-Durable-Audit-Worktree-NO-GO.zip` SHA-256 `1209c41f7aee86d18addab75b3b9d1506e0cfc7f5725c616f33a59af1ff00b43`. Parent detached 6/6, source manifest 814/814, CRC PASS.
@@ -15,3 +17,5 @@ Read the original 37 Slice ledger, original Enterprise roadmap, fixed Completion
 New lane only for existing named advisory policies under an enforced fallback, not permission to create named policy on a protected endpoint or change enforcement fallback. Existing named mode transition policy for other endpoint combinations remains unchanged; Console eligibility is advisory, not server authorization or proof that operation will succeed. No schema replacement expansion, new issuer trust management, actual IdP/JWKS/rotation, arbitrary mixed policies or external app contract qualification. C1/C2 other original operation gaps and C3/C4/C5 all remain OPEN. Retain all previous C3 residuals: historical actual repair, missing/partial/overlapping/multi-applied evidence, other managed stores, SOC cross-store interruption and restart fences, retention, durable notification/producer coverage and native proof; no fabricated evidence or replay. Historical five detached lists missing, E08.3 original outer archive unavailable, historical SOURCE_MANIFEST discrepancy, Legacy Markdown NON_PASS unchanged.
 
 C1–C5 OPEN; A PARTIAL / IMPLEMENTED_UNTESTED; 0/5 SOURCE_CLOSED; 36 PARTIAL / 1 PLANNED / 0 accepted. B–F NOT_STARTED; E04.2 PLANNED. Original 37 contracts and 87 inherited gates remain unwaived. Formal tests, build, review, native qualification, scan, Git, CI, installation/deployment NOT_RUN or DEFERRED; installer NOT_BUILT. All release flags false; Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

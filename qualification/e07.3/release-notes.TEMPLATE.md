@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** template / qualification scaffold. Status lines are dated. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Release notes — DRAFT / NOT RELEASED
 
 No release identity, support promise, SLA, certification, publication or signature is approved by this template.
@@ -14,3 +16,5 @@ No release identity, support promise, SLA, certification, publication or signatu
 - Maintainer approval and publication decision: UNSET
 
 Do not publish until an authorized owner reviews exact evidence and explicitly approves release. Public notes must not contain customer data, secrets, private report payloads or unreviewed exploit details. Historical notes remain immutable; corrections are separately dated and linked.
+
+<!-- documentation-review: 2026-12-22; classification: template; current-authority: DOCUMENTATION_INDEX.md -->

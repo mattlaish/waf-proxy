@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Policy Review journal reservation (R33)
 
 2026-12-10 TPE. This is an implementation-only delivery identifier, not a new numbered release, slice, substage, gate or criterion. Exact sole parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Journal-Retention-Worktree-NO-GO.zip` SHA-256 `30557871d924ae6ede528a8682a1efde3b52e90445d53b3e82730c76d79a36e2`; parent source manifest 790/790, detached 6/6, Part01 manifest 36/36 independently verified in this turn. Historical intake evidence retained; no repeated deep qualification.
@@ -26,3 +28,5 @@ Audit failure after durable reservation now intentionally fences later review tr
 | C5 | OPEN | Existing supported state/cross-store semantic custody, rule/cert/restore and native gaps retained. |
 
 A PARTIAL / IMPLEMENTED_UNTESTED; B–F NOT_STARTED; E04.2 PLANNED; 36 PARTIAL / 1 PLANNED / 0 accepted. R33 remains sole numbered ancestor, no R34. All 87 inherited gates unwaived; all original contracts/dependencies/acceptance and remaining ledger obligations retained. Historical missing five detached lists, missing original E08.3 outer ZIP, historical non-authoritative manifest discrepancy and Legacy Markdown review NON_PASS unchanged; no deep historical requalification. Source-only; installer/updater NOT_BUILT. Build, formal review, formal regression, native qualification, scan, Git/CI, network, installation and deployment not performed. No product process run. scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

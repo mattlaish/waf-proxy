@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 Convergence F — High Availability (E04.1)
 
 Development-only implementation; exact sole input is Convergence E Fleet Management SHA-256 `682dcdc99f7156d91514d7e8fc45d267169ef427c78c86fa726c703e9f23c0ea`. Owner authorized direct original F implementation without formal tests, build, deployment or E04.2 drills. A–E remain PARTIAL; C1–C5 OPEN; no acceptance or waiver. All three owner decisions preserved: historical SOC Journal compatibility with unverified Audit; exact SOC/Audit predecessor preservation for Restore with refusal on difference; bounded non-restorable evidence-only backup.
@@ -25,3 +27,5 @@ The external grant is explicitly not a distributed lock, signed remote lease, qu
 ## Remaining original HA obligations
 
 Existing shared intent CAS code, local state ownership matrix and optional shared TLS session-ticket manager remain; live peer write remains blocked by current authority. Actual State synchronization, independent API Store / Audit / outbox replication, coordinated policy commit, TLS private key and ticket-secret provisioning/equality and rotation, session revocation/continuity, external controller integration, true failover/rejoin across nodes, approved RPO/RTO and loss/fencing contract, native upgrades and E04.2 remain OPEN. Application sessions remain backend-owned, admin sessions local, no copying bearer tokens, quotas or secret material, no auto replay, no automatic failback. This candidate adds an actual local traffic gate, not a finished HA product. No changes to A–E, no R34, no new phase. One deferred Go test method exercises exact grant/generation/time/malformed refusal; NOT_RUN. Only gofmt and packaging integrity checks; no build, network access, live grant creation, service/host mutation, tests or deployment.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

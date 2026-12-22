@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — Volatile queue admission and drain integration (2026-12-11 Asia/Taipei)
 
 Sole parent `7685851e586e76b81233d731dd6b6d52ded2abd24cf3a257205f9d343123bb65`. Independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` unchanged. Option A retained, original C1–C5, 37 slices, 87 gates, three Owner decisions, single-actor authority and A–F obligations unchanged. C1–C5 OPEN; E04.1 PARTIAL; E04.2 PLANNED_NOT_STARTED; 36 PARTIAL / 1 PLANNED / 0 accepted. IMPLEMENTED_UNTESTED / Merge HOLD / Production NO-GO. scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. No R34 or additional phase.
@@ -17,3 +19,5 @@ A prior queued admission failure now makes the final shutdown result incomplete 
 ## Deferred verification — NOT_RUN
 
 Normal and shutdown drain of successfully enqueued outbox jobs/history batches, async commit refusal and uncertainty, queue full and synchronous admission exclusion, concurrent enqueue/close, timeout and repeated stop, no-worker case, successful/failed drain logs, global/scoped display compatibility, existing tests that intentionally induce admission failures, and original gates. No product test, CI, compile, Build, deployment, live operation, merge or E04.2. gofmt and package integrity checks only. All existing test and CI bytes preserved.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

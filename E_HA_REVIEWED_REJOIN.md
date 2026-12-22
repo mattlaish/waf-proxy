@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 E04.1 — reviewed shared policy synchronization and node rejoin
 
 Status: PARTIAL / IMPLEMENTED_UNTESTED / Production NO-GO. Exact parent Fleet Plan Management SHA-256 `d66bcecb1e856c81108e632a4fb6a28eff9b02c984e6547a14433cb23a923c37`. Existing A–F obligations, fixed C1–C5, 37 original contracts, 87 unwaived gates and three Owner decisions remain binding. E04.2 PLANNED; no new stage, R34, build, formal tests, deployment or live HA operations.
@@ -15,3 +17,5 @@ Optional startup-only `ha.require_rejoin_baseline: true` requires `ha.enabled: t
 ## What remains open
 
 The runtime digest is the existing captured rule/public cert + shared-config/build projection; it is not full effective state equality, backend CA or private-key proof, all node-local trusted proxy/AI settings, API state, session-ticket secret equality, or historic custody high-water. Do not infer global consistency from this bounded digest. No live replication of audit/SOC/queues/limits/sessions/keys, CSRF/Cookie/WebSocket HA admission, external controller or automatic failover/failback. Original standalone application and upload constraints are unchanged. No copying of evidence custody or approval history; preserve exact predecessors and reject divergent history as before. Root can supply both baseline and permit; independent operational source verification is not enforced cryptographically. Baseline can remain stale if external authority approves wrong reference; no anti-rollback or in-flight revocation guarantee. Actual state continuity, browser interaction, multi-node/partition/rotation, performance and fault qualification remain NOT_RUN. One deferred Go test method authored, not executed. Go formatting and static JS syntax parse only; no build, formal product tests, external controller, network, service configuration, real certificate operations or E04.2.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

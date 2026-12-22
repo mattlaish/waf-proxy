@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 A/F targeted merge correction — source only, Production NO-GO
 
 Date: 2026-12-11 Asia/Taipei.
@@ -32,3 +34,5 @@ Three additional Go test definitions authored for receipt refusal/preservation, 
 4. Subsequent real HTTP/native/CI and formal qualification approval as needed, not authorized here.
 
 Preserve original 37 Slice contracts (36 PARTIAL, 1 PLANNED E04.2, 0 accepted), 87 unwaived Gates, fixed C1-C5 OPEN, three original owner decisions, all A-F residuals, previous historical source chain, separate E sibling, all release flags false. Installer/updater NOT_BUILT. Production NO-GO. No merge admission.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

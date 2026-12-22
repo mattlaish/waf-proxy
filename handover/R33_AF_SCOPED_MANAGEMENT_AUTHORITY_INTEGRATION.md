@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — Scoped management authority integration (2026-12-11 Asia/Taipei)
 
 Sole parent `6c79781eb6b6173df2a0c4e489e5899542ccff77ec62964af54a1df54b8c1dc4`; independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` unchanged. Option A previously approved. Original 37 slices, 87 gates, three Owner decisions, single-actor authority, A–F obligations and historic evidence retained. C1–C5 OPEN; E04.1 PARTIAL; E04.2 PLANNED_NOT_STARTED. 36 PARTIAL / 1 PLANNED / 0 accepted. IMPLEMENTED_UNTESTED / Merge HOLD / Production NO-GO. scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. No R34 or new phase.
@@ -18,3 +20,5 @@ This is a coherent existing C2 operation family and its C4 producer outcomes, no
 ## Deferred verification (not executed)
 
 Existing test/CI bytes unchanged. Check site-list and page-policy read with valid/expired viewer service and named sessions; revoke or change runtime/grant during read; reject old view response after site refresh/identity logout; verify export/preview exact durable ID, truncation/refusal and capacity exhaustion; existing local rule test outcomes on cancellation, known no-dispatch and local execution failure, audit disk errors, and late revoked session; verify no new backend contacts and unchanged scoped search/patch semantics. Product tests, CI, build, compile, deployment, Git merge, live operations and E04.2 NOT_RUN/NOT_STARTED. Formatting and file integrity only.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

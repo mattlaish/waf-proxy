@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Outbox State Custody (R33)
 
 Sole parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Event-Producer-Admission-Worktree-NO-GO.zip` SHA-256 `0d8b1c5e1eb55b3b18f39d394ebf2128e5d15f169ca4d041a935d9f9f69eaaf8`; parent 824 files, manifest 823/823, detached 6/6, CRC PASS. Filename identifier only; no new slice/substage/criterion.
@@ -7,3 +9,5 @@ Fixed C5 requires supported standalone/DEB/RPM state capture, target validation,
 
 ## Remaining and limits
 All five fixed C1–C5 remain OPEN. C5 still requires complete supported cross-store semantic validation, key lineage, rule/certificate/generation preservation and real supported version migration where a real difference exists; existing TLS and rule target checks retained. External lineage, native upgrade/restore/rollback and actual all-writer exclusion remain unqualified. The shared checker refuses old targets lacking the exact receipt and incomplete/empty Outbox directories; this can block maintenance and requires separately authorized supported evidence, not bypass. Existing legacy Python fixture uses fake Outbox and older staging assumptions; no claim that historical fixture suites pass; new three test definitions are synthetic checker-wiring and refusal tests only, NOT_RUN. Existing backup capture remains evidence-only. No product command, test, build, formal review, native check, Git, installation or deployment run. Prior historical gaps (missing detached lists, E08.3 original outer ZIP, historical source manifest discrepancies and Legacy Markdown NON_PASS) retained. All 37 original obligations and 87 gates unchanged; A PARTIAL, B–F NOT_STARTED, E04.2 PLANNED, Production NO-GO, release flags false.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

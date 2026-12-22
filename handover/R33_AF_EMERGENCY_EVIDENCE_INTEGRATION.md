@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — Emergency evidence integration (2026-12-11 Asia/Taipei)
 
 Sole parent `110ea0ec969bbc9fab2ba3d5b38aa59cd905b1c7d9e98ad1e76000eafb1582d9`; independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` unchanged. Option A already approved. Original 37 slices, 87 gates, three Owner decisions, single-actor authorization and all A–F obligations retained. C1–C5 OPEN; E04.1 PARTIAL; E04.2 PLANNED_NOT_STARTED. 36 PARTIAL / 1 PLANNED / 0 accepted. IMPLEMENTED_UNTESTED / Merge HOLD / Production NO-GO. scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. No R34 or new phase.
@@ -16,3 +18,5 @@ This is a bounded defensive management evidence family, not all remaining local 
 ## Deferred verification — NOT_RUN
 
 Review exact activation/known cancellation/expiry and existing status/disposition evidence, capacity exhaustion and storage errors, grant identity revocation, exact intent/terminal uniqueness and linked local revoke event, review closure failure, concurrent login, restart/cancellation between admission and response, original emergency review evidence compatibility, original regular protective revoke when Audit unavailable, and all inherited gates. No test, CI, Build, compiler, deployment, live HTTP/peer operation, merge or E04.2. gofmt and file integrity only; no new PASS for product execution. Existing test and CI bytes retained.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 — Existing C4 / E06.2 independent delivery observations (2026-12-16 Asia/Taipei)
 
 Exact immediate parent `2d5cfcdbc82b9adb5e5e6c13fb4e998fe6216544f85227ce80525a747fcf2ac5`. Sealed rollback baseline `e73e6916b3f640bc0e917eea110c9ad7f513b149874ad1b14a70e03bb8b40a46`. Same R33 cumulative development worktree; no new version, phase, Slice, Gate or engine. Gemini paused; independent E unchanged.
@@ -29,3 +31,5 @@ Owner approved exact scope; sole parent Durable Upload Quarantine SHA-256 `1e8f5
 
 ## Status
 A–F PARTIAL / IMPLEMENTED_UNTESTED; C1–C5 OPEN; 36 PARTIAL, 1 PLANNED E04.2, 0 accepted. All 37 original contracts, 87 Gates, three original Owner decisions, prior 88 source chain entries and all residual obligations remain. No waivers. Installer/updater NOT_BUILT; scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

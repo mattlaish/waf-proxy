@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # A/F — HA Rule / Routing and Account Governance (source-only)
 
 Owner-approved Option A; sole parent fbeec5924cbc13f82741b05f8e87877c414b73968d0daf0ca916bf491fa912f1. Existing E sibling unchanged; no merge, no R34, no new phase. Original 37 slices / 87 gates, fixed C1–C5, original owner decisions, source history and single-actor approval are retained. 36 PARTIAL / 1 PLANNED (E04.2) / 0 accepted. Merge HOLD, Production NO-GO.
@@ -10,3 +12,5 @@ Owner-approved Option A; sole parent fbeec5924cbc13f82741b05f8e87877c414b73968d0
 
 ## Custody and qualification
 No existing Rejoin or Break-glass logic rewritten, no additional peer capacities, no silent deletion, no external traffic authority. Existing 1024 transaction / 1 MiB payload / 4 KiB metadata / 512 MiB logical limits unchanged. New proposal and peer representations need compatible target readers; old readers refuse unknown fields in their strict validation. Actual native backup/restore, downgrade, browser, concurrency, account recovery, rule transfer, rejoin and CI behavior NOT_RUN. Three helper regression definitions authored, NOT_RUN; only Go formatting and archive/document integrity checks. This candidate is source-only, not fully integrated or accepted. Other A stores, full topology lifecycle, external fencing/trust/admission, complete account migration/compatibility and C1–C5 remain OPEN/PARTIAL. No tests, CI, build, deployment, E04.2, or merge performed.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

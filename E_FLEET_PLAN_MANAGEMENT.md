@@ -13,3 +13,5 @@ In the existing local `waffleet ui` (same startup arguments and authority), choo
 ## Qualification boundaries
 
 One new deferred Go test method checks deterministic selection, exact digest, unchanged-plan identity, source change and invalid selections. NOT_RUN. gofmt only. No compilation, product tests, template/browser execution, real nodes, network, deployment or E04.2. Current UI form/session timing, runtime compatibility, source-file and policy change races beyond existing private custody and node preflight, partial outcomes, central multi-user administration, independent target preparation, package maintenance and HA still OPEN. A–F all PARTIAL; C1–C5 OPEN, 36 PARTIAL / 1 PLANNED / 0 accepted, production NO-GO; all release flags false.
+
+<!-- documentation-review: 2026-12-22; classification: current reference; current-authority: DOCUMENTATION_INDEX.md -->

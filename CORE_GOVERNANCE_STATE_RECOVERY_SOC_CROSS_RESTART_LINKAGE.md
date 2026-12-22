@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — SOC Cross-Restart Linkage
 
 Exact sole parent: `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Outbox-State-Custody-Worktree-NO-GO.zip` SHA-256 `7d7f00e58f065b0ab55eefc12168a6b6dde92e224f5c3d32eee718dcc85d1fcc`. Filename identifier only; no R34, new Slice, subphase, criteria or waiver. A PARTIAL / IMPLEMENTED_UNTESTED; C1–C5 OPEN (0/5 SOURCE_CLOSED); 36 PARTIAL / 1 PLANNED / 0 accepted; B–F NOT_STARTED; E04.2 PLANNED; all four release flags false, Production NO-GO.
@@ -17,3 +19,5 @@ Exact sole parent: `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-G
 4. Supported downgrade/version pair and performance of full bounded retained scan for each linked admission remain unqualified. Recheck actual native package/standalone helper compatibility, fsync/lock, crash/ENOSPC/power loss, Audit capacity and retention. The scanner's time context is not a hard cancellation guarantee for fsync. No formal execution authorized.
 
 All inherited C3 historical orphan/partial/overlap/multi-applied/manual repair and other store/retention obligations, C1/C2/C4/C5 obligations, 37 original contracts and 87 unwaived gates remain OPEN as before. The new work closes only the specified source integration for newly linked committed operations and conservative restore refusal; not all cross-restart cases or C3 acceptance. No claim of production safety or complete all-writer exclusion. Two new Go methods and one Python method authored, existing Go fixture adjusted, all NOT_RUN. Only Go formatting and archive/file integrity checks; no product execution/build/formal review/regression/native/Git/installation/deployment.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

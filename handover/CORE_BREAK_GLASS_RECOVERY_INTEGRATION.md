@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 A/F Owner Decisions A — restricted named emergency recovery integration
 Date: 2026-12-11 Asia/Taipei.
 Status: PARTIAL_SOURCE_IMPLEMENTED / IMPLEMENTED_UNTESTED / MERGE_HOLD / Production NO-GO.
@@ -16,3 +18,5 @@ Owner already approved all three contracts; no new approval requested. This deli
 2. Complete other local governance/API/SOC/retention stores, account lifecycle, issuer/profile/policy and compatibility operations, existing UI/API and enterprise activation, all C1–C5. Break-glass new route source does not constitute fully verified production capability or broad recovery authority.
 3. No test or compile executed. Two authored HTTPS fixture test functions NOT_RUN; these are not native service tests or complete recovery fault coverage. Existing tests preserved. Static formatting (gofmt) only. No go test/build/vet, CI, network requests, runtime service, HA or E04.2. This is not a complete plan-A delivery.
 4. Original 37 Slice contracts/87 Gates/fixed C1–C5/original three Owner decisions, later single-actor approval and entire A–F obligations unchanged. 36 PARTIAL / 1 PLANNED E04.2 / 0 accepted. All release flags false, Production NO-GO, installer/updater NOT_BUILT. E branch unchanged; no merge. Prior historical evidence preserved.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

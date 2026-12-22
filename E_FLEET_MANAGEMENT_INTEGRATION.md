@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 Convergence E — Fleet Management (source only)
 
 Owner authorizes original E05.4 direct implementation. Exact sole parent D SHA-256 `27ba56be39c4563cd820878bdbfb1acd6f93e752d2963d99a4e97c732f280f4e`. Original E05.4 scope, dependencies E05.2/E05.3/E07.2 and acceptance unchanged. Existing optional Linux workstation CLI, read-only inventory, version/config/policy drift and batch apply remain. No central service or new node authority.
@@ -13,3 +15,5 @@ Use the existing `waf.fleet.plan.v1` private plan with 1–16 selected nodes, ba
 ## Status and limits
 
 E05.4 and E remain PARTIAL / IMPLEMENTED_UNTESTED; A–D all residual obligations retained. F NOT_STARTED; E04.2 PLANNED. No R34 or additional stage in roadmap. Existing 36 PARTIAL / 1 PLANNED / 0 accepted; 87 inherited gates unwaived, original 37 contracts and three Owner decisions retained. Actual independent candidate production, real IdP/TLS/credentials, multi-node request and readback, package maintenance, HA, workstation crash and partial failure qualification remain OPEN. Local trusted filesystem, no cross-workstation replay protection or fleet atomicity. Two deferred test methods authored, NOT_RUN; gofmt only. No build, actual network operation, formal test, install or deployment. All release flags false, Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

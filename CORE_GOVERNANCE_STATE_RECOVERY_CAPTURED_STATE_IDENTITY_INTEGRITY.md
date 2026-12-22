@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Captured State Identity Integrity
 
 Exact sole parent: `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-SOC-Evidence-Only-Backup-Worktree-NO-GO.zip`, SHA-256 `95d3653be4f605fad242779f8c3e45f887f12998e8d2719c40ef50225981ebe9`. Filename identifier only; no R34, new phase, Slice, criterion, gate or waiver.
@@ -25,3 +27,5 @@ Original E07.2 forbids silent schema/state damage; fixed C5 requires captured st
 - C5: new concrete offline guard above for five existing captures; existing 12 types/3 keys, target checker, Rule/TLS/Generation, Restore predecessor safeguards, and version-token migration unchanged. Remaining cross-reference/lineage/semantic compatibility and native behavior OPEN. No evidence of a new supported version converter requirement in this bounded inspection.
 
 Owner decisions preserved without reopening: historical SOC Journal compatible, historical Audit unverified; historical Restore exact SOC/Audit predecessor preservation with divergent images refused; bounded Evidence-only Backup approved and not restore admission. All historical evidence gaps, original 37 contracts and remaining obligations, fixed C1–C5 and 87 unwaived gates retained. A PARTIAL / IMPLEMENTED_UNTESTED, C1–C5 OPEN 0/5, 36 PARTIAL/1 PLANNED/0 accepted, B–F NOT_STARTED, E04.2 PLANNED. All release flags false; Production NO-GO. Build, formal tests NOT_RUN; formal review/native qualification DEFERRED. No Git/CI, install, deploy, active service changes or external actions.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

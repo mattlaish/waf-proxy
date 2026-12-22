@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 Convergence C — Application Security Integration
 
 Exact sole parent: WAF-Enterprise-R33-Convergence-B-Upload-Malware-Scanning-Worktree-NO-GO.zip, SHA-256 7a23c2ceab7082939af1ced800a57a439f6cfcd221d389e9ca0778ab752869bc. Owner authorized direct original C implementation; no formal tests, build, deployment or new phase. A and B remain PARTIAL with all original residuals. C now PARTIAL/IMPLEMENTED_UNTESTED, D–F NOT_STARTED. Not full closure.
@@ -19,3 +21,5 @@ Actual source: `csrf_token_validation.go`, `csrf_contract.go`, `application_trus
 - E13.1/E13.2: actual app-issued sidecar bootstrap and logout, revocation and old-value replay require authoritative session state, browser scope and server/client compatibility, real keys and HA. Cookie integrity and CSRF ENFORCE co-binding remain refused.
 - E08/E09/E10: actual provider contracts, risk/advisory compatibility, source/feed authorization and actual app flows remain OPEN. No automatic blocking or expanded external trust.
 - All A/B obligations, original 37 contracts/87 unwaived gates and three Owner decisions remain. E04.2 PLANNED; no R34, new scope or release promotion. Production NO-GO; scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

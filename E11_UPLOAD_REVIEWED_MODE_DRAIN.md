@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 E11.1–E11.3 — reviewed upload mode transitions and request drain
 
 2026-12-11 TPE. Sole exact parent `WAF-Enterprise-R33-Transaction-Recovery-Worktree-NO-GO.zip`, SHA-256 `7d5766f6d57f626c9da2fbe3cf5b277693289d5dc9f2b59d99fa232290b09164`. Owner-authorized continuation of existing B scope, not a new phase, slice, release or R34. A–F PARTIAL / IMPLEMENTED_UNTESTED; C1–C5 OPEN; E04.2 PLANNED and not activated; 36 PARTIAL / 1 PLANNED / 0 accepted. All 37 original contracts, all 87 unwaived gates, historical obligations and three Owner decisions retained. Production NO-GO. All release flags false.
@@ -13,3 +15,5 @@
 ## Residuals and qualification
 
 Five seconds bounds only the drain wait, not full Apply, filesystem operations, request cancellation, arbitrary backend work or actual client delivery. No forced termination, backend transaction rollback, server-wide socket drain, hijack/async work join, real process crash/power loss, multi-process authority or HA proof. Handler return is local observation, not proof that backend side effects ended. Existing runtime rebuild may close resources of older handlers for unrelated changes; no new whole-runtime graceful retirement claim. OFF restart check does not solve historical config rollback or cross-store/host custody; independently reconcile before resuming. Shared Listener, HA scanner, actual ClamAV coverage, browser/real traffic, concurrency and failure qualification remain OPEN. Other A–F obligations unchanged. One new deferred Go test method authored, original explicit-transition test expectation updated (deactivation now permitted only under same original admin-only review). NOT_RUN. gofmt only; no compile, formal tests, browser, daemon, network, actual configuration changes, deployment or E04.2.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

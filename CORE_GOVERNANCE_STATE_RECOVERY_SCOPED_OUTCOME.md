@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Scoped Policy Review outcome recovery (R33)
 
 2026-12-10 TPE. Delivery filename identifier only; no new release, slice, substage, criterion or gate. Exact sole parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Journal-Reservation-Worktree-NO-GO.zip`, SHA-256 `86d7859713c279b204fa33ce01d90868e41933f5be7bd175b932507102aabdea`. Fresh parent manifest 793/793, detached 6/6, source ZIP CRC and extraction byte/mode parity 794/794 verified. The original 50-checkpoint intake chain and all inherited history remain unchanged; Journal-Reservation is the immediate parent of this continuation. No repeat historical qualification.
@@ -25,3 +27,5 @@ Scope chosen: exact existing scoped terminal recovery only. Incomplete or malfor
 | C5 | OPEN | Existing state/cross-store custody, rule/cert/restore and native obligations unchanged. |
 
 A PARTIAL / IMPLEMENTED_UNTESTED, fixed C1–C5 0/5 SOURCE_CLOSED, 36 PARTIAL / 1 PLANNED / 0 accepted, B–F NOT_STARTED, E04.2 PLANNED. All 37 original contracts, original remaining obligations and 87 historical gates retained unwaived. R33 sole numbered ancestor; no R34. Historical missing five detached lists, missing original E08.3 outer ZIP, historical manifest discrepancy and Legacy Markdown review NON_PASS unchanged; no deep historical requalification. Build/formal tests/native qualification/formal review/scan/Git/CI/installation/deployment NOT_RUN or DEFERRED; installer NOT_BUILT. No product process or network execution. scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

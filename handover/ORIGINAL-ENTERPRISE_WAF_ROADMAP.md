@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** planning record. Its status lines are dated; the slice definitions and criteria remain the reference. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Enterprise WAF Roadmap and Implementation Slices
 
 ## 2026-12-08 — 企業化規劃基線
@@ -203,3 +205,5 @@ M0～M5 不能取代獨立安全審查、營運支援與組織的正式風險接
 本次沒有新增防護實作、重跑 runtime suites、產生 release、改 GitHub 設定或執行 Git。
 
 <!-- documentation-review: 2026-12-08; classification: enterprise roadmap and slice plan; current-authority: DOCUMENTATION_INDEX.md -->
+
+<!-- documentation-review: 2026-12-22; classification: roadmap / planning record; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** template / qualification scaffold. Status lines are dated. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # E00.2 — Workload and Qualification Methodology
 
 2026-12-10 · Implementation First · METHOD_ASSETS_DELIVERED / PARTIAL / NOT_RUN · Production NO-GO
@@ -65,3 +67,5 @@ Fault matrix includes resource saturation, audit/Syslog outage, backend faults, 
 ## E. Results, evidence and residuals
 
 Use distinct run IDs, private evidence directory and SHA map: exact artifact/manifest, actual binaries, environment and effective config/rules, approval/target, corpus/review/fixture/matrix, start/end UTC and monotonic duration, full redacted command/exit logs, raw role JSON, per-case receipts, telemetry time series, tuning/fault timeline, report and reviewer disposition. Record hash of each retained file and record where sensitive originals are protected (do not publish them). Result vocabulary NOT_RUN (not executed), BLOCKED (missing prerequisite/evidence), FAIL (observed violated requirement), PASS (actual evidence plus approved oracle); unsupported optional scope with explicit approval remains NOT_RUN and is not acceptance. Do not substitute old reports or packaging SHA for actual product tests. Only after all required rows and supplemental gates have independently reviewed evidence can an authorized owner consider acceptance; E00.1 and all other dependencies remain unwaived. This methodology is authored, not qualified; actual test automation for supplemental metrics, realistic fixture integrations, real corpus approval, signed/independent evidence custody, native and whole-system campaigns are all still open. No test or command above has been executed during this delivery.
+
+<!-- documentation-review: 2026-12-22; classification: template; current-authority: DOCUMENTATION_INDEX.md -->

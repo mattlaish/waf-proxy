@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 A/F Owner Decisions A — typed HA Peer Transaction integration
 Date: 2026-12-11 Asia/Taipei.
 Exact sole A/F parent `WAF-Enterprise-R33-A-F-Break-Glass-Recovery-Integration-Worktree-NO-GO.zip` SHA-256 `ef0921836b2b4d566001df9d6805ea9925f9aab195e7cfe9eff4a498b0f680e8`.
@@ -23,3 +25,5 @@ This is actual bidirectional transaction-path source for one bounded policy clas
 ## Remaining
 E04.1 wider reviewed shared policy types, independent external Peer trust enrollment/rotation and true native TLS, externally approved fencing, RPO/RTO, actual peer/state/key/session replication contracts, complete conflicting/ambiguous predecessor and orphan reconciliation, durable conflict dispositions and continued fresh convergence readback, complete backup/restore qualification, capacity/latency qualification and two-node E04.2 remain OPEN. New lane remains opt-in and is NOT qualified for activation. Other A governance/enterprise activation and all prior C1–C5 obligations remain OPEN. This does not complete all approved HA work or the full Owner A scope. Do not silently widen projection or replace missing external proof with mocks.
 Original 37 Slice contracts, 87 Gates, fixed C1–C5, three original Owner decisions, single-actor authorization, all A–F obligations, prior historical evidence, E sibling retained. 36 PARTIAL / 1 PLANNED E04.2 / 0 accepted. All release flags false. Installer/updater NOT_BUILT; Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

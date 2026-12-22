@@ -1,3 +1,11 @@
+# Imported-document review and owner decisions (2026-12-22 Asia/Taipei)
+
+The owner chose to review, not exempt, the imported documents. All 149 documents that had no review record were read in full in eight review passes: each file was classified, summarised and spot-checked against the source. Results: 128 historical, 6 superseded, 5 planning, 3 owner decisions, 3 templates, 4 current references. Non-current documents got a top banner and every file got a review marker. No historical text was rewritten. The ledger is `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`, which also lists the documents later work superseded (upload scanning, HA, the second-approver rule, WebSocket terminate, the old route inventory). `DOCUMENTATION_INDEX.md` now leads with the current status. The markdown review gate passes, so every source gate is green.
+
+Owner decisions: break-glass may keep marking notifications read or dismissed. Recovery targets and drill thresholds are proposed in `qualification/e04.2/RECOVERY_TARGETS_PROPOSAL.md` and `thresholds.PROPOSED.json`, awaiting approval; the drills stay NOT_APPROVED until then.
+
+---
+
 # Two-node HA publication test (2026-12-22 Asia/Taipei)
 
 `core_ha_two_node_test.go` runs a real primary and a real secondary in one process over real TLS. The primary publishes a reviewed page-policy change through the shipping routes and its real peer client, with the certificate pin enforced. The secondary applies and persists the change, both nodes write the durable audit trail, and the primary records `confirmed`. Refusal cases: a wrong pin, and a drifted secondary. Only production change: a test-only root-CA hook that is nil in production. Finding: each change is dispatched once; a failed attempt waits for a manual admin resume, with no automatic retry (owner decision). Lanes 2–8 are not yet exercised over the wire. All packages, real-Coraza and race pass.
