@@ -2,7 +2,7 @@
 
 The owner chose to review, not exempt, the imported documents. All 149 documents that had no review record were read in full in eight review passes: each file was classified, summarised and spot-checked against the source. Results: 128 historical, 6 superseded, 5 planning, 3 owner decisions, 3 templates, 4 current references. Non-current documents got a top banner and every file got a review marker. No historical text was rewritten. The ledger is `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`, which also lists the documents later work superseded (upload scanning, HA, the second-approver rule, WebSocket terminate, the old route inventory). `DOCUMENTATION_INDEX.md` now leads with the current status. The markdown review gate passes, so every source gate is green.
 
-Owner decisions: break-glass may keep marking notifications read or dismissed. Recovery targets and drill thresholds are proposed in `qualification/e04.2/RECOVERY_TARGETS_PROPOSAL.md` and `thresholds.PROPOSED.json`, awaiting approval; the drills stay NOT_APPROVED until then.
+Owner decisions: break-glass may keep marking notifications read or dismissed. Recovery targets and drill thresholds were approved by the owner unchanged (`qualification/e04.2/RECOVERY_TARGETS.md`, `thresholds.APPROVED.json`). The drill campaign (lab, window, owners) is still unapproved, so the drills remain NOT_RUN.
 
 ---
 

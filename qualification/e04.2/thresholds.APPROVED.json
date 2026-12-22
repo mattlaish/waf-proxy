@@ -1,7 +1,12 @@
 {
   "format": "waf-e042-thresholds-v1",
-  "status": "PROPOSED_NOT_APPROVED",
-  "note": "Proposed starting values for owner review (see RECOVERY_TARGETS_PROPOSAL.md). Counts assume wafdrill traffic at its default 50 requests/second; scale loss and reset limits with the rate. Not approved: thresholds.UNAPPROVED.json stays the authority until the owner approves.",
+  "status": "APPROVED",
+  "approved": {
+    "by": "owner",
+    "date": "2026-12-22",
+    "scope": "E04.2 drill thresholds and recovery targets in RECOVERY_TARGETS.md, unchanged from the proposal"
+  },
+  "note": "Owner-approved drill limits. Pass each drill object to wafdrill analyze --thresholds on its own. Counts assume wafdrill traffic at its default 50 requests/second; scale loss and reset limits with the rate (a change of rate needs owner re-approval). Approval of thresholds does not approve a campaign: campaign-approval.UNAPPROVED.json still blocks execution.",
   "drills": {
     "D1": {
       "max_interruption_ms": 1000,
