@@ -6,8 +6,10 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,7 +35,7 @@ const (
 	haTwoSecondaryID = "22222222222222222222222222222222"
 )
 
-func haTwoNodeBuild(t *testing.T, role, listen, rules string, hc HAConfig, ownToken string) *haTwoNode {
+func haTwoNodeBuild(t *testing.T, role, listen, rules string, backendPort int, hc HAConfig, ownToken string, opt func(*Config)) *haTwoNode {
 	t.Helper()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.json")
@@ -43,16 +45,23 @@ func haTwoNodeBuild(t *testing.T, role, listen, rules string, hc HAConfig, ownTo
 	cfg.Sites[0].EngineMode = "DetectionOnly"
 	cfg.Sites[0].Listen = listen
 	cfg.Sites[0].AIMode = "off"
-	cfg.Pools[0].Monitor.Type = "none"
+	// One shared real backend with a TCP monitor (pools are shared intent).
+	cfg.Nodes[0].Host = "127.0.0.1"
+	cfg.Pools[0].Members[0].Port = backendPort
+	cfg.Pools[0].Monitor.Type = "tcp"
 	// Rules paths are shared intent: both nodes load the same path.
 	cfg.Policies[0].RulesPath = rules
 	hash, err := hashPassword("TwoNodePass#2026")
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.Users = []UserConfig{{AccountID: "acct_0000000000000000000000000000b001", Username: "olivia", PasswordHash: hash, Role: roleOperator}}
+	cfg.Users = []UserConfig{{AccountID: "acct_0000000000000000000000000000b001", Username: "olivia", PasswordHash: hash, Role: roleOperator},
+		{AccountID: "acct_0000000000000000000000000000b002", Username: "adele", PasswordHash: hash, Role: roleAdmin}}
 	hc.Role = role
 	cfg.HA = hc
+	if opt != nil {
+		opt(&cfg)
+	}
 	if !haPeerLaneConfig(cfg.HA) {
 		t.Fatalf("%s: not a typed peer lane config: %+v", role, cfg.HA)
 	}
@@ -63,6 +72,15 @@ func haTwoNodeBuild(t *testing.T, role, listen, rules string, hc HAConfig, ownTo
 	n := newNotifierBase(log)
 	srv := &server{log: log, configPath: cfgPath, notify: n, ha: newHAEngine(log, n), metrics: newMetrics(), access: newAccessRing(32),
 		matches: newMatchRing(32), syslog: newSyslogEngine(log), ai: &aiEngine{}, adminTLS: true}
+	if cfg.UploadScanning != nil {
+		// Startup-owned scanner binding, as production main does. The local
+		// ClamAV socket is not contacted until an upload is scanned.
+		sc, gate, err := configuredUploadScanning(cfg)
+		if err != nil {
+			t.Fatalf("%s upload binding: %v", role, err)
+		}
+		srv.bootCfg, srv.scanner, srv.uploadGate = cfg, sc, gate
+	}
 	if err := srv.apply(cfg); err != nil {
 		t.Fatalf("%s apply: %v", role, err)
 	}
@@ -89,6 +107,11 @@ type haTwoPair struct {
 
 func haTwoNodePair(t *testing.T, pinOverride string) haTwoPair {
 	t.Helper()
+	return haTwoNodePairWith(t, pinOverride, nil)
+}
+
+func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTwoPair {
+	t.Helper()
 	primaryToken := "primary-peer-token-" + strings.Repeat("p", 24)
 	secondaryToken := "secondary-peer-token-" + strings.Repeat("s", 24)
 	// The secondary's admin handler, behind real TLS. Its handler is bound
@@ -107,16 +130,19 @@ func haTwoNodePair(t *testing.T, pinOverride string) haTwoPair {
 	if pinOverride != "" {
 		pin = pinOverride
 	}
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, "ok") }))
+	t.Cleanup(backend.Close)
+	backendPort := backend.Listener.Addr().(*net.TCPAddr).Port
 	rules := filepath.Join(t.TempDir(), "shared.rules")
 	if err := os.WriteFile(rules, []byte("SecRule REQUEST_URI \"@contains twonode\" \"id:9200,phase:1,deny,log\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sec := haTwoNodeBuild(t, "secondary", "10.0.2.20:8443", rules, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
+	sec := haTwoNodeBuild(t, "secondary", "10.0.2.20:8443", rules, backendPort, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
 		PeerURL: "https://primary.invalid:9443", PeerToken: primaryToken, NodeID: haTwoSecondaryID, PeerNodeID: haTwoPrimaryID,
-		PeerCertSHA256: strings.Repeat("e", 64)}, secondaryToken)
+		PeerCertSHA256: strings.Repeat("e", 64)}, secondaryToken, opt)
 	secHandler = sec.a.handler()
-	pri := haTwoNodeBuild(t, "primary", "10.0.2.10:8443", rules, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
-		PeerURL: peer.URL, PeerToken: secondaryToken, NodeID: haTwoPrimaryID, PeerNodeID: haTwoSecondaryID, PeerCertSHA256: pin}, primaryToken)
+	pri := haTwoNodeBuild(t, "primary", "10.0.2.10:8443", rules, backendPort, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
+		PeerURL: peer.URL, PeerToken: secondaryToken, NodeID: haTwoPrimaryID, PeerNodeID: haTwoSecondaryID, PeerCertSHA256: pin}, primaryToken, opt)
 	return haTwoPair{primary: pri, secondary: sec, peer: peer}
 }
 
@@ -139,8 +165,22 @@ func haTwoReq(t *testing.T, h http.Handler, method, path, token string, body any
 // Publish one reviewed page-policy change on the primary and return its id.
 func haTwoPublish(t *testing.T, pri *haTwoNode, path string) string {
 	t.Helper()
+	return haTwoPublishWith(t, pri, func(proj *reviewPolicySet) {
+		proj.Sites[0].PagePolicies = append(proj.Sites[0].PagePolicies, PagePolicy{Path: path, Match: "exact", Mode: "On", Source: "manual"})
+	})
+}
+
+// Publish one reviewed change, made by mutate on the active projection,
+// through the shipping login, submit and single-actor apply routes.
+func haTwoPublishWith(t *testing.T, pri *haTwoNode, mutate func(*reviewPolicySet)) string {
+	t.Helper()
+	return haTwoPublishAs(t, pri, "olivia", mutate)
+}
+
+func haTwoPublishAs(t *testing.T, pri *haTwoNode, user string, mutate func(*reviewPolicySet)) string {
+	t.Helper()
 	h := pri.a.handler()
-	w := haTwoReq(t, h, "POST", "/api/login", "", map[string]string{"username": "olivia", "password": "TwoNodePass#2026"})
+	w := haTwoReq(t, h, "POST", "/api/login", "", map[string]string{"username": user, "password": "TwoNodePass#2026"})
 	if w.Code != 200 {
 		t.Fatalf("login %d %s", w.Code, w.Body)
 	}
@@ -151,7 +191,7 @@ func haTwoPublish(t *testing.T, pri *haTwoNode, path string) string {
 	cur := pri.a.srv.rt.Load().cfg
 	base, _ := json.Marshal(cur)
 	proj := policyProjection(cur)
-	proj.Sites[0].PagePolicies = append(proj.Sites[0].PagePolicies, PagePolicy{Path: path, Match: "exact", Mode: "On", Source: "manual"})
+	mutate(&proj)
 	w = haTwoReq(t, h, "POST", "/api/policy-review", login.Token, map[string]any{"base_sha256": reviewHash(base), "policy": proj})
 	if w.Code != 200 {
 		t.Fatalf("submit %d %s", w.Code, w.Body)
@@ -197,7 +237,7 @@ func haTwoSenderState(t *testing.T, n *haTwoNode, id string) string {
 	case !ok:
 		return "absent"
 	case rec.Terminal != nil:
-		return rec.Terminal.State
+		return fmt.Sprintf("%s/v%d", rec.Terminal.State, rec.Reservation.Proof.Version)
 	case rec.Attempt != nil:
 		return "uncertain"
 	}
@@ -230,8 +270,8 @@ func TestR33HATwoNodeReviewedPublication(t *testing.T) {
 	if !haTwoHasPage(pri, "/two-node-page") {
 		t.Fatal("primary did not apply its own reviewed change")
 	}
-	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id) == "confirmed" }) {
-		t.Fatalf("primary sender state %q, want confirmed", haTwoSenderState(t, pri, id))
+	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id) == "confirmed/v1" }) {
+		t.Fatalf("primary sender state %q, want confirmed/v1", haTwoSenderState(t, pri, id))
 	}
 	if !haTwoHasPage(sec, "/two-node-page") {
 		t.Fatal("secondary did not receive the reviewed change")
@@ -255,12 +295,12 @@ func TestR33HATwoNodeReviewedPublication(t *testing.T) {
 	}
 	// A repeat dispatch is idempotent: the secondary answers from its receipt.
 	pri.a.dispatchHAPeer(id)
-	if haTwoSenderState(t, pri, id) != "confirmed" || len(sec.a.srv.rt.Load().cfg.Sites[0].PagePolicies) != len(secAfter.Sites[0].PagePolicies) {
+	if haTwoSenderState(t, pri, id) != "confirmed/v1" || len(sec.a.srv.rt.Load().cfg.Sites[0].PagePolicies) != len(secAfter.Sites[0].PagePolicies) {
 		t.Fatal("repeat dispatch changed state")
 	}
 	// A second reviewed change chains from the new shared base.
 	id2 := haTwoPublish(t, pri, "/two-node-page-2")
-	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id2) == "confirmed" }) || !haTwoHasPage(sec, "/two-node-page-2") {
+	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id2) == "confirmed/v1" }) || !haTwoHasPage(sec, "/two-node-page-2") {
 		t.Fatalf("second publication not confirmed: %q", haTwoSenderState(t, pri, id2))
 	}
 }
@@ -274,7 +314,7 @@ func TestR33HATwoNodeWrongPinNeverSends(t *testing.T) {
 	if haTwoHasPage(sec, "/pinned-page") {
 		t.Fatal("secondary changed through an unpinned TLS peer")
 	}
-	if st := haTwoSenderState(t, pri, id); st == "confirmed" || st == "absent" {
+	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") || st == "absent" {
 		t.Fatalf("sender state %q after pin failure", st)
 	}
 	if haTwoAuditHas(sec, "ha_peer.intent") {
@@ -297,7 +337,7 @@ func TestR33HATwoNodeDriftedSecondaryRefuses(t *testing.T) {
 	if haTwoHasPage(sec, "/after-drift") {
 		t.Fatal("drifted secondary applied the change")
 	}
-	if st := haTwoSenderState(t, pri, id); st == "confirmed" {
+	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") {
 		t.Fatal("primary confirmed against a drifted secondary")
 	}
 }

@@ -1,3 +1,9 @@
+# HA lanes 2–8 over the wire (2026-12-22 Asia/Taipei)
+
+`core_ha_two_node_lanes_test.go` sends each of peer lanes 2–8 between two real nodes over real TLS through the shipping routes, so every lane now has an end-to-end test. For each lane it checks lane selection, the exact change applied on the secondary, nothing node-local changed, matching digests, and audit on both nodes; for lane 8 it also checks that admission paused and resumed on both nodes. The fixture gained a real backend with a TCP monitor (rule rollouts require one) and an admin account (routing, topology, rules and upload changes need one). Finding for the owner: a node that starts with a locally configured upload OFF policy stays held, and a reviewed change cannot take that hold. Remaining roadmap order: A C2, then A C3–C5, then store replication.
+
+---
+
 # Imported-document review and owner decisions (2026-12-22 Asia/Taipei)
 
 The owner chose to review, not exempt, the imported documents. All 149 documents that had no review record were read in full in eight review passes: each file was classified, summarised and spot-checked against the source. Results: 128 historical, 6 superseded, 5 planning, 3 owner decisions, 3 templates, 4 current references. Non-current documents got a top banner and every file got a review marker. No historical text was rewritten. The ledger is `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`, which also lists the documents later work superseded (upload scanning, HA, the second-approver rule, WebSocket terminate, the old route inventory). `DOCUMENTATION_INDEX.md` now leads with the current status. The markdown review gate passes, so every source gate is green.

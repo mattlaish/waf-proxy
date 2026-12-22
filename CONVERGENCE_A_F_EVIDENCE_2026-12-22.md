@@ -48,10 +48,12 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - Findings from the test:
   - Each reviewed change is dispatched exactly once. If that attempt fails (peer unreachable, or the journal lock is momentarily busy), the transaction stays unresolved until an administrator uses the manual resume route. There is no automatic retry. Whether to add bounded automatic retry is an owner decision.
   - Rules-file paths are part of the shared state the nodes compare, so both nodes must load rules from the same path.
-- Not covered: lanes 2–8 over the wire (they have single-node receiver tests), a node crash mid-transaction, and a real network partition.
+- Lanes 2–8 over the wire (`core_ha_two_node_lanes_test.go`): each lane is sent between the two real nodes through the shipping routes. Covered: engine modes (2), named policy tuning (3), routing (4), a managed rule version with its replay report (5), topology (6), runtime timeouts (7) and upload policy (8). For each lane the test checks that the dispatcher picks that lane, the secondary applies exactly that change and nothing node-local, both nodes end on the same lane digest, and the audit trail exists on both. For lane 8 it also checks that both nodes paused and then resumed upload admission. The fixture now has a real backend with a TCP health monitor, because a rule rollout requires one.
+- Not covered: a node crash mid-transaction, and a real network partition.
+- Finding (owner decision): a node that starts with a locally configured upload policy of OFF keeps upload admission held until the review journal proves that OFF was reviewed (fail closed). While held, uploads to that site are refused, and a reviewed change to that site is also refused because the hold is already taken. The only ways out are an offline config change or a restart with journal-confirmed config. One option is to let a reviewed transition take over the startup hold.
 
 **Further code (large design items, not started here)**
-- F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist; only lane 1 (page policy) is covered by the in-process two-node test below.
+- F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist and all are covered by the in-process two-node tests below.
 - A C2: per-handler resource and side-effect authorization for scoped reviewers. The route matrix proves who can reach each route, not what the handler then touches.
 - A C3/C4/C5: complete crash reconciliation across stores, hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
 
