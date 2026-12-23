@@ -1,3 +1,4 @@
+> 2026-12-23: A C3 crash-recovery harness now covers five store families end to end (identity, GraphQL, positive schema, schema review, contract import); BOLA investigation and the three observation stores remain.
 > 2026-12-23: A C3: crash-and-restart recovery tested end to end for the identity and GraphQL stores at every crash point, plus orphan intents (`CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`).
 > 2026-12-23: A C4 event durability: producer → admission → persistence → outcome inventory and failure-path tests (`CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`). No silent loss or false durability claim found; remaining items are external.
 > 2026-12-23: Upload scanning OFF now means no scanning at any time (owner decision). The startup hold that took a hand-configured OFF site down (503 for every request) is removed; reviewed OFF/ENFORCE switches keep their brief drain.
