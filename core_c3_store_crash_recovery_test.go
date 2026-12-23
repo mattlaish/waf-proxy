@@ -26,7 +26,13 @@ func (c c3Pend) graphql() coreGraphQLPending {
 // c3Store adapts one store family to the shared crash journey.
 type c3Store struct {
 	family, route, kind string
-	baseSHA, resultSHA  string
+	baseSHA, resultSHA  string // marker digests
+	// stateBase/stateResult are whole-state digests compared on disk; empty
+	// means the same as the marker digests.
+	stateBase, stateResult string
+	// markerBase is the base digest the marker records (and recovery must
+	// echo); empty means baseSHA.
+	markerBase string
 	// details returns the store's exact intent and terminal audit details.
 	details func(c c3Pend) (intent, terminal string)
 	// write stores the base or result image with the marker on disk.
@@ -162,7 +168,53 @@ func c3PositiveStore() c3Store {
 		}}
 }
 
-func c3Stores() []c3Store { return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore()} }
+func c3SchemaReviewStore() c3Store {
+	created := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	baseCand := &SchemaCandidate{ID: strings.Repeat("2", 32), OperationID: strings.Repeat("b", 32), Status: "CANDIDATE", Confidence: 0.9, SampleCount: 20,
+		Fields: []SchemaFieldObservation{}, CreatedAt: created, UpdatedAt: created, Version: 1}
+	resCand := cloneSchemaCandidate(baseCand)
+	resCand.Status = "REVIEWED"
+	resCand.Review = &SchemaReviewRecommendation{Recommendation: "approved", Reason: "fixture", ReviewedAt: created, Source: "operator", CandidateVersion: 1}
+	state := func(c *SchemaCandidate) schemaStateFile {
+		return schemaStateFile{Version: schemaReviewStateVersion, Candidates: []*SchemaCandidate{cloneSchemaCandidate(c)}, Aggregates: []schemaAggregateState{}}
+	}
+	base, result := state(baseCand), state(resCand)
+	conv := func(c c3Pend) schemaReviewPending {
+		return schemaReviewPending{Phase: c.Phase, BaseSHA: schemaPreparedDigest(base), CandidateID: baseCand.ID, PriorSHA: c.BaseSHA,
+			Decision: "approve", Actor: c.Actor, IntentID: c.IntentID, ResultSHA: c.ResultSHA}
+	}
+	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-schema.json") }
+	return c3Store{family: "api_schema_review", route: "/api/security/schema/recovery",
+		baseSHA: investigationHash(cloneSchemaCandidate(baseCand)), resultSHA: investigationHash(cloneSchemaCandidate(resCand)),
+		stateBase: schemaPreparedDigest(base), stateResult: schemaPreparedDigest(result), markerBase: schemaPreparedDigest(base),
+		details: func(c c3Pend) (string, string) { p := conv(c); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := conv(c)
+			v := state(baseCand)
+			if res {
+				v = state(resCand)
+			}
+			v.Pending, v.Saved = &p, time.Now().UTC()
+			return atomicWriteJSONMode(path(e), v, true, packageAPIStateMax)
+		},
+		restart: func(e c2Env) error { e.a.srv.schema = newSchemaStore(); return e.a.srv.schema.load(e.a.srv.configPath) },
+		disk: func(e c2Env) (string, bool) {
+			var v schemaStateFile
+			_ = readJSONIfExists(path(e), &v)
+			return schemaPreparedDigest(v), v.Pending != nil
+		},
+		memory: func(e c2Env) (bool, bool) {
+			s := e.a.srv.schema
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			c := s.candidates[baseCand.ID]
+			return c != nil && c.Status == "REVIEWED", s.pending == nil
+		}}
+}
+
+func c3Stores() []c3Store {
+	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore()}
+}
 
 func TestC3StoreCrashRecovery(t *testing.T) {
 	for _, store := range c3Stores() {
@@ -203,7 +255,11 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 	req := map[string]any{"intent_id": intentID}
 	switch phase {
 	case "prepared":
-		req["accept_prepared_base"], req["base_sha256"] = true, p.BaseSHA
+		mb := st.markerBase
+		if mb == "" {
+			mb = p.BaseSHA
+		}
+		req["accept_prepared_base"], req["base_sha256"] = true, mb
 	case "published":
 		req["accept_published_state"], req["result_sha256"] = true, p.ResultSHA
 	}
@@ -214,17 +270,25 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 		}
 		key := map[string]string{"prepared": "base_sha256", "published": "result_sha256"}[phase]
 		bad[key] = strings.Repeat("f", 64)
-		if code, body := e.do(t, tok(), "POST", st.route, bad); code != 409 {
-			t.Fatalf("wrong digest: %d %s, want 409", code, body)
+		// Refused (409 or 503 depending on the store) with the marker kept.
+		if code, body := e.do(t, tok(), "POST", st.route, bad); code != 409 && code != 503 {
+			t.Fatalf("wrong digest: %d %s, want a refusal", code, body)
+		}
+		if _, pending := st.disk(e); !pending {
+			t.Fatal("wrong digest cleared the marker")
 		}
 	}
 	code, body := e.do(t, tok(), "POST", st.route, req)
 	if code != 200 || !strings.Contains(body, `"reconciled":true`) || !strings.Contains(body, `"replayed":false`) {
 		t.Fatalf("recovery: %d %s", code, body)
 	}
-	want := p.ResultSHA
+	stateBase, stateResult := st.stateBase, st.stateResult
+	if stateBase == "" {
+		stateBase, stateResult = st.baseSHA, st.resultSHA
+	}
+	want := stateResult
 	if phase == "prepared" {
-		want = p.BaseSHA // canceled: the result is never replayed
+		want = stateBase // canceled: the result is never replayed
 	}
 	if digest, pending := st.disk(e); pending || digest != want {
 		t.Fatalf("disk after recovery: pending=%v proven side=%v", pending, digest == want)
