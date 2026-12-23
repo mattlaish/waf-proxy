@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -212,12 +213,66 @@ func c3SchemaReviewStore() c3Store {
 		}}
 }
 
-func c3Stores() []c3Store {
-	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore()}
+func c3ContractImportStore(t *testing.T) c3Store {
+	t.Helper()
+	roundtrip := func(v contractStateFile) contractStateFile {
+		raw, _ := json.Marshal(v)
+		var out contractStateFile
+		_ = json.Unmarshal(raw, &out)
+		return out
+	}
+	empty := newContractStore()
+	empty.mu.Lock()
+	base := roundtrip(empty.snapshotLocked())
+	// The store's own detached import produces a real, valid result graph.
+	doc := `{"openapi":"3.0.3","info":{"title":"fixture","version":"1"},"paths":{"/items":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
+	resultRaw, version, err := empty.prepareImportLocked(coreContractRequest{Name: "fixture", Application: "shop", Document: doc})
+	empty.mu.Unlock()
+	if err != nil {
+		t.Fatalf("fixture import: %v", err)
+	}
+	result := roundtrip(resultRaw)
+	conv := func(c c3Pend) contractImportPending {
+		return contractImportPending{Kind: "import", Phase: c.Phase, Actor: c.Actor, IntentID: c.IntentID, BaseSHA: c.BaseSHA,
+			InputSHA: strings.Repeat("c", 64), ResultSHA: c.ResultSHA, VersionID: version.ID}
+	}
+	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-contracts.json") }
+	return c3Store{family: "api_contract_import", route: "/api/security/contracts/recovery",
+		baseSHA: contractStateDigest(base), resultSHA: contractStateDigest(result),
+		details: func(c c3Pend) (string, string) { p := conv(c); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := conv(c)
+			v := roundtrip(base)
+			if res {
+				v = roundtrip(result)
+			}
+			v.Pending, v.Saved = &p, time.Now().UTC()
+			return atomicWriteJSONMode(path(e), v, true, packageAPIStateMax)
+		},
+		restart: func(e c2Env) error {
+			e.a.srv.contracts = newContractStore()
+			return e.a.srv.contracts.load(e.a.srv.configPath)
+		},
+		disk: func(e c2Env) (string, bool) {
+			var v contractStateFile
+			_ = readJSONIfExists(path(e), &v)
+			return contractStateDigest(v), v.Pending != nil
+		},
+		memory: func(e c2Env) (bool, bool) {
+			s := e.a.srv.contracts
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			_, ok := s.versions[version.ID]
+			return ok, s.pending == nil && !s.importUncertain
+		}}
+}
+
+func c3Stores(t *testing.T) []c3Store {
+	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore(), c3ContractImportStore(t)}
 }
 
 func TestC3StoreCrashRecovery(t *testing.T) {
-	for _, store := range c3Stores() {
+	for _, store := range c3Stores(t) {
 		for _, phase := range []string{"prepared", "published", "terminal"} {
 			t.Run(store.family+"/"+phase, func(t *testing.T) { c3CrashJourney(t, store, phase) })
 		}
@@ -315,7 +370,7 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 // disk. Absence of a marker is not proof the change never ran, so recovery
 // must refuse, write no receipt, and leave the store untouched.
 func TestC3OrphanIntentIsNeverFabricated(t *testing.T) {
-	for _, st := range c3Stores() {
+	for _, st := range c3Stores(t) {
 		t.Run(st.family, func(t *testing.T) {
 			e := c2Setup(t)
 			actor := policyReviewActor(identity{user: e052User("d"), role: roleAdmin, method: "oidc_mfa"})
