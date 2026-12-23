@@ -214,6 +214,69 @@ def backup_image(root,dest,check_offline=lambda:None,*,soc_checker=None,soc_chec
     return snapshot(root,dest,entries,recheck,manifest={'schema':1,'entries':entries},prepare=prepare,publish=publish_evidence)
 
 
+# Certificate, key and secret files the configuration names may live outside
+# the captured roots (for example /etc/letsencrypt). The backup never copies
+# them. Owner decision 2026-12-23: list them (backup prints each with its
+# current fingerprint) and require an explicit acknowledgement of that exact
+# list before a restore is staged. Relative paths resolve under /etc/waf,
+# the unit's working directory, and are therefore captured.
+EXTERNAL_ENV_KEYS = ('WAF_ADMIN_TLS_CERT','WAF_ADMIN_TLS_KEY','WAF_TLS_SESSION_TICKET_SECRET_FILE',
+                     'WAF_DASHBOARD_READER_TLS_CERT','WAF_DASHBOARD_READER_TLS_KEY','WAF_DASHBOARD_CURSOR_SECRET_FILE','WAF_PUBLISHER_KEY_FILE')
+
+
+def external_dependencies(root):
+    """Sorted absolute paths of configured TLS/secret files outside the backup roots."""
+    found=set()
+    def note(value):
+        if not isinstance(value,str) or not value.strip():return
+        v=value.strip()
+        require(len(v)<=4096 and '\x00' not in v,'invalid configured file path')
+        if not v.startswith('/'):return  # relative: under /etc/waf, captured
+        norm=os.path.normpath(v)
+        if not any(norm==('/'+r) or norm.startswith('/'+r+'/') for r in REQUIRED):found.add(norm)
+    cfg=safe_path(root,'etc/waf/config.json')
+    if raw_exists(cfg):
+        st=cfg.lstat();require(stat.S_ISREG(st.st_mode) and 0<st.st_size<=40<<20,'unsafe config for external dependency scan')
+        with cfg.open('rb') as f:c=json.loads(f.read((40<<20)+1))
+        require(isinstance(c,dict),'invalid config for external dependency scan')
+        for site in c.get('sites') or []:
+            if isinstance(site,dict):
+                for k in ('tls_cert','tls_key'):note(site.get(k))
+    env=safe_path(root,'etc/waf/waf-proxy.env')
+    if raw_exists(env):
+        st=env.lstat();require(stat.S_ISREG(st.st_mode) and st.st_size<=1<<20,'unsafe environment file for external dependency scan')
+        for line in env.read_text(encoding='utf-8',errors='strict').splitlines():
+            line=line.strip()
+            if not line or line.startswith('#') or '=' not in line:continue
+            k,v=line.split('=',1)
+            if k.strip() in EXTERNAL_ENV_KEYS:note(v.strip().strip('"').strip("'"))
+    return sorted(found)
+
+
+def external_ack_digest(paths):
+    return hashlib.sha256(json.dumps(sorted(paths),separators=(',',':')).encode('utf-8')).hexdigest()
+
+
+def external_report(paths):
+    """One line per external file with its current fingerprint (or absence)."""
+    out=[]
+    for p in paths:
+        try:
+            st=os.lstat(p)
+            fp=observed_file_bytes(Path(p),st) if stat.S_ISREG(st.st_mode) else 'not-a-regular-file'
+        except FileNotFoundError:fp='missing'
+        except OSError:fp='unreadable'
+        out.append('EXTERNAL_FILE_NOT_IN_BACKUP path='+p+' sha256='+fp)
+    return out
+
+
+def require_external_ack(image,ack):
+    deps=external_dependencies(image)
+    if not deps:return
+    d=external_ack_digest(deps)
+    require(ack==d,'backup does not contain configured external files: '+', '.join(deps)+'; provide them separately and confirm with --external-files-provided '+d)
+
+
 def lifecycle_image_state(root):
     # Cooperative, quiescent managed config only; the same trusted parent
     # paths and bounded byte custody as the existing offline image authority.
@@ -426,8 +489,9 @@ def record_manual_recovery_custody(root,home,backup,receipt,pin,version,review_r
         return body
 
 
-def stage_restore(backup,dest,*,manifest_pin=None,soc_checker=None,soc_checker_pin=None,package_target=None,package_target_pin=None,lineage_root=None,check_lineage_offline=lambda:None):
+def stage_restore(backup,dest,*,manifest_pin=None,soc_checker=None,soc_checker_pin=None,package_target=None,package_target_pin=None,lineage_root=None,check_lineage_offline=lambda:None,external_ack=None):
     m=verify(backup); pin=digest(backup/'manifest.json')
+    require_external_ack(backup/'image',external_ack)
     require_no_pending_draft_txn(m['entries'])
     current_lineage=None
     current_recovery=None
@@ -3299,6 +3363,7 @@ def main():
             q.add_argument('--soc-checker',type=Path); q.add_argument('--soc-checker-sha256')
         if action=='stage-restore':
             q.add_argument('--manifest-sha256');q.add_argument('--package-target',type=Path);q.add_argument('--package-target-sha256')
+            q.add_argument('--external-files-provided',help='digest printed at backup; confirms configured files outside the backup are provided separately')
         if action=='soc-evidence-backup': q.add_argument('--ack',required=True,choices=[EVIDENCE_ACK])
         if action=='soc-evidence-verify': q.add_argument('--manifest-sha256',required=True)
         if action=='evidence-backup':
@@ -3484,7 +3549,7 @@ def main():
         with locks(Path('/'),HOME,include_state=a.action=='stage-restore'):
             if a.action=='verify': verify(a.backup,a.staged)
             else:
-                require(a.destination.parent==HOME,'staging destination must be direct child of maintenance directory'); stage_restore(a.backup,a.destination,manifest_pin=a.manifest_sha256,soc_checker=a.soc_checker,soc_checker_pin=a.soc_checker_sha256,package_target=a.package_target,package_target_pin=a.package_target_sha256,lineage_root=Path('/'),check_lineage_offline=offline)
+                require(a.destination.parent==HOME,'staging destination must be direct child of maintenance directory'); stage_restore(a.backup,a.destination,manifest_pin=a.manifest_sha256,soc_checker=a.soc_checker,soc_checker_pin=a.soc_checker_sha256,package_target=a.package_target,package_target_pin=a.package_target_sha256,lineage_root=Path('/'),check_lineage_offline=offline,external_ack=a.external_files_provided)
     else:
         offline()
         with locks(Path('/'),HOME):
@@ -3492,6 +3557,10 @@ def main():
             if a.action=='backup':
                 m=backup_image(Path('/'),a.backup,offline,soc_checker=a.soc_checker,soc_checker_pin=a.soc_checker_sha256)
                 print('FULL_IMAGE_CAPTURED manifest_sha256='+digest(a.backup/'manifest.json')+(' soc_checker_sha256='+a.soc_checker_sha256 if SOC_ROOT in m['entries'] else ' soc_fixed_path_absent'))
+                ext=external_dependencies(a.backup/'image')
+                if ext:
+                    for line in external_report(ext):print(line)
+                    print('EXTERNAL_FILES_ACK_DIGEST '+external_ack_digest(ext))
             elif a.action=='recover-source': recover_source(Path('/'),a.backup,offline)
             else:
                 trusted_path(a.candidate)

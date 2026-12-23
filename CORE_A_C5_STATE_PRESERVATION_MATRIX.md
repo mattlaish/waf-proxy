@@ -1,6 +1,6 @@
 # Convergence A C5 — state preservation matrix (2026-12-23)
 
-C5 stays OPEN. Native install, upgrade interruption, restore and rollback runs are qualification items, and one owner decision is needed (external certificate paths, below). This matrix records what the supported standalone deployment persists, how the existing offline maintenance captures it, and what checks or refuses it on restore. It adds no new recovery engine.
+C5 stays OPEN only for qualification items (native install, upgrade interruption, restore and rollback runs). The external-file decision is implemented (below). This matrix records what the supported standalone deployment persists, how the existing offline maintenance captures it, and what checks or refuses it on restore. It adds no new recovery engine.
 
 ## Why the capture is complete for server-written state
 
@@ -19,7 +19,7 @@ Restore order follows the existing `stage_restore`: fence the node (offline, hol
 | Coraza rules (direct entries) | `/etc/waf` (relative to the unit's working directory) | captured bytes | config `policies[].rules_path` | `check_rule_entry_custody` (tool) and the target's rule-dependency closure check | entry outside `/etc/waf`, missing, noncanonical, symlinked, or changed |
 | Managed rule versions | inside `config.json` (`sites[].rule_version`) | current/previous snapshots with replay report | site, policy | `-verify-rule-version-config`; pinned target with the managed-rule checker | target lacks the capability, or snapshots invalid |
 | Site TLS pair, pinned (reviewed TLS lifecycle) | under `/etc/waf`, loaded through a rooted handle | leaf SHA-256 pin in config | site hostnames | `verifyLifecycleTLS` inside the rule-dependency check | file outside the root, unreadable, or leaf differs from the pin |
-| Site TLS pair, not pinned | any path in config | none | site | **not checked** | **never: see owner decision** |
+| Site TLS pair, not pinned | path in config; inside `/etc/waf` is captured | none | site | outside the backup roots: listed at backup with its fingerprint | restore staging refuses until `--external-files-provided <digest>` acknowledges the exact list |
 | Policy review journal | `/etc/waf/config.json.policy-review/` | journal records, strict | config digests, audit event IDs | `-verify-package-review-journal-dir` | malformed, unknown records, digest mismatch |
 | HA peer transactions | inside the review journal directory | proof versions 1–8 | journal, audit | `-verify-package-ha-peer-dir`, `-verify-package-ha-audit-dirs` | unknown version or broken linkage |
 | Local accounts | `config.json` users | `acct_` IDs | sessions, journal actors | `-verify-package-local-identity-dir`, `-verify-package-api-local-actors-dir` | unstable or colliding identities |
@@ -31,16 +31,16 @@ Restore order follows the existing `stage_restore`: fence the node (offline, hol
 | SOC journal | `/var/lib/waf-proxy` | SOC workflow journal | audit | `-verify-soc-workflow-dir` | journal mismatch |
 | Raw Coraza audit logs | `/var/log/waf` | rotation catalogue | none | raw activation check (`ExecStartPre`) | unrecovered rotation |
 | Dashboard connector state and reader tokens | `/etc/waf/dashboard-*.json` | connector formats | none | captured with `/etc/waf`; no dedicated verifier | — (format errors surface at startup) |
-| Admin console TLS pair | path from `WAF_ADMIN_TLS_CERT`/`KEY` | none | none | not checked | never |
-| TLS session-ticket secret | `WAF_TLS_SESSION_TICKET_SECRET[_FILE]` | node-local secret | none | not captured unless placed under a backup root | never |
+| Admin console TLS pair | path from `WAF_ADMIN_TLS_CERT`/`KEY` in `/etc/waf/waf-proxy.env` | none | none | outside the backup roots: listed at backup | restore refuses until acknowledged |
+| TLS session-ticket secret, dashboard reader TLS pair and cursor secret, publisher key | file paths from `waf-proxy.env` | node-local secrets | none | outside the backup roots: listed at backup | restore refuses until acknowledged |
 
-## Owner decision needed: certificates and keys outside `/etc/waf`
+## Certificates and keys outside `/etc/waf` (owner decision 2026-12-23: warn and confirm)
 
-The site TLS pair for a site that is not pinned through the reviewed TLS lifecycle, the admin console TLS pair, and the session-ticket secret file can live anywhere the service can read (for example `/etc/letsencrypt`). The backup does not capture those files and nothing warns. Options:
+Files the configuration names (site `tls_cert`/`tls_key`, and `WAF_ADMIN_TLS_CERT`, `WAF_ADMIN_TLS_KEY`, `WAF_TLS_SESSION_TICKET_SECRET_FILE`, `WAF_DASHBOARD_READER_TLS_CERT`, `WAF_DASHBOARD_READER_TLS_KEY`, `WAF_DASHBOARD_CURSOR_SECRET_FILE`, `WAF_PUBLISHER_KEY_FILE` in `/etc/waf/waf-proxy.env`) may live outside the backup roots. The backup format is unchanged and these files are not copied. Instead:
 
-1. **Preflight refusal:** backup and restore refuse when any configured certificate, key or secret path is outside the backup roots. Strict, but it blocks existing deployments with external paths until the files are moved.
-2. **Preflight warning plus acknowledgement:** backup records every external path and its digest, and restore requires an explicit acknowledgement that those files are provided separately.
-3. **Capture them:** extend the backup to copy the referenced external files. This widens the backup's scope, which the C5 criteria discourage.
+- `waf-offline-maintenance backup` prints one `EXTERNAL_FILE_NOT_IN_BACKUP path=... sha256=...` line per external file (`missing`/`unreadable` when it cannot be read) and an `EXTERNAL_FILES_ACK_DIGEST <digest>` line.
+- `stage-restore` derives the same list from the backed-up config and env file. If it is not empty, staging refuses with the list until `--external-files-provided <digest>` matches that exact list, confirming the operator provides those files separately. Relative paths resolve under `/etc/waf` and are captured, so they never need acknowledging.
+- Tests: `tools/tests/test-c5-external-files.py` (listing, normalisation, exact acknowledgement, fingerprint report), run in CI; the existing offline maintenance suite still passes 41/41.
 
 ## Not covered here (qualification)
 

@@ -1,6 +1,6 @@
 # A C5 state preservation matrix (2026-12-23 Asia/Taipei)
 
-`CORE_A_C5_STATE_PRESERVATION_MATRIX.md` maps each persisted state class to its location, format, cross-references, restore verifier and refusal condition. `core_c5_state_custody_test.go` enforces two invariants: every durable write path the production unit allows is inside the backup roots (`ProtectSystem=strict`), and the maintenance tool's `API_STATE_NAMES` matches the server's state registry (mutation-checked). Gap found, waiting on the owner: unpinned site TLS pairs, the admin console TLS pair and the session-ticket secret can live outside `/etc/waf`, where they are neither captured nor refused. Options are listed in the matrix.
+`CORE_A_C5_STATE_PRESERVATION_MATRIX.md` maps each persisted state class to its location, format, cross-references, restore verifier and refusal condition. `core_c5_state_custody_test.go` enforces two invariants: every durable write path the production unit allows is inside the backup roots (`ProtectSystem=strict`), and the maintenance tool's `API_STATE_NAMES` matches the server's state registry (mutation-checked). Owner chose warn and confirm for files outside `/etc/waf`: backup prints each with its fingerprint and an acknowledgement digest; `stage-restore` refuses until `--external-files-provided` matches the exact list (`tools/tests/test-c5-external-files.py`, in CI).
 
 ---
 
