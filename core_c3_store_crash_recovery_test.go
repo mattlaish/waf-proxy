@@ -15,12 +15,22 @@ import (
 //   published - state is the result, marker published, terminal missing
 //   terminal  - state is the result, terminal audited, marker not cleared
 
+// c3Pend is the store-independent part of a pending marker.
+type c3Pend struct{ Kind, Phase, Actor, IntentID, BaseSHA, ResultSHA string }
+
+func (c c3Pend) graphql() coreGraphQLPending {
+	return coreGraphQLPending{Kind: c.Kind, Phase: c.Phase, Actor: c.Actor, IntentID: c.IntentID, BaseSHA: c.BaseSHA, ResultSHA: c.ResultSHA,
+		InputSHA: strings.Repeat("c", 64), Endpoint: strings.Repeat("a", 32), Binding: strings.Repeat("e", 64)}
+}
+
 // c3Store adapts one store family to the shared crash journey.
 type c3Store struct {
 	family, route, kind string
 	baseSHA, resultSHA  string
+	// details returns the store's exact intent and terminal audit details.
+	details func(c c3Pend) (intent, terminal string)
 	// write stores the base or result image with the marker on disk.
-	write func(e c2Env, result bool, p coreGraphQLPending) error
+	write func(e c2Env, result bool, c c3Pend) error
 	// restart loads a fresh store from disk.
 	restart func(e c2Env) error
 	// disk returns the on-disk state digest and whether a marker remains.
@@ -37,7 +47,9 @@ func c3IdentityStore() c3Store {
 	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-identity.json") }
 	return c3Store{family: coreIdentityAction, route: "/api/security/identity/recovery", kind: "identity_issuer_stage",
 		baseSHA: coreIdentityStateDigest(base), resultSHA: coreIdentityStateDigest(result),
-		write: func(e c2Env, res bool, p coreGraphQLPending) error {
+		details: func(c c3Pend) (string, string) { p := c.graphql(); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := c.graphql()
 			v := cloneCoreIdentity(base)
 			if res {
 				v = cloneCoreIdentity(result)
@@ -72,7 +84,9 @@ func c3GraphQLStore() c3Store {
 	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-graphql.json") }
 	return c3Store{family: coreGraphQLAction, route: "/api/security/graphql/recovery", kind: "policy",
 		baseSHA: coreGraphQLStateDigest(base), resultSHA: coreGraphQLStateDigest(result),
-		write: func(e c2Env, res bool, p coreGraphQLPending) error {
+		details: func(c c3Pend) (string, string) { p := c.graphql(); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := c.graphql()
 			v := base
 			if res {
 				v = result
@@ -97,8 +111,61 @@ func c3GraphQLStore() c3Store {
 		}}
 }
 
+func c3PositiveStore() c3Store {
+	op := strings.Repeat("b", 32)
+	cand := strings.Repeat("1", 32)
+	base := positiveSchemaStateFile{Version: corePositiveVersion, Profiles: map[string]PositiveSchemaProfileVersion{}, VersionsByOperation: map[string][]string{},
+		Deployments: map[string]PositiveSchemaDeployment{}, Exceptions: map[string]PositiveSchemaException{}}
+	clone := func(v positiveSchemaStateFile) positiveSchemaStateFile {
+		v.Profiles, v.VersionsByOperation = cloneMap(v.Profiles), cloneMap(v.VersionsByOperation)
+		v.Deployments, v.Exceptions = cloneMap(v.Deployments), cloneMap(v.Exceptions)
+		return v
+	}
+	result := clone(base)
+	id := positiveSchemaProfileID(op, 1)
+	result.Profiles[id] = PositiveSchemaProfileVersion{ID: id, OperationID: op, CandidateID: cand, CandidateVersion: 1, Version: 1,
+		Fields: []PositiveSchemaField{{Path: "name", Location: "body", AllowedTypes: []string{"string"}}}, UnknownFields: "allow",
+		CreatedAt: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+	result.VersionsByOperation[op] = []string{id}
+	conv := func(c c3Pend) corePositivePending {
+		return corePositivePending{Kind: c.Kind, Phase: c.Phase, Actor: c.Actor, IntentID: c.IntentID, BaseSHA: c.BaseSHA, ResultSHA: c.ResultSHA,
+			InputSHA: strings.Repeat("c", 64), OperationID: op, CandidateID: cand, CandidateSHA: strings.Repeat("d", 64), Binding: strings.Repeat("e", 64)}
+	}
+	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-positive-schema.json") }
+	return c3Store{family: corePositiveAction, route: "/api/security/schema/enforcement/recovery", kind: "",
+		baseSHA: corePositiveStateDigest(base), resultSHA: corePositiveStateDigest(result),
+		details: func(c c3Pend) (string, string) { p := conv(c); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := conv(c)
+			v := clone(base)
+			if res {
+				v = clone(result)
+			}
+			v.Pending, v.Saved = &p, time.Now().UTC()
+			return atomicWriteJSONMode(path(e), v, true, packageAPIStateMax)
+		},
+		restart: func(e c2Env) error {
+			e.a.srv.positiveSchema = newPositiveSchemaStore()
+			return e.a.srv.positiveSchema.load(e.a.srv.configPath)
+		},
+		disk: func(e c2Env) (string, bool) {
+			var v positiveSchemaStateFile
+			_ = readJSONIfExists(path(e), &v)
+			return corePositiveStateDigest(v), v.Pending != nil
+		},
+		memory: func(e c2Env) (bool, bool) {
+			s := e.a.srv.positiveSchema
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_, ok := s.profiles[id]
+			return ok, s.corePending == nil
+		}}
+}
+
+func c3Stores() []c3Store { return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore()} }
+
 func TestC3StoreCrashRecovery(t *testing.T) {
-	for _, store := range []c3Store{c3IdentityStore(), c3GraphQLStore()} {
+	for _, store := range c3Stores() {
 		for _, phase := range []string{"prepared", "published", "terminal"} {
 			t.Run(store.family+"/"+phase, func(t *testing.T) { c3CrashJourney(t, store, phase) })
 		}
@@ -112,15 +179,15 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := coreGraphQLPending{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA,
-		InputSHA: strings.Repeat("c", 64), Endpoint: strings.Repeat("a", 32), Binding: strings.Repeat("e", 64)}
-	if !e.a.audit.addReservedEntry(actor, st.family+".intent", p.intentDetail(), intentID, nil).Durable {
+	p := c3Pend{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA}
+	intentDetail, terminalDetail := st.details(p)
+	if !e.a.audit.addReservedEntry(actor, st.family+".intent", intentDetail, intentID, nil).Durable {
 		t.Fatal("intent audit unavailable")
 	}
 	if phase != "prepared" {
 		p.Phase = "published"
 	}
-	if phase == "terminal" && !e.a.audit.add(actor, st.family+".committed", p.terminalDetail()) {
+	if phase == "terminal" && !e.a.audit.add(actor, st.family+".committed", terminalDetail) {
 		t.Fatal("terminal audit unavailable")
 	}
 	if err := st.write(e, phase != "prepared", p); err != nil {
@@ -184,14 +251,14 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 // disk. Absence of a marker is not proof the change never ran, so recovery
 // must refuse, write no receipt, and leave the store untouched.
 func TestC3OrphanIntentIsNeverFabricated(t *testing.T) {
-	for _, st := range []c3Store{c3IdentityStore(), c3GraphQLStore()} {
+	for _, st := range c3Stores() {
 		t.Run(st.family, func(t *testing.T) {
 			e := c2Setup(t)
 			actor := policyReviewActor(identity{user: e052User("d"), role: roleAdmin, method: "oidc_mfa"})
 			intentID, _ := newDeliveryEventID()
-			p := coreGraphQLPending{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA,
-				InputSHA: strings.Repeat("c", 64), Endpoint: strings.Repeat("a", 32), Binding: strings.Repeat("e", 64)}
-			if !e.a.audit.addReservedEntry(actor, st.family+".intent", p.intentDetail(), intentID, nil).Durable {
+			p := c3Pend{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA}
+			intentDetail, _ := st.details(p)
+			if !e.a.audit.addReservedEntry(actor, st.family+".intent", intentDetail, intentID, nil).Durable {
 				t.Fatal("intent audit unavailable")
 			}
 			if err := st.restart(e); err != nil { // nothing on disk
