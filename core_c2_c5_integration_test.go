@@ -41,11 +41,16 @@ func TestC2C5PolicyReviewObservationFence(t *testing.T) {
 		"POST /api/notifications/apply",
 		"POST /api/pagepolicy/upsert",
 		"POST /api/profiles/apply",
-		"POST /api/sitemap/clear",
 	}
 	for _, p := range fenced {
 		if policyReviewMutationAllowed("POST", p) {
 			t.Fatalf("expected legacy route %s to remain fenced", p)
+		}
+	}
+	// Owner decision 2026-12-23: operational actions that change no policy.
+	for _, p := range []string{"POST /api/crawl", "POST /api/sitemap/clear", "POST /api/learn/clear", "POST /api/ai/test", "POST /api/ai/unblock"} {
+		if !policyReviewMutationAllowed("POST", p) {
+			t.Fatalf("expected operational route %s to be admitted", p)
 		}
 	}
 }

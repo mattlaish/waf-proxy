@@ -1,3 +1,9 @@
+# Six console actions restored (2026-12-23 Asia/Taipei)
+
+Owner asked to give back what the six refused buttons do. `policyReviewMutationAllowed` now admits `POST /api/crawl`, `/api/sitemap/clear`, `/api/learn/clear`, `/api/ai/test` and `/api/ai/unblock` (operational, no policy change; role checks and audit unchanged). `POST /api/notifications/apply` stays fenced because it writes a rule exclusion; the bell's Apply button now uses the exact Policy Review page-preview flow, like learned exclusions. New test `TestCoreOperationalActionsAdmitted`; the C2 catalogue and route matrix were regenerated. Still waiting on the owner: the upload OFF startup question (re-explained in plain terms).
+
+---
+
 # HA bounded dispatch retry (2026-12-22 Asia/Taipei)
 
 Owner chose bounded automatic retry. `core_ha_peer_retry.go` wraps the existing dispatch: after a failed send it retries at 2, 5, 10, 20 and 30 s, each attempt the normal status-query-then-send path. It stops on a terminal or non-pending ledger, draining, an HA config change or a missing config, then falls back to manual resume. Both the post-apply dispatch and the manual resume route use it. The two-node tests cover recovery after a short outage, and boundedness against a peer that never returns; a mutation check confirms the recovery test needs the retry. Delays are per server (`adminServer.haPeerRetry`) so tests run fast.

@@ -32,14 +32,10 @@ var c2ConsoleFenced = map[string]string{
 	// supported; use exact Policy Review" before any request is sent.
 	"POST /api/profiles/auto":  "console: button shows a not-supported error",
 	"POST /api/profiles/apply": "console: converted to Policy Review",
-	// Console offers these but the fence refuses them for every caller.
-	// OPEN owner decision: admit through the fence, or mark unavailable.
-	"POST /api/crawl":               "OPEN: console offers, server refuses",
-	"POST /api/sitemap/clear":       "OPEN: console offers, server refuses",
-	"POST /api/ai/test":             "OPEN: console offers, server refuses",
-	"POST /api/ai/unblock":          "OPEN: console offers, server refuses",
-	"POST /api/notifications/apply": "OPEN: console offers, server refuses",
-	"POST /api/learn/clear":         "OPEN: console offers, server refuses",
+	// Owner decision 2026-12-23: crawl, site map clear, learning clear, AI
+	// test and AI unblock are admitted by the fence; a suggested exclusion
+	// goes through Policy Review.
+	"POST /api/notifications/apply": "console: converted to Policy Review (via the learned-exclusion preview)",
 	// Console handles the 403 for the webhook clear inside settings save.
 	"DELETE /api/notifications/webhook": "console: settings form; refused with 403",
 	// Referenced only by a prefix shared with an admitted POST route.
