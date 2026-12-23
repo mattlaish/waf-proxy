@@ -1,0 +1,31 @@
+# Convergence A C3 — crash recovery evidence (2026-12-23)
+
+C3 remains OPEN. This records which managed stores now have a tested crash-and-restart journey, and what is left.
+
+## Transaction boundary (shared by the API governance stores)
+
+Each authoring change runs: durable intent audit → marker written to the store file (`prepared`/`reserved`, state still the base) → state published with the marker (`published`) → terminal audit (`.committed`) → marker cleared. On restart the store loads its file, including any marker, and the owning recovery route settles it through the shared `recoverCoreMarker`:
+
+- `prepared`/`reserved`: only an explicit `accept_prepared_base` with the exact base digest; receipt `.prepared_base_canceled`; the result is never replayed.
+- `published` without a terminal: only an explicit `accept_published_state` with the exact result digest; receipt `.published_state_recovered`.
+- `published` with the terminal already retained: plain reconcile, no new receipt.
+- No marker on disk (orphan intent): refused. Absence of a marker is not proof that nothing ran, so no receipt is written and nothing changes; `GET /api/security/core-orphan-diagnostics` reports the retained evidence.
+
+## Tested end to end (`core_c3_store_crash_recovery_test.go`)
+
+A real runtime over real TLS with enterprise scope; the test writes exactly what the transaction leaves at each crash point, restarts the store from disk, and settles it through the shipping recovery route with a named global admin.
+
+| Store | prepared | published | terminal retained | orphan intent |
+|---|---|---|---|---|
+| Identity authoring (`api-identity.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
+| GraphQL authoring (`api-graphql.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
+
+Each case also checks: the marker is visible after restart; a wrong digest is refused with 409 before anything is written; the marker is cleared on disk and in memory; exactly one recovery receipt exists; a second attempt is refused. Removing the marker clear from the identity recovery handler makes the test fail.
+
+## Not yet covered end to end
+
+- Positive schema authoring, schema review, contract import and the three investigation stores (operation, sequence, locator). They use the same shared `recoverCoreMarker` (covered by unit tests) but their own state shapes; each needs a store adapter in the harness.
+- The policy review journal has its own reconcile and multi-pending tests (`core_review_*`, `enterprise_e053_journal_test.go`).
+- Hard I/O bounds on shutdown, and real power loss (fsync ordering on the actual filesystem) remain qualification items.
+
+<!-- documentation-review: 2026-12-23; classification: Convergence A C3 evidence; current-authority: DOCUMENTATION_INDEX.md -->

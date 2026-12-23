@@ -1,3 +1,4 @@
+> 2026-12-23: A C3: crash-and-restart recovery tested end to end for the identity and GraphQL stores at every crash point, plus orphan intents (`CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`).
 > 2026-12-23: A C4 event durability: producer → admission → persistence → outcome inventory and failure-path tests (`CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`). No silent loss or false durability claim found; remaining items are external.
 > 2026-12-23: Upload scanning OFF now means no scanning at any time (owner decision). The startup hold that took a hand-configured OFF site down (503 for every request) is removed; reviewed OFF/ENFORCE switches keep their brief drain.
 > 2026-12-23: Six console buttons work again (owner decision). Scan linked pages, clear discovered pages, clear learning state, AI connection test and AI unblock are admitted by the review fence with their role checks and audit; applying an alert suggestion now goes through Policy Review.

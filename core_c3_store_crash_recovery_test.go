@@ -1,0 +1,223 @@
+package main
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+// C3: a real crash/restart journey for managed stores. The test writes
+// exactly what the authoring transaction leaves on disk and in the retained
+// audit at each crash point, "restarts" by loading a fresh store from disk,
+// and settles the transaction through the shipping recovery route.
+//
+//   prepared  - intent audited, marker written, state still the base
+//   published - state is the result, marker published, terminal missing
+//   terminal  - state is the result, terminal audited, marker not cleared
+
+// c3Store adapts one store family to the shared crash journey.
+type c3Store struct {
+	family, route, kind string
+	baseSHA, resultSHA  string
+	// write stores the base or result image with the marker on disk.
+	write func(e c2Env, result bool, p coreGraphQLPending) error
+	// restart loads a fresh store from disk.
+	restart func(e c2Env) error
+	// disk returns the on-disk state digest and whether a marker remains.
+	disk func(e c2Env) (digest string, pending bool)
+	// memory reports whether the in-memory store holds the result change
+	// and whether its marker is cleared.
+	memory func(e c2Env) (hasResult, clean bool)
+}
+
+func c3IdentityStore() c3Store {
+	base := apiIdentityStateFile{Version: coreIdentityVersion, Issuers: map[string]JWTIssuerConfig{}, Policies: map[string]APIIdentityPolicy{}}
+	result := cloneCoreIdentity(base)
+	result.Issuers["issuer-a"] = JWTIssuerConfig{ID: "issuer-a", Name: "issuer a", Issuer: "https://idp.example.invalid", JWKSURL: "https://idp.example.invalid/jwks"}
+	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-identity.json") }
+	return c3Store{family: coreIdentityAction, route: "/api/security/identity/recovery", kind: "identity_issuer_stage",
+		baseSHA: coreIdentityStateDigest(base), resultSHA: coreIdentityStateDigest(result),
+		write: func(e c2Env, res bool, p coreGraphQLPending) error {
+			v := cloneCoreIdentity(base)
+			if res {
+				v = cloneCoreIdentity(result)
+			}
+			v.Pending, v.Saved = &p, time.Now().UTC()
+			return atomicWriteJSONMode(path(e), v, true, packageAPIStateMax)
+		},
+		restart: func(e c2Env) error {
+			e.a.srv.identity = newAPIIdentityStore()
+			return e.a.srv.identity.load(e.a.srv.configPath)
+		},
+		disk: func(e c2Env) (string, bool) {
+			var v apiIdentityStateFile
+			_ = readJSONIfExists(path(e), &v)
+			return coreIdentityStateDigest(v), v.Pending != nil
+		},
+		memory: func(e c2Env) (bool, bool) {
+			s := e.a.srv.identity
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			_, ok := s.issuers["issuer-a"]
+			return ok, s.corePending == nil
+		}}
+}
+
+func c3GraphQLStore() c3Store {
+	endpoint := strings.Repeat("a", 32)
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	base := graphqlStateFile{Version: graphqlStateVersion, Operations: []GraphQLOperation{}, Persisted: []GraphQLPersistedProfile{}, Contracts: []GraphQLSchemaContract{}, Policies: []GraphQLPolicy{}, Violations: []GraphQLViolation{}}
+	result := base
+	result.Policies = []GraphQLPolicy{{ID: graphqlPolicyID(endpoint, ""), EndpointOperationID: endpoint, Mode: graphqlModeDetect, BlockStatus: 403, CreatedAt: now, UpdatedAt: now}}
+	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-graphql.json") }
+	return c3Store{family: coreGraphQLAction, route: "/api/security/graphql/recovery", kind: "policy",
+		baseSHA: coreGraphQLStateDigest(base), resultSHA: coreGraphQLStateDigest(result),
+		write: func(e c2Env, res bool, p coreGraphQLPending) error {
+			v := base
+			if res {
+				v = result
+			}
+			v.Pending, v.Saved = &p, time.Now().UTC()
+			return atomicWriteJSONMode(path(e), v, true, packageAPIStateMax)
+		},
+		restart: func(e c2Env) error {
+			e.a.srv.graphql = newGraphQLStore()
+			return e.a.srv.graphql.load(e.a.srv.configPath)
+		},
+		disk: func(e c2Env) (string, bool) {
+			var v graphqlStateFile
+			_ = readJSONIfExists(path(e), &v)
+			return coreGraphQLStateDigest(v), v.Pending != nil
+		},
+		memory: func(e c2Env) (bool, bool) {
+			s := e.a.srv.graphql
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return len(s.policies) == 1, s.corePending == nil
+		}}
+}
+
+func TestC3StoreCrashRecovery(t *testing.T) {
+	for _, store := range []c3Store{c3IdentityStore(), c3GraphQLStore()} {
+		for _, phase := range []string{"prepared", "published", "terminal"} {
+			t.Run(store.family+"/"+phase, func(t *testing.T) { c3CrashJourney(t, store, phase) })
+		}
+	}
+}
+
+func c3CrashJourney(t *testing.T, st c3Store, phase string) {
+	e := c2Setup(t)
+	actor := policyReviewActor(identity{user: e052User("d"), role: roleAdmin, method: "oidc_mfa"})
+	intentID, err := newDeliveryEventID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := coreGraphQLPending{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA,
+		InputSHA: strings.Repeat("c", 64), Endpoint: strings.Repeat("a", 32), Binding: strings.Repeat("e", 64)}
+	if !e.a.audit.addReservedEntry(actor, st.family+".intent", p.intentDetail(), intentID, nil).Durable {
+		t.Fatal("intent audit unavailable")
+	}
+	if phase != "prepared" {
+		p.Phase = "published"
+	}
+	if phase == "terminal" && !e.a.audit.add(actor, st.family+".committed", p.terminalDetail()) {
+		t.Fatal("terminal audit unavailable")
+	}
+	if err := st.write(e, phase != "prepared", p); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.restart(e); err != nil {
+		t.Fatalf("restart load refused the crash image: %v", err)
+	}
+	tok := func() string { return e.tok(t, e052User("d"), roleAdmin) }
+	if code, body := e.do(t, tok(), "GET", st.route, nil); code != 200 || !strings.Contains(body, intentID) {
+		t.Fatalf("pending marker not visible after restart: %d %s", code, body)
+	}
+	req := map[string]any{"intent_id": intentID}
+	switch phase {
+	case "prepared":
+		req["accept_prepared_base"], req["base_sha256"] = true, p.BaseSHA
+	case "published":
+		req["accept_published_state"], req["result_sha256"] = true, p.ResultSHA
+	}
+	if phase != "terminal" { // a wrong digest is refused before anything is written
+		bad := map[string]any{}
+		for k, v := range req {
+			bad[k] = v
+		}
+		key := map[string]string{"prepared": "base_sha256", "published": "result_sha256"}[phase]
+		bad[key] = strings.Repeat("f", 64)
+		if code, body := e.do(t, tok(), "POST", st.route, bad); code != 409 {
+			t.Fatalf("wrong digest: %d %s, want 409", code, body)
+		}
+	}
+	code, body := e.do(t, tok(), "POST", st.route, req)
+	if code != 200 || !strings.Contains(body, `"reconciled":true`) || !strings.Contains(body, `"replayed":false`) {
+		t.Fatalf("recovery: %d %s", code, body)
+	}
+	want := p.ResultSHA
+	if phase == "prepared" {
+		want = p.BaseSHA // canceled: the result is never replayed
+	}
+	if digest, pending := st.disk(e); pending || digest != want {
+		t.Fatalf("disk after recovery: pending=%v proven side=%v", pending, digest == want)
+	}
+	if hasResult, clean := st.memory(e); !clean || hasResult != (phase != "prepared") {
+		t.Fatalf("memory after recovery: clean=%v hasResult=%v", clean, hasResult)
+	}
+	receipt := map[string]string{"prepared": st.family + ".prepared_base_canceled", "published": st.family + ".published_state_recovered"}[phase]
+	n := 0
+	for _, en := range e.a.audit.list(1000) {
+		if receipt != "" && en.Action == receipt && strings.Contains(en.Detail, intentID) {
+			n++
+		}
+	}
+	if receipt != "" && n != 1 {
+		t.Fatalf("recovery receipt count %d, want 1", n)
+	}
+	if code, _ := e.do(t, tok(), "POST", st.route, req); code == 200 {
+		t.Fatal("second recovery accepted")
+	}
+}
+
+// An orphan intent: audited, but the crash came before any marker reached
+// disk. Absence of a marker is not proof the change never ran, so recovery
+// must refuse, write no receipt, and leave the store untouched.
+func TestC3OrphanIntentIsNeverFabricated(t *testing.T) {
+	for _, st := range []c3Store{c3IdentityStore(), c3GraphQLStore()} {
+		t.Run(st.family, func(t *testing.T) {
+			e := c2Setup(t)
+			actor := policyReviewActor(identity{user: e052User("d"), role: roleAdmin, method: "oidc_mfa"})
+			intentID, _ := newDeliveryEventID()
+			p := coreGraphQLPending{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA,
+				InputSHA: strings.Repeat("c", 64), Endpoint: strings.Repeat("a", 32), Binding: strings.Repeat("e", 64)}
+			if !e.a.audit.addReservedEntry(actor, st.family+".intent", p.intentDetail(), intentID, nil).Durable {
+				t.Fatal("intent audit unavailable")
+			}
+			if err := st.restart(e); err != nil { // nothing on disk
+				t.Fatal(err)
+			}
+			tok := func() string { return e.tok(t, e052User("d"), roleAdmin) }
+			if code, body := e.do(t, tok(), "GET", st.route, nil); code != 200 || strings.Contains(body, intentID) {
+				t.Fatalf("orphan shown as a recoverable marker: %d %s", code, body)
+			}
+			before := len(e.a.audit.list(1000))
+			for _, req := range []map[string]any{
+				{"intent_id": intentID, "accept_prepared_base": true, "base_sha256": p.BaseSHA},
+				{"intent_id": intentID, "accept_published_state": true, "result_sha256": p.ResultSHA},
+			} {
+				if code, body := e.do(t, tok(), "POST", st.route, req); code == 200 {
+					t.Fatalf("orphan intent reconciled without a marker: %s", body)
+				}
+			}
+			for _, en := range e.a.audit.list(1000)[before:] {
+				if strings.Contains(en.Detail, intentID) {
+					t.Fatalf("receipt fabricated for an orphan intent: %s %s", en.Action, en.Detail)
+				}
+			}
+			if hasResult, clean := st.memory(e); hasResult || !clean {
+				t.Fatal("store changed by an orphan recovery attempt")
+			}
+		})
+	}
+}

@@ -1,3 +1,9 @@
+# A C3 crash recovery journeys (2026-12-23 Asia/Taipei)
+
+`core_c3_store_crash_recovery_test.go` adds a store-adapter harness. For each crash point (prepared, published, terminal retained) it writes the exact on-disk and audit state the transaction leaves, restarts the store from disk, and settles it through the shipping recovery route. Identity and GraphQL stores are covered, including orphan intents (refused, nothing fabricated). A mutation check confirms the test catches a missing marker clear. Remaining C3: adapters for positive schema, schema review, contract import and the three investigation stores; shutdown I/O bounds and real power loss are qualification items. See `CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`.
+
+---
+
 # A C4 event durability (2026-12-23 Asia/Taipei)
 
 Inventory of every event producer class (governance and legacy admin audit, the generic mutation audit, notifications, security history, syslog) with admission, persistence and failure marking, in `CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`. Every response that claims durable audit was checked: each literal `true` is behind a durable-entry check. New `core_c4_event_loss_paths_test.go` covers the untested failure paths: invalid audit identity, full volatile queue, discard after a settings change, durable ingress without an outbox. No code defect found. Remaining C4 items are external. Next: C3 crash recovery per store, then C5.
