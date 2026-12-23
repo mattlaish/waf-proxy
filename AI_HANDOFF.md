@@ -1,3 +1,9 @@
+# A C4 event durability (2026-12-23 Asia/Taipei)
+
+Inventory of every event producer class (governance and legacy admin audit, the generic mutation audit, notifications, security history, syslog) with admission, persistence and failure marking, in `CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`. Every response that claims durable audit was checked: each literal `true` is behind a durable-entry check. New `core_c4_event_loss_paths_test.go` covers the untested failure paths: invalid audit identity, full volatile queue, discard after a settings change, durable ingress without an outbox. No code defect found. Remaining C4 items are external. Next: C3 crash recovery per store, then C5.
+
+---
+
 # Upload OFF at startup (2026-12-23 Asia/Taipei)
 
 Owner decision: skip scanning whenever scanning is OFF. Removed the startup hold in `server.apply` and the now-unused `confirmUploadOffStartup`. Before, a site configured OFF outside review was held at startup; because the drain wraps the whole site handler, every request to that site got 503, and a reviewed change could not take the hold. Now an OFF site serves immediately without scanning. The reviewed OFF/ENFORCE transition drain is unchanged. New two-node test `TestR33HATwoNodeUploadOffAtStartupServesAndCanEnforce`. Next on the roadmap: A C3–C5, then store replication.
