@@ -57,6 +57,7 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - A C2: site resource authorization for scoped identities and the operation catalogue are now tested (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). The six refused console actions were restored by owner decision (five admitted, one routed through Policy Review). Open: a side-effect review of each global handler.
 - A C4: producer inventory and failure-path tests done (`CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`); no silent loss or false durability claim found. Remaining C4 items are external (receiver ACK/dedup, retention, measured loss).
 - A C3: crash-and-restart journeys tested end to end for all 9 managed API stores at every crash point, including orphan intents (`CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`). Remaining C3 items are qualification (shutdown I/O bounds, real power loss).
-- A C3/C5: complete crash reconciliation across the remaining stores, hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
+- A C5: preservation matrix and backup-consistency tests (`CORE_A_C5_STATE_PRESERVATION_MATRIX.md`). Owner decision open: certificates and keys outside `/etc/waf` are not captured and not refused.
+- A C3/C5 remaining: hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
 
 <!-- documentation-review: 2026-12-22; classification: Convergence A–F evidence summary; current-authority: DOCUMENTATION_INDEX.md -->

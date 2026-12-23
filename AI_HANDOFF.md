@@ -1,3 +1,9 @@
+# A C5 state preservation matrix (2026-12-23 Asia/Taipei)
+
+`CORE_A_C5_STATE_PRESERVATION_MATRIX.md` maps each persisted state class to its location, format, cross-references, restore verifier and refusal condition. `core_c5_state_custody_test.go` enforces two invariants: every durable write path the production unit allows is inside the backup roots (`ProtectSystem=strict`), and the maintenance tool's `API_STATE_NAMES` matches the server's state registry (mutation-checked). Gap found, waiting on the owner: unpinned site TLS pairs, the admin console TLS pair and the session-ticket secret can live outside `/etc/waf`, where they are neither captured nor refused. Options are listed in the matrix.
+
+---
+
 # A C3 crash recovery journeys (2026-12-23 Asia/Taipei)
 
 `core_c3_store_crash_recovery_test.go` adds a store-adapter harness. For each crash point (prepared, published, terminal retained) it writes the exact on-disk and audit state the transaction leaves, restarts the store from disk, and settles it through the shipping recovery route. Covered now: identity, GraphQL, positive schema, schema review and contract import stores (each at prepared, published and terminal-retained, plus orphan intents: refused, nothing fabricated). A mutation check confirms the test catches a missing marker clear. All 9 managed API stores are now covered, including the BOLA investigation store and the three observation stores behind `/api/security/investigation/recovery`; a mutation of the shared receipt step fails all 18 prepared/published cases; shutdown I/O bounds and real power loss are qualification items. See `CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`.
