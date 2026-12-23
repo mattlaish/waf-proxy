@@ -284,6 +284,11 @@ func (a *adminServer) haPeerAuth(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "ambiguous HA authentication", 403)
 			return
 		}
+		// Epoch fencing: learn the peer's epoch (stepping down if it is newer),
+		// refuse a stale sender, and stamp ours on the response.
+		if !a.haEpochExchange(w, r) {
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			rt := a.srv.rt.Load()
 			if r.Method != http.MethodPut || r.URL.Path != "/api/ha/peer-config" || rt == nil || !a.haPeerReady(rt.cfg.HA) || rt.cfg.HA.Role != "secondary" {

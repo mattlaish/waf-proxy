@@ -2771,6 +2771,7 @@ func main() {
 		retentionRehearsalCheck   = flag.String("plan-evidence-retention-dir", "", "read-only isolated evidence retention rehearsal plan; no activation")
 		deliveryEvidenceCheck     = flag.String("verify-delivery-evidence-dir", "", "read-only incident and delivery evidence admission; replay prohibited")
 		evidenceCheck             = flag.String("verify-evidence-dir", "", "read-only offline evidence image admission; no service activation")
+		haClaimActiveCmd          = flag.String("ha-claim-active", "", "failover tool: claim the active HA role for the node whose config path is given; prints the new epoch and exits")
 		configPath                = flag.String("config", "config.json", "path to JSON config (created with defaults if missing)")
 		adminAddr                 = flag.String("admin", envOr("WAF_ADMIN_ADDR", "127.0.0.1:9090"), "admin console listen address, e.g. 127.0.0.1:9090, 0.0.0.0:9090, or a mgmt IP")
 		adminCert                 = flag.String("admin-cert", os.Getenv("WAF_ADMIN_TLS_CERT"), "TLS cert for the admin console (recommended when binding off-loopback)")
@@ -2780,6 +2781,20 @@ func main() {
 		browseRoot                = flag.String("tls-browse-root", "/etc", "directory the console's cert/key file browser is allowed to list (read-only)")
 	)
 	flag.Parse()
+	if *haClaimActiveCmd != "" {
+		// Run by the failover tool on the node taking over; never contacts the peer.
+		if flag.NFlag() != 1 || flag.NArg() != 0 {
+			fmt.Fprintln(os.Stderr, "HA_CLAIM_REFUSED: use alone")
+			os.Exit(2)
+		}
+		epoch, err := haClaimActive(*haClaimActiveCmd)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "HA_CLAIM_REFUSED:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("HA_ACTIVE_CLAIMED epoch=%d\n", epoch)
+		return
+	}
 	packageRequested := false
 	flag.Visit(func(f *flag.Flag) {
 		if f.Name == "package-lifecycle-capability" || f.Name == "verify-package-outbox" || f.Name == "verify-package-api-state-dir" || f.Name == "verify-package-api-local-actors-dir" || f.Name == "verify-package-review-journal-dir" || f.Name == "verify-package-local-identity-dir" || f.Name == "verify-package-governance-dir" || f.Name == "verify-package-history-dir" || f.Name == "verify-package-evidence-links-dir" || f.Name == "verify-package-incident-dir" || f.Name == "verify-package-ha-peer-dir" || f.Name == "verify-package-ha-audit-dirs" || f.Name == "verify-package-rule-dependencies-dir" {
@@ -3257,6 +3272,13 @@ func main() {
 	// ── graceful shutdown ──
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	// Epoch-fenced active role (failover tool claims; heartbeat exchanges epochs).
+	s.ha.epochOut = s.haLocalEpoch
+	s.ha.epochIn = func(e uint64) {
+		if _, err := s.haReconcileRole(e); err != nil {
+			s.log.Error("HA epoch reconcile failed", "err", err)
+		}
+	}
 	go s.ha.run(ctx)       // peer health polling + role computation
 	go s.learnScanner(ctx) // periodic learner → notification (never auto-applies)
 	wdStop := make(chan struct{})

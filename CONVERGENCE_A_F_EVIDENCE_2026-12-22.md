@@ -52,6 +52,9 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - Not covered: a node crash mid-transaction, and a real network partition.
 - **Resolved 2026-12-23 (owner decision): upload scanning OFF means no scanning, at any time.** Before, a node that started with OFF set directly in its config held the whole site (every request answered 503) until review history proved OFF, and no reviewed change could release it. The startup hold is removed: an OFF site serves immediately without scanning. The brief drain during a reviewed OFF/ENFORCE switch is unchanged. Test: two nodes start with OFF, neither is held or scanning, and a reviewed OFF → ENFORCE change is confirmed and applied on both.
 
+**HA active/standby handover (step 1 of `HA_ACTIVE_STANDBY_REPLICATION_DESIGN.md`, implemented)**
+- The failover tool runs `waf-proxy -ha-claim-active <config>` on the node taking over; epochs carried on every peer request, response and heartbeat make the former active node step down and refuse stale senders. With no claims, behaviour is unchanged. Tested two-node in both directions, with mutation checks.
+
 **Further code (large design items, not started here)**
 - F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist and all are covered by the in-process two-node tests below.
 - A C2: site resource authorization for scoped identities and the operation catalogue are now tested (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). The six refused console actions were restored by owner decision (five admitted, one routed through Policy Review). Open: a side-effect review of each global handler.

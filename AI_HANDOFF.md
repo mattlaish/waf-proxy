@@ -1,3 +1,9 @@
+# HA handover step 1 (2026-12-23 Asia/Taipei)
+
+Implemented the owner's design: the failover tool (for example keepalived `notify_master`) runs `waf-proxy -ha-claim-active /etc/waf/config.json` on the node taking the virtual IP. `ha_active_claim.go` writes a claim with the next epoch; the server adopts it on the next heartbeat or peer request and switches its persisted role to primary. Epochs travel in `X-WAF-HA-Epoch` on every peer request, response and heartbeat: a node that hears a higher epoch steps down, and a stale sender is refused with 409. With no claims, the static role is unchanged. New tests in `core_ha_handover_test.go` (two-node, TLS both ways): handover and publish from the new active node, step-down, fencing, stale refusal and claim numbering; mutation-checked. Next: step 2 (API authoring stores over a store lane).
+
+---
+
 > 2026-12-23: HA replication design agreed in principle (`HA_ACTIVE_STANDBY_REPLICATION_DESIGN.md`): active role set by the failover tool and fenced by epoch, API authoring stores over a store lane, decisions on learned data later; audit and alerts stay per node. Not yet implemented.
 # A C5 state preservation matrix (2026-12-23 Asia/Taipei)
 

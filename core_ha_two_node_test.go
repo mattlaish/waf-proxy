@@ -133,8 +133,16 @@ func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTw
 	}))
 	peer.StartTLS()
 	t.Cleanup(peer.Close)
+	// The primary is served over real TLS too, so a handover (the former
+	// secondary publishing to the former primary) runs over the wire.
+	var priHandler http.Handler = http.NotFoundHandler()
+	priPeer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { priHandler.ServeHTTP(w, r) }))
+	priPeer.StartTLS()
+	t.Cleanup(priPeer.Close)
+	priLeaf := sha256.Sum256(priPeer.Certificate().Raw)
 	pool := x509.NewCertPool()
 	pool.AddCert(peer.Certificate())
+	pool.AddCert(priPeer.Certificate())
 	prev := haPeerTestRoots
 	haPeerTestRoots = pool
 	t.Cleanup(func() { haPeerTestRoots = prev })
@@ -151,11 +159,12 @@ func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTw
 		t.Fatal(err)
 	}
 	sec := haTwoNodeBuild(t, "secondary", "10.0.2.20:8443", rules, backendPort, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
-		PeerURL: "https://primary.invalid:9443", PeerToken: primaryToken, NodeID: haTwoSecondaryID, PeerNodeID: haTwoPrimaryID,
-		PeerCertSHA256: strings.Repeat("e", 64)}, secondaryToken, opt)
+		PeerURL: priPeer.URL, PeerToken: primaryToken, NodeID: haTwoSecondaryID, PeerNodeID: haTwoPrimaryID,
+		PeerCertSHA256: hex.EncodeToString(priLeaf[:])}, secondaryToken, opt)
 	secHandler = sec.a.handler()
 	pri := haTwoNodeBuild(t, "primary", "10.0.2.10:8443", rules, backendPort, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
 		PeerURL: peer.URL, PeerToken: secondaryToken, NodeID: haTwoPrimaryID, PeerNodeID: haTwoSecondaryID, PeerCertSHA256: pin}, primaryToken, opt)
+	priHandler = pri.a.handler()
 	return haTwoPair{primary: pri, secondary: sec, peer: peer, peerDown: peerDown}
 }
 
