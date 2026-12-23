@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -90,7 +91,8 @@ func haTwoNodeBuild(t *testing.T, role, listen, rules string, backendPort int, h
 	}
 	srv.ha.configure(srv.rt.Load().cfg.HA)
 	a := &adminServer{srv: srv, token: "break-glass-" + role + "-token-0123456789abcdef", haPeerToken: ownToken, haPeerTokenPinned: true,
-		sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog(), log: log}
+		sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog(), log: log,
+		haPeerRetry: []time.Duration{100 * time.Millisecond, 200 * time.Millisecond, 300 * time.Millisecond, 400 * time.Millisecond}}
 	if err := a.audit.configurePersistenceWithExpansion(filepath.Join(dir, "admin-audit.jsonl"), nil, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +105,7 @@ func haTwoNodeBuild(t *testing.T, role, listen, rules string, backendPort int, h
 type haTwoPair struct {
 	primary, secondary *haTwoNode
 	peer               *httptest.Server
+	peerDown           *atomic.Int32
 }
 
 func haTwoNodePair(t *testing.T, pinOverride string) haTwoPair {
@@ -117,7 +120,17 @@ func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTw
 	// The secondary's admin handler, behind real TLS. Its handler is bound
 	// once the node exists; the listener (and so the URL and cert) first.
 	var secHandler http.Handler = http.NotFoundHandler()
-	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { secHandler.ServeHTTP(w, r) }))
+	// peerDown > 0 makes the secondary unreachable (503) for that many
+	// requests, to exercise the bounded dispatch retry.
+	peerDown := new(atomic.Int32)
+	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if peerDown.Add(-1) >= 0 {
+			http.Error(w, "peer unavailable", 503)
+			return
+		}
+		peerDown.Store(0)
+		secHandler.ServeHTTP(w, r)
+	}))
 	peer.StartTLS()
 	t.Cleanup(peer.Close)
 	pool := x509.NewCertPool()
@@ -143,7 +156,7 @@ func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTw
 	secHandler = sec.a.handler()
 	pri := haTwoNodeBuild(t, "primary", "10.0.2.10:8443", rules, backendPort, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
 		PeerURL: peer.URL, PeerToken: secondaryToken, NodeID: haTwoPrimaryID, PeerNodeID: haTwoSecondaryID, PeerCertSHA256: pin}, primaryToken, opt)
-	return haTwoPair{primary: pri, secondary: sec, peer: peer}
+	return haTwoPair{primary: pri, secondary: sec, peer: peer, peerDown: peerDown}
 }
 
 func haTwoReq(t *testing.T, h http.Handler, method, path, token string, body any) *httptest.ResponseRecorder {
@@ -339,5 +352,47 @@ func TestR33HATwoNodeDriftedSecondaryRefuses(t *testing.T) {
 	}
 	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") {
 		t.Fatal("primary confirmed against a drifted secondary")
+	}
+}
+
+// Owner decision: a failed send is retried automatically (bounded), so a
+// briefly unreachable peer still converges without a manual resume.
+func TestR33HATwoNodeRetriesUntilPeerReturns(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	pair.peerDown.Store(3) // first status queries fail; later attempts reach it
+	id := haTwoPublish(t, pri, "/retry-page")
+	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id) == "confirmed/v1" }) {
+		t.Fatalf("not confirmed after peer returned: %q", haTwoSenderState(t, pri, id))
+	}
+	if !haTwoHasPage(sec, "/retry-page") {
+		t.Fatal("secondary did not receive the change after retry")
+	}
+	if pair.peerDown.Load() != 0 {
+		t.Fatal("outage was not consumed: retry did not reach the peer")
+	}
+}
+
+// The retry is bounded: a peer that never returns leaves the transaction
+// pending for manual resume, never confirmed.
+func TestR33HATwoNodeRetryIsBounded(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	pair.peerDown.Store(1 << 20)
+	id := haTwoPublish(t, pri, "/never-page")
+	time.Sleep(1500 * time.Millisecond) // longer than the fixture's retry schedule
+	before := pair.peerDown.Load()
+	time.Sleep(500 * time.Millisecond)
+	if after := pair.peerDown.Load(); after != before {
+		t.Fatalf("retry still running after its schedule (%d more requests)", before-after)
+	}
+	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") || st == "absent" {
+		t.Fatalf("sender state %q, want pending", st)
+	}
+	if haTwoHasPage(sec, "/never-page") {
+		t.Fatal("secondary changed while unreachable")
+	}
+	if n := (1 << 20) - before; n < 2 || n > 6 {
+		t.Fatalf("expected a bounded number of attempts, got %d requests", n)
 	}
 }

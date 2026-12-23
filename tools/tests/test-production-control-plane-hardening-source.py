@@ -123,7 +123,7 @@ reserve=decision.find('a.reserveHAPeerSender(journal, rt, c, *p, digest)')
 apply=decision.find('applyErr = s.applyHAPeerReviewedLocked(c, activation)')
 audited=decision.find('a.reviewAudit(id, "applied", *p)')
 finished=decision.find('journal.finish(p.Version, digest, "applied")')
-dispatch=decision.find('go a.dispatchHAPeer(p.Version)')
+dispatch=decision.find('go a.dispatchHAPeerWithRetry(p.Version)')
 req(0 <= reserve < apply < audited < finished < dispatch and 's.ha.pushConfig' not in segment and 'func (h *haEngine) pushConfig(cfg Config, previous ...Config) bool {\n\treturn false\n}' in ha,'HA sync occurs only after durable commit (reviewed publication required)')
 req('func TestR33UnconfirmedConfigDoesNotPublish(' in read('console_draft_test.go'),
     'unconfirmed legacy HTTP Apply cannot change active config or runtime')

@@ -1885,7 +1885,7 @@ func (a *adminServer) handleHAPeerResume(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.applyMu.Unlock()
-	go a.dispatchHAPeer(id)
+	go a.dispatchHAPeerWithRetry(id)
 	setJSONSecurityHeaders(w)
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{"transaction_id": id, "state": "readback_requested"})

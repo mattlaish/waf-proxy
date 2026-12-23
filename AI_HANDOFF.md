@@ -1,3 +1,9 @@
+# HA bounded dispatch retry (2026-12-22 Asia/Taipei)
+
+Owner chose bounded automatic retry. `core_ha_peer_retry.go` wraps the existing dispatch: after a failed send it retries at 2, 5, 10, 20 and 30 s, each attempt the normal status-query-then-send path. It stops on a terminal or non-pending ledger, draining, an HA config change or a missing config, then falls back to manual resume. Both the post-apply dispatch and the manual resume route use it. The two-node tests cover recovery after a short outage, and boundedness against a peer that never returns; a mutation check confirms the recovery test needs the retry. Delays are per server (`adminServer.haPeerRetry`) so tests run fast.
+
+---
+
 # A C2: scoped resource authorization and operation catalogue (2026-12-22 Asia/Taipei)
 
 New tests `core_c2_scoped_boundary_test.go` and `core_c2_operation_catalogue_test.go`, run against a real two-site runtime over real TLS with enterprise scope enforcement. A reviewer scoped to site `a` gets 403 (authenticated, scope refused) on every global route, and 200 for site `a` / 403 for site `b` on every scoped action with fully valid requests. A mutation check confirms the test catches a removed grant check. The generated catalogue `CORE_A_C2_OPERATION_CATALOGUE.md` lists all 198 routes with role, scope, fence status and console exposure, and fails if the console offers a newly fenced route. Open for the owner: six console actions are refused by the server for every caller (crawl, sitemap clear, learn clear, AI test, AI unblock, notification apply). C2 stays OPEN until that decision and a side-effect review of global handlers.

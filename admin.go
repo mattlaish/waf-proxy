@@ -173,10 +173,12 @@ func (r *accessRing) snapshot(limit int) []accessRec {
 // ── admin server ────────────────────────────────────────────────────────
 
 type adminServer struct {
-	srv                  *server
-	token                string
-	haPeerToken          string
-	haPeerTokenPinned    bool
+	srv               *server
+	token             string
+	haPeerToken       string
+	haPeerTokenPinned bool
+	// haPeerRetry overrides the bounded HA dispatch retry delays (nil: defaults).
+	haPeerRetry          []time.Duration
 	sessions             *sessionStore
 	oidc                 *adminOIDC
 	oidcRequired         bool
