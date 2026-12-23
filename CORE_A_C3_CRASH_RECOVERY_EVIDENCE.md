@@ -22,12 +22,15 @@ A real runtime over real TLS with enterprise scope; the test writes exactly what
 | Positive schema authoring (`api-positive-schema.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
 | Schema review (`api-schema.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
 | Contract import (`api-contracts.json`, result built by the store's own import) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
+| Operation observations (`api-operations.json`, marker phase `reserved`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
+| Object locators (`api-object-locators.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
+| Sequence (`api-sequence.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
 
 Each case also checks: the marker is visible after restart; a wrong digest is refused (409, or 503 for schema review) and the marker stays; the marker is cleared on disk and in memory; exactly one recovery receipt exists; a second attempt is refused. Removing the marker clear from the identity recovery handler makes the test fail.
 
 ## Not yet covered end to end
 
-- The three investigation stores (operation, sequence, locator). They use the same shared `recoverCoreMarker` (covered by unit tests) but their own state shapes; each needs a store adapter in the harness.
+- The BOLA investigation store (operation, sequence, locator). They use the same shared `recoverCoreMarker` (covered by unit tests) but their own state shapes; each needs a store adapter in the harness.
 - The policy review journal has its own reconcile and multi-pending tests (`core_review_*`, `enterprise_e053_journal_test.go`).
 - Hard I/O bounds on shutdown, and real power loss (fsync ordering on the actual filesystem) remain qualification items.
 

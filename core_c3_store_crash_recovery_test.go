@@ -34,6 +34,13 @@ type c3Store struct {
 	// markerBase is the base digest the marker records (and recovery must
 	// echo); empty means baseSHA.
 	markerBase string
+	// early is the marker phase of the first crash point ("prepared" when
+	// empty; observation stores use "reserved").
+	early string
+	// terminalNeedsResult: a plain reconcile must still echo the result.
+	terminalNeedsResult bool
+	// setup prepares the server before the crash image is written.
+	setup func(e c2Env)
 	// details returns the store's exact intent and terminal audit details.
 	details func(c c3Pend) (intent, terminal string)
 	// write stores the base or result image with the marker on disk.
@@ -267,8 +274,155 @@ func c3ContractImportStore(t *testing.T) c3Store {
 		}}
 }
 
+// c3AllStores creates every API store, as production main does; the
+// observation recovery holds references across all of them.
+func c3AllStores(e c2Env) {
+	s := e.a.srv
+	s.apiOps, s.schema, s.contracts, s.positiveSchema = newAPIOperationStore(), newSchemaStore(), newContractStore(), newPositiveSchemaStore()
+	s.identity, s.sequence, s.objectLocators, s.objectRelationships = newAPIIdentityStore(), newSequenceStore(), newObjectLocatorStore(), newObjectRelationshipStore()
+	s.bolaCandidates, s.bolaPolicy, s.graphql = newBOLADetectionStore(), newBOLAPolicyStore(), newGraphQLStore()
+}
+
+// c3ObservationStore adapts one of the three observation stores; base and
+// result are clean typed images built by the store's own code.
+func c3ObservationStore(t *testing.T, name, query, kind string, base, result any, restart func(e c2Env) error, memory func(e c2Env) (bool, bool)) c3Store {
+	t.Helper()
+	cleanBase, err1 := observationCleanImage(name, base)
+	cleanResult, err2 := observationCleanImage(name, result)
+	if err1 != nil || err2 != nil {
+		t.Fatalf("%s fixture images: %v %v", name, err1, err2)
+	}
+	conv := func(c c3Pend) observationStorePending {
+		return observationStorePending{Phase: c.Phase, Actor: c.Actor, IntentID: c.IntentID, Kind: kind, TargetSHA: strings.Repeat("c", 64),
+			BaseSHA: c.BaseSHA, ResultSHA: c.ResultSHA, Base: json.RawMessage(cleanBase)}
+	}
+	return c3Store{family: observationStoreFamily(name), route: "/api/security/investigation/recovery?store=" + query, kind: kind,
+		baseSHA: reviewHash(cleanBase), resultSHA: reviewHash(cleanResult), early: "reserved", terminalNeedsResult: true, setup: c3AllStores,
+		details: func(c c3Pend) (string, string) { p := conv(c); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := conv(c)
+			clean := cleanBase
+			if res {
+				clean = cleanResult
+			}
+			marked, err := observationMarkedImage(name, clean, &p)
+			if err != nil {
+				return err
+			}
+			return writeObservationImage(e.a.srv.configPath, name, marked)
+		},
+		restart: restart,
+		disk: func(e c2Env) (string, bool) {
+			raw, err := packageReadState(apiSecurityStatePath(e.a.srv.configPath, name), packageAPIStateMax, false)
+			if err != nil {
+				return "", false
+			}
+			clean, _, p, err := decodeObservationImage(name, raw)
+			if err != nil {
+				return "", p != nil
+			}
+			return reviewHash(clean), p != nil
+		},
+		memory: memory}
+}
+
+func c3OperationsStore(t *testing.T) c3Store {
+	t.Helper()
+	ops := newAPIOperationStore()
+	op := ops.note("site-a", "a.example.invalid", "GET", "/items", "application/json", "", 200)
+	saved := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	base := apiOperationsStateFile{Version: apiOperationsStateVersion, Saved: saved, Ops: ops.snapshot()}
+	if _, err := ops.ignore(op.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	result := apiOperationsStateFile{Version: apiOperationsStateVersion, Saved: saved.Add(time.Second), Ops: ops.snapshot()}
+	return c3ObservationStore(t, "api-operations.json", "operation", "ignore", base, result,
+		func(e c2Env) error {
+			e.a.srv.apiOps = newAPIOperationStore()
+			return e.a.srv.apiOps.load(e.a.srv.configPath)
+		},
+		func(e c2Env) (bool, bool) {
+			got, ok := e.a.srv.apiOps.get(op.ID)
+			e.a.srv.apiOps.saveMu.Lock()
+			defer e.a.srv.apiOps.saveMu.Unlock()
+			return ok && got.Ignored, e.a.srv.apiOps.pending == nil
+		})
+}
+
+func c3LocatorStore(t *testing.T) c3Store {
+	t.Helper()
+	ls := newObjectLocatorStore()
+	saved := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	base := objectLocatorStateFile{Version: objectLocatorStateVersion, Saved: saved, Locators: []ObjectLocator{}, Overrides: []ObjectLocatorOverride{}}
+	ov, err := ls.upsertOverride(ObjectLocatorOverride{OperationID: strings.Repeat("b", 32), Location: "query", Field: "account_id", Action: objectLocatorOverrideSuppress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := objectLocatorStateFile{Version: objectLocatorStateVersion, Saved: saved.Add(time.Second), Locators: []ObjectLocator{}, Overrides: []ObjectLocatorOverride{ov}}
+	st := c3ObservationStore(t, "api-object-locators.json", "locator", "override_upsert", base, result,
+		func(e c2Env) error {
+			e.a.srv.objectLocators = newObjectLocatorStore()
+			return e.a.srv.objectLocators.load(e.a.srv.configPath)
+		},
+		func(e c2Env) (bool, bool) {
+			s := e.a.srv.objectLocators
+			s.saveMu.Lock()
+			defer s.saveMu.Unlock()
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			_, ok := s.overrides[ov.ID]
+			return ok, s.pending == nil
+		})
+	// The store's fingerprint key exists from its first use, before any
+	// state file; create it the way the store does.
+	st.setup = func(e c2Env) {
+		c3AllStores(e)
+		if err := e.a.srv.objectLocators.ensureFingerprintKey(e.a.srv.configPath, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st
+}
+
+func c3SequenceStore(t *testing.T) c3Store {
+	t.Helper()
+	seq := newSequenceStore()
+	saved := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	image := func(m SequenceModel, at time.Time) sequenceStateFile {
+		return sequenceStateFile{Version: sequenceStateVersion, Saved: at, Sessions: m.Sessions, Transitions: m.Transitions, Workflows: m.Workflows,
+			Violations: m.Violations, Exceptions: m.Exceptions, RecentSessions: m.RecentSessions, Controls: m.Controls}
+	}
+	base := image(seq.snapshot(), saved)
+	if _, err := seq.setSequenceMode("site-a", "LEARN", saved); err != nil {
+		t.Fatal(err)
+	}
+	result := image(seq.snapshot(), saved.Add(time.Second))
+	st := c3ObservationStore(t, "api-sequence.json", "sequence", "mode", base, result,
+		func(e c2Env) error {
+			e.a.srv.sequence = newSequenceStore()
+			return e.a.srv.sequence.load(e.a.srv.configPath)
+		},
+		func(e c2Env) (bool, bool) {
+			s := e.a.srv.sequence
+			s.saveMu.Lock()
+			defer s.saveMu.Unlock()
+			s.stateMu.Lock()
+			defer s.stateMu.Unlock()
+			_, ok := s.controls["site-a"]
+			return ok, s.pending == nil
+		})
+	// The correlation key exists from the store's first use.
+	st.setup = func(e c2Env) {
+		c3AllStores(e)
+		if err := e.a.srv.sequence.ensureCorrelationKey(e.a.srv.configPath, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return st
+}
+
 func c3Stores(t *testing.T) []c3Store {
-	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore(), c3ContractImportStore(t)}
+	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore(), c3ContractImportStore(t), c3OperationsStore(t), c3LocatorStore(t), c3SequenceStore(t)}
 }
 
 func TestC3StoreCrashRecovery(t *testing.T) {
@@ -286,7 +440,14 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := c3Pend{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA}
+	early := st.early
+	if early == "" {
+		early = "prepared"
+	}
+	if st.setup != nil {
+		st.setup(e)
+	}
+	p := c3Pend{Kind: st.kind, Phase: early, Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA}
 	intentDetail, terminalDetail := st.details(p)
 	if !e.a.audit.addReservedEntry(actor, st.family+".intent", intentDetail, intentID, nil).Durable {
 		t.Fatal("intent audit unavailable")
@@ -317,6 +478,10 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 		req["accept_prepared_base"], req["base_sha256"] = true, mb
 	case "published":
 		req["accept_published_state"], req["result_sha256"] = true, p.ResultSHA
+	case "terminal":
+		if st.terminalNeedsResult {
+			req["result_sha256"] = p.ResultSHA
+		}
 	}
 	if phase != "terminal" { // a wrong digest is refused before anything is written
 		bad := map[string]any{}
@@ -351,7 +516,7 @@ func c3CrashJourney(t *testing.T, st c3Store, phase string) {
 	if hasResult, clean := st.memory(e); !clean || hasResult != (phase != "prepared") {
 		t.Fatalf("memory after recovery: clean=%v hasResult=%v", clean, hasResult)
 	}
-	receipt := map[string]string{"prepared": st.family + ".prepared_base_canceled", "published": st.family + ".published_state_recovered"}[phase]
+	receipt := map[string]string{"prepared": st.family + "." + early + "_base_canceled", "published": st.family + ".published_state_recovered"}[phase]
 	n := 0
 	for _, en := range e.a.audit.list(1000) {
 		if receipt != "" && en.Action == receipt && strings.Contains(en.Detail, intentID) {
@@ -375,6 +540,9 @@ func TestC3OrphanIntentIsNeverFabricated(t *testing.T) {
 			e := c2Setup(t)
 			actor := policyReviewActor(identity{user: e052User("d"), role: roleAdmin, method: "oidc_mfa"})
 			intentID, _ := newDeliveryEventID()
+			if st.setup != nil {
+				st.setup(e)
+			}
 			p := c3Pend{Kind: st.kind, Phase: "prepared", Actor: actor, IntentID: intentID, BaseSHA: st.baseSHA, ResultSHA: st.resultSHA}
 			intentDetail, _ := st.details(p)
 			if !e.a.audit.addReservedEntry(actor, st.family+".intent", intentDetail, intentID, nil).Durable {
