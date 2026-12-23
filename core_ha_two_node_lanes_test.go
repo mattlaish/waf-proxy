@@ -95,8 +95,6 @@ func haTwoLaneCases() []haTwoLaneCase {
 			opt: func(c *Config) {
 				c.UploadScanning = &uploadScanningConfig{Site: c.Sites[0].Name, Socket: "/run/clamav/clamd.ctl", UID: 997, ReviewManaged: true,
 					ApprovedLocalContract: true, MaxBytes: 1024, TimeoutSeconds: 10, MaxSignatureAgeHours: 48, Quarantine: true, QuarantineTTLSeconds: 600}
-				// Start from ENFORCE: an OFF policy stays held at startup until
-				// review history proves it (fail closed), see the evidence doc.
 				c.Sites[0].UploadPolicy = &uploadSitePolicy{Mode: "ENFORCE", MaxBytes: 512, TimeoutSeconds: 10}
 			},
 			mutate: func(_ *runtimeState, p *reviewPolicySet) {
@@ -155,5 +153,44 @@ func TestR33HATwoNodeLanesOverTheWire(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Owner decision 2026-12-23: OFF means no scanning at any time. A node that
+// starts with OFF set directly in its config serves at once (no startup
+// hold), and a reviewed OFF -> ENFORCE change still works on both nodes.
+func TestR33HATwoNodeUploadOffAtStartupServesAndCanEnforce(t *testing.T) {
+	pair := haTwoNodePairWith(t, "", func(c *Config) {
+		c.UploadScanning = &uploadScanningConfig{Site: c.Sites[0].Name, Socket: "/run/clamav/clamd.ctl", UID: 997, ReviewManaged: true,
+			ApprovedLocalContract: true, MaxBytes: 1024, TimeoutSeconds: 10, MaxSignatureAgeHours: 48}
+		c.Sites[0].UploadPolicy = &uploadSitePolicy{Mode: "OFF", MaxBytes: 512, TimeoutSeconds: 10}
+	})
+	pri, sec := pair.primary, pair.secondary
+	site := pri.a.srv.rt.Load().cfg.Sites[0].Name
+	for name, n := range map[string]*haTwoNode{"primary": pri, "secondary": sec} {
+		g := n.a.srv.uploadGate.forSite(site)
+		if g == nil || g.drain == nil {
+			t.Fatalf("%s upload gate missing", name)
+		}
+		if held, _ := g.drain.observe(); held {
+			t.Fatalf("%s: site held at startup although upload scanning is OFF", name)
+		}
+		if runtimeUploadGate(g, n.a.srv.rt.Load().cfg.Sites[0].UploadPolicy) != nil {
+			t.Fatalf("%s: OFF site still scans uploads", name)
+		}
+	}
+	id := haTwoPublishAs(t, pri, "adele", func(p *reviewPolicySet) {
+		p.Sites[0].UploadPolicy = &uploadSitePolicy{Mode: "ENFORCE", MaxBytes: 512, TimeoutSeconds: 10}
+	})
+	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id) == "confirmed/v8" }) {
+		t.Fatalf("OFF -> ENFORCE not confirmed: %q", haTwoSenderState(t, pri, id))
+	}
+	for name, n := range map[string]*haTwoNode{"primary": pri, "secondary": sec} {
+		if p := n.a.srv.rt.Load().cfg.Sites[0].UploadPolicy; p == nil || p.Mode != "ENFORCE" {
+			t.Fatalf("%s did not switch to ENFORCE: %+v", name, p)
+		}
+		if held, active := n.a.srv.uploadGate.forSite(site).drain.observe(); held || active != 0 {
+			t.Fatalf("%s left held after the transition", name)
+		}
 	}
 }

@@ -1,3 +1,9 @@
+# Upload OFF at startup (2026-12-23 Asia/Taipei)
+
+Owner decision: skip scanning whenever scanning is OFF. Removed the startup hold in `server.apply` and the now-unused `confirmUploadOffStartup`. Before, a site configured OFF outside review was held at startup; because the drain wraps the whole site handler, every request to that site got 503, and a reviewed change could not take the hold. Now an OFF site serves immediately without scanning. The reviewed OFF/ENFORCE transition drain is unchanged. New two-node test `TestR33HATwoNodeUploadOffAtStartupServesAndCanEnforce`. Next on the roadmap: A C3–C5, then store replication.
+
+---
+
 # Six console actions restored (2026-12-23 Asia/Taipei)
 
 Owner asked to give back what the six refused buttons do. `policyReviewMutationAllowed` now admits `POST /api/crawl`, `/api/sitemap/clear`, `/api/learn/clear`, `/api/ai/test` and `/api/ai/unblock` (operational, no policy change; role checks and audit unchanged). `POST /api/notifications/apply` stays fenced because it writes a rule exclusion; the bell's Apply button now uses the exact Policy Review page-preview flow, like learned exclusions. New test `TestCoreOperationalActionsAdmitted`; the C2 catalogue and route matrix were regenerated. Still waiting on the owner: the upload OFF startup question (re-explained in plain terms).

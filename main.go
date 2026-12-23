@@ -1239,22 +1239,12 @@ func (s *server) apply(cfg Config) error {
 	if s.rt.Load() != nil {
 		return errors.New("runtime reload requires authorized policy transaction")
 	}
-	var startupOff []*uploadRequestDrain
-	for _, row := range uploadPolicyInventory(cfg) {
-		if row.Policy.Mode != "OFF" {
-			continue
-		}
-		g := s.uploadGate.forSite(row.Site)
-		if g == nil || g.drain == nil || !g.drain.hold() {
-			return errors.New("upload OFF startup admission unavailable")
-		}
-		startupOff = append(startupOff, g.drain)
-	}
+	// Owner decision 2026-12-23: upload scanning OFF means no scanning, at
+	// any time, including startup. A site configured OFF serves immediately
+	// without scanning; it is not held pending review history. (The brief
+	// drain during a reviewed OFF/ENFORCE transition is unchanged.)
 	if err := s.applyEx(cfg, false); err != nil {
 		return err
-	}
-	if len(startupOff) != 0 && s.confirmUploadOffStartup(cfg) {
-		releaseUploadDrains(startupOff)
 	}
 	if rt := s.rt.Load(); rt != nil && rt.haAdmission != nil && s.confirmHAStartupAdmission(rt) {
 		rt.haAdmissionCommitted.Store(true)
