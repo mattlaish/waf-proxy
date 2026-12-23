@@ -421,8 +421,56 @@ func c3SequenceStore(t *testing.T) c3Store {
 	return st
 }
 
+func c3BOLAInvestigationStore(t *testing.T) c3Store {
+	t.Helper()
+	key := strings.Repeat("ab", 20) // 40 hex: BOLA candidate and evidence ID
+	evidence := strings.Repeat("9", 64)
+	actor := policyReviewActor(identity{user: e052User("d"), role: roleAdmin, method: "oidc_mfa"})
+	now := time.Now().UTC().Truncate(time.Second)
+	base := bolaPolicyStateFile{Version: bolaPolicyStateVersion, Policies: []BOLAPolicy{}, Reviews: []BOLAEvidenceReview{}}
+	row := BOLAEvidenceReview{CandidateID: key, EvidenceKind: "BOLA", EvidenceSHA256: evidence, Reviewer: actor, State: bolaWorkflowAcknowledged,
+		ReasonCode: "INVESTIGATING", EvidenceCountAtReview: 1, CandidateLastSeen: now, UpdatedAt: now, ExpiresAt: now.Add(72 * time.Hour)}
+	result := bolaPolicyStateFile{Version: bolaPolicyStateVersion, Policies: []BOLAPolicy{}, Reviews: []BOLAEvidenceReview{row}}
+	conv := func(c c3Pend) investigationPending {
+		// The marker's base is the whole retained image; its result is the
+		// exact review row. No prior row: an empty prior revision.
+		return investigationPending{Phase: c.Phase, BaseSHA: investigationPreparedDigest(base), Key: key, EvidenceID: key, Kind: "BOLA",
+			EvidenceSHA: evidence, State: row.State, Reason: row.ReasonCode, Actor: c.Actor, IntentID: c.IntentID, ResultSHA: investigationHash(row)}
+	}
+	path := func(e c2Env) string { return apiSecurityStatePath(e.a.srv.configPath, "api-bola-policy.json") }
+	return c3Store{family: "api_investigation", route: "/api/security/investigation/recovery",
+		baseSHA: investigationPreparedDigest(base), resultSHA: investigationHash(row),
+		stateBase: investigationPreparedDigest(base), stateResult: investigationPreparedDigest(result), setup: c3AllStores,
+		details: func(c c3Pend) (string, string) { p := conv(c); return p.intentDetail(), p.terminalDetail() },
+		write: func(e c2Env, res bool, c c3Pend) error {
+			p := conv(c)
+			v := base
+			if res {
+				v = result
+			}
+			v.Pending, v.Saved = &p, time.Now().UTC()
+			return atomicWriteJSONMode(path(e), v, true, packageAPIStateMax)
+		},
+		restart: func(e c2Env) error {
+			e.a.srv.bolaPolicy = newBOLAPolicyStore()
+			return e.a.srv.bolaPolicy.load(e.a.srv.configPath)
+		},
+		disk: func(e c2Env) (string, bool) {
+			var v bolaPolicyStateFile
+			_ = readJSONIfExists(path(e), &v)
+			return investigationPreparedDigest(v), v.Pending != nil
+		},
+		memory: func(e c2Env) (bool, bool) {
+			s := e.a.srv.bolaPolicy
+			s.mu.RLock()
+			defer s.mu.RUnlock()
+			_, ok := s.reviews[key]
+			return ok, s.pending == nil
+		}}
+}
+
 func c3Stores(t *testing.T) []c3Store {
-	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore(), c3ContractImportStore(t), c3OperationsStore(t), c3LocatorStore(t), c3SequenceStore(t)}
+	return []c3Store{c3IdentityStore(), c3GraphQLStore(), c3PositiveStore(), c3SchemaReviewStore(), c3ContractImportStore(t), c3OperationsStore(t), c3LocatorStore(t), c3SequenceStore(t), c3BOLAInvestigationStore(t)}
 }
 
 func TestC3StoreCrashRecovery(t *testing.T) {

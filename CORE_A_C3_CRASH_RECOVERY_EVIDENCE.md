@@ -1,6 +1,6 @@
 # Convergence A C3 — crash recovery evidence (2026-12-23)
 
-C3 remains OPEN. This records which managed stores now have a tested crash-and-restart journey, and what is left.
+C3 remains OPEN for qualification items only (shutdown I/O bounds, real power loss). Every managed API store now has a tested crash-and-restart journey.
 
 ## Transaction boundary (shared by the API governance stores)
 
@@ -25,13 +25,14 @@ A real runtime over real TLS with enterprise scope; the test writes exactly what
 | Operation observations (`api-operations.json`, marker phase `reserved`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
 | Object locators (`api-object-locators.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
 | Sequence (`api-sequence.json`) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
+| BOLA investigation (`api-bola-policy.json`, one evidence review row) | canceled to base, no replay | result accepted | reconciled | refused, nothing fabricated |
 
-Each case also checks: the marker is visible after restart; a wrong digest is refused (409, or 503 for schema review) and the marker stays; the marker is cleared on disk and in memory; exactly one recovery receipt exists; a second attempt is refused. Removing the marker clear from the identity recovery handler makes the test fail.
+Each case also checks: the marker is visible after restart; a wrong digest is refused (409, or 503 for schema review) and the marker stays; the marker is cleared on disk and in memory; exactly one recovery receipt exists; a second attempt is refused. Removing the marker clear from the identity recovery handler makes the test fail. Disabling the recovery receipt in the shared `recoverCoreMarker` makes all 18 prepared and published cases fail across the 9 stores, while the 9 terminal-retained cases (which need no new receipt) still pass.
 
-## Not yet covered end to end
+## Remaining
 
-- The BOLA investigation store (operation, sequence, locator). They use the same shared `recoverCoreMarker` (covered by unit tests) but their own state shapes; each needs a store adapter in the harness.
 - The policy review journal has its own reconcile and multi-pending tests (`core_review_*`, `enterprise_e053_journal_test.go`).
-- Hard I/O bounds on shutdown, and real power loss (fsync ordering on the actual filesystem) remain qualification items.
+- Hard I/O bounds on shutdown, and real power loss (fsync ordering on the actual filesystem) are qualification items.
+- Store-specific notes found while building the harness: schema review answers a wrong digest with 503 rather than 409 (still refused, marker kept); observation stores name the first crash phase `reserved`; the locator and sequence stores refuse state written without their original key file, by design.
 
 <!-- documentation-review: 2026-12-23; classification: Convergence A C3 evidence; current-authority: DOCUMENTATION_INDEX.md -->
