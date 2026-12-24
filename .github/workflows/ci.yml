@@ -168,6 +168,7 @@ jobs:
           sudo env "PATH=$PATH" "WAF_E072_TARGET_BINARY=$RUNNER_TEMP/waf-proxy-target" python3 -B tools/tests/test-e072-offline-maintenance.py
           python3 -B tools/tests/test-e072-package-admission.py
           python3 -B tools/tests/test-e042-restore-verify.py
+          python3 -B tools/tests/test-c5-external-files.py
           bash packaging/qualification/tests/test-qualification-source.sh
           bash packaging/deb/tests/test-deb-packaging.sh
           bash packaging/rpm/tests/test-rpm-source.sh

@@ -1,3 +1,72 @@
+# HA handover step 1 (2026-12-23 Asia/Taipei)
+
+Implemented the owner's design: the failover tool (for example keepalived `notify_master`) runs `waf-proxy -ha-claim-active /etc/waf/config.json` on the node taking the virtual IP. `ha_active_claim.go` writes a claim with the next epoch; the server adopts it on the next heartbeat or peer request and switches its persisted role to primary. Epochs travel in `X-WAF-HA-Epoch` on every peer request, response and heartbeat: a node that hears a higher epoch steps down, and a stale sender is refused with 409. With no claims, the static role is unchanged. New tests in `core_ha_handover_test.go` (two-node, TLS both ways): handover and publish from the new active node, step-down, fencing, stale refusal and claim numbering; mutation-checked. Next: step 2 (API authoring stores over a store lane).
+
+---
+
+> 2026-12-23: HA replication design agreed in principle (`HA_ACTIVE_STANDBY_REPLICATION_DESIGN.md`): active role set by the failover tool and fenced by epoch, API authoring stores over a store lane, decisions on learned data later; audit and alerts stay per node. Not yet implemented.
+# A C5 state preservation matrix (2026-12-23 Asia/Taipei)
+
+`CORE_A_C5_STATE_PRESERVATION_MATRIX.md` maps each persisted state class to its location, format, cross-references, restore verifier and refusal condition. `core_c5_state_custody_test.go` enforces two invariants: every durable write path the production unit allows is inside the backup roots (`ProtectSystem=strict`), and the maintenance tool's `API_STATE_NAMES` matches the server's state registry (mutation-checked). Owner chose warn and confirm for files outside `/etc/waf`: backup prints each with its fingerprint and an acknowledgement digest; `stage-restore` refuses until `--external-files-provided` matches the exact list (`tools/tests/test-c5-external-files.py`, in CI).
+
+---
+
+# A C3 crash recovery journeys (2026-12-23 Asia/Taipei)
+
+`core_c3_store_crash_recovery_test.go` adds a store-adapter harness. For each crash point (prepared, published, terminal retained) it writes the exact on-disk and audit state the transaction leaves, restarts the store from disk, and settles it through the shipping recovery route. Covered now: identity, GraphQL, positive schema, schema review and contract import stores (each at prepared, published and terminal-retained, plus orphan intents: refused, nothing fabricated). A mutation check confirms the test catches a missing marker clear. All 9 managed API stores are now covered, including the BOLA investigation store and the three observation stores behind `/api/security/investigation/recovery`; a mutation of the shared receipt step fails all 18 prepared/published cases; shutdown I/O bounds and real power loss are qualification items. See `CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`.
+
+---
+
+# A C4 event durability (2026-12-23 Asia/Taipei)
+
+Inventory of every event producer class (governance and legacy admin audit, the generic mutation audit, notifications, security history, syslog) with admission, persistence and failure marking, in `CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`. Every response that claims durable audit was checked: each literal `true` is behind a durable-entry check. New `core_c4_event_loss_paths_test.go` covers the untested failure paths: invalid audit identity, full volatile queue, discard after a settings change, durable ingress without an outbox. No code defect found. Remaining C4 items are external. Next: C3 crash recovery per store, then C5.
+
+---
+
+# Upload OFF at startup (2026-12-23 Asia/Taipei)
+
+Owner decision: skip scanning whenever scanning is OFF. Removed the startup hold in `server.apply` and the now-unused `confirmUploadOffStartup`. Before, a site configured OFF outside review was held at startup; because the drain wraps the whole site handler, every request to that site got 503, and a reviewed change could not take the hold. Now an OFF site serves immediately without scanning. The reviewed OFF/ENFORCE transition drain is unchanged. New two-node test `TestR33HATwoNodeUploadOffAtStartupServesAndCanEnforce`. Next on the roadmap: A C3–C5, then store replication.
+
+---
+
+# Six console actions restored (2026-12-23 Asia/Taipei)
+
+Owner asked to give back what the six refused buttons do. `policyReviewMutationAllowed` now admits `POST /api/crawl`, `/api/sitemap/clear`, `/api/learn/clear`, `/api/ai/test` and `/api/ai/unblock` (operational, no policy change; role checks and audit unchanged). `POST /api/notifications/apply` stays fenced because it writes a rule exclusion; the bell's Apply button now uses the exact Policy Review page-preview flow, like learned exclusions. New test `TestCoreOperationalActionsAdmitted`; the C2 catalogue and route matrix were regenerated. Still waiting on the owner: the upload OFF startup question (re-explained in plain terms).
+
+---
+
+# HA bounded dispatch retry (2026-12-22 Asia/Taipei)
+
+Owner chose bounded automatic retry. `core_ha_peer_retry.go` wraps the existing dispatch: after a failed send it retries at 2, 5, 10, 20 and 30 s, each attempt the normal status-query-then-send path. It stops on a terminal or non-pending ledger, draining, an HA config change or a missing config, then falls back to manual resume. Both the post-apply dispatch and the manual resume route use it. The two-node tests cover recovery after a short outage, and boundedness against a peer that never returns; a mutation check confirms the recovery test needs the retry. Delays are per server (`adminServer.haPeerRetry`) so tests run fast.
+
+---
+
+# A C2: scoped resource authorization and operation catalogue (2026-12-22 Asia/Taipei)
+
+New tests `core_c2_scoped_boundary_test.go` and `core_c2_operation_catalogue_test.go`, run against a real two-site runtime over real TLS with enterprise scope enforcement. A reviewer scoped to site `a` gets 403 (authenticated, scope refused) on every global route, and 200 for site `a` / 403 for site `b` on every scoped action with fully valid requests. A mutation check confirms the test catches a removed grant check. The generated catalogue `CORE_A_C2_OPERATION_CATALOGUE.md` lists all 198 routes with role, scope, fence status and console exposure, and fails if the console offers a newly fenced route. Open for the owner: six console actions are refused by the server for every caller (crawl, sitemap clear, learn clear, AI test, AI unblock, notification apply). C2 stays OPEN until that decision and a side-effect review of global handlers.
+
+---
+
+# HA lanes 2–8 over the wire (2026-12-22 Asia/Taipei)
+
+`core_ha_two_node_lanes_test.go` sends each of peer lanes 2–8 between two real nodes over real TLS through the shipping routes, so every lane now has an end-to-end test. For each lane it checks lane selection, the exact change applied on the secondary, nothing node-local changed, matching digests, and audit on both nodes; for lane 8 it also checks that admission paused and resumed on both nodes. The fixture gained a real backend with a TCP monitor (rule rollouts require one) and an admin account (routing, topology, rules and upload changes need one). Finding for the owner: a node that starts with a locally configured upload OFF policy stays held, and a reviewed change cannot take that hold. Remaining roadmap order: A C2, then A C3–C5, then store replication.
+
+---
+
+# Imported-document review and owner decisions (2026-12-22 Asia/Taipei)
+
+The owner chose to review, not exempt, the imported documents. All 149 documents that had no review record were read in full in eight review passes: each file was classified, summarised and spot-checked against the source. Results: 128 historical, 6 superseded, 5 planning, 3 owner decisions, 3 templates, 4 current references. Non-current documents got a top banner and every file got a review marker. No historical text was rewritten. The ledger is `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`, which also lists the documents later work superseded (upload scanning, HA, the second-approver rule, WebSocket terminate, the old route inventory). `DOCUMENTATION_INDEX.md` now leads with the current status. The markdown review gate passes, so every source gate is green.
+
+Owner decisions: break-glass may keep marking notifications read or dismissed. Recovery targets and drill thresholds were approved by the owner unchanged (`qualification/e04.2/RECOVERY_TARGETS.md`, `thresholds.APPROVED.json`). The drill campaign (lab, window, owners) is still unapproved, so the drills remain NOT_RUN.
+
+---
+
+# Two-node HA publication test (2026-12-22 Asia/Taipei)
+
+`core_ha_two_node_test.go` runs a real primary and a real secondary in one process over real TLS. The primary publishes a reviewed page-policy change through the shipping routes and its real peer client, with the certificate pin enforced. The secondary applies and persists the change, both nodes write the durable audit trail, and the primary records `confirmed`. Refusal cases: a wrong pin, and a drifted secondary. Only production change: a test-only root-CA hook that is nil in production. Finding: each change is dispatched once; a failed attempt waits for a manual admin resume, with no automatic retry (owner decision). Lanes 2–8 are not yet exercised over the wire. All packages, real-Coraza and race pass.
+
+---
+
 # HA lane 8: upload scanning, simple model (2026-12-22 Asia/Taipei)
 
 Owner asked for the simple model. Local upload scanning is now allowed on an HA node with typed peer transactions. Each node scans with its own ClamAV under its own local boundary (never replicated), and only each site's reviewed upload policy replicates, through new peer lane 8 (`core_ha_peer_upload.go`). The receiver drains upload admission before applying and stays held if the apply fails. In-flight uploads on a failed node are lost and must be retried; quarantine is per node. Tests in `core_ha_peer_upload_test.go`; all 18 packages, real-Coraza and HA race pass. There is no live two-node test. F remains PARTIAL.

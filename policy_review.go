@@ -64,6 +64,13 @@ func policyReviewMutationAllowed(method, pattern string) bool {
 		return method == "POST"
 	case "POST /api/scoped/virtual-patch":
 		return method == "POST"
+	// Owner decision 2026-12-23: everyday operational actions, not policy
+	// changes. Each keeps its role check (operator: crawl, AI test, AI
+	// unblock; reviewer: site map and learning clear) and its audit entry.
+	// Applying a suggested rule exclusion stays fenced: the console sends it
+	// through an exact Policy Review proposal instead.
+	case "POST /api/crawl", "POST /api/sitemap/clear", "POST /api/learn/clear", "POST /api/ai/test", "POST /api/ai/unblock":
+		return method == "POST"
 	// These two existing routes admit only restorative monitoring actions.
 	// The handlers refuse Ignore and LEARN. Existing named reviewer and
 	// durable checks still apply.

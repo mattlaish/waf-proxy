@@ -25,9 +25,9 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - All packages: native qualification, browser end-to-end, throughput, and the E04.2 two-node drills.
 
 **Needs owner decisions**
-- Break-glass may mark notifications read or dismissed (deliberate today): confirm or remove.
+- ~~Break-glass may mark notifications read or dismissed: confirm or remove.~~ **Decided 2026-12-22: keep** (owner). No code change.
 - Whether to review, or explicitly exempt, the 147 unreviewed imported documents.
-- RPO/RTO, loss tolerance and the drill and performance thresholds (all templates null).
+- RPO/RTO, loss tolerance and the drill and performance thresholds. **Approved by the owner 2026-12-22** (`qualification/e04.2/RECOVERY_TARGETS.md`, `thresholds.APPROVED.json`). The drill campaign itself (lab, window, owners) is still unapproved and the drills are NOT_RUN.
 
 **HA lane 7 — shared runtime settings (implemented)**
 - Read/idle/backend timeouts and passive discovery are shared intent but had no peer lane, so a reviewed change to them was refused on an HA pair. They now replicate through typed peer lane 7 (`core_ha_peer_runtime.go`), with the same reservation, durable commit, audit and dispatch order as the other lanes. The receiver rebuilds the change from its own config and refuses it if its current values have drifted.
@@ -41,9 +41,26 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 - The receiver holds and drains upload admission for affected sites before applying a mode change, as the primary does. If the apply or the readback fails, admission stays held (fail closed).
 - Tests (`core_ha_peer_upload_test.go`): HA upload scanning allowed only with typed peer transactions; lane selection (mixed changes and local scanner boundary changes refused); receiver exact apply, drift refusal, local-boundary refusal and implicit-reset refusal; lane-8 row shape and lane-1 rows carrying upload policy refused; sender/receiver page equality. There is no live two-node test and no test of the receiver drain under load.
 
+**In-process two-node publication test (implemented)**
+- `core_ha_two_node_test.go` runs two real nodes in one process. Each node has its own config directory, review journal, durable audit and real runtime. The secondary's admin handler is served over real TLS. The primary publishes a reviewed page-policy change through the shipping login, policy-review and decision routes, and its real peer client sends it with the leaf pin enforced.
+- Covered: the change reaches the secondary and is persisted there; the primary records `confirmed` and both nodes record the durable audit trail (`ha_peer.intent`, `ha_peer.applied`, `ha_peer.confirmed`); the secondary's node-local settings are untouched; both nodes end on the same shared digest; a repeat dispatch is idempotent; a second change chains from the new base. Refusals: a wrong certificate pin never sends anything, and a secondary that has drifted refuses while the primary does not claim success.
+- Production change: one test-only hook, `haPeerTestRoots` (nil in production, which means system roots), so the test CA can be verified. The leaf pin and hostname checks still apply.
+- Findings from the test:
+  - ~~Each reviewed change is dispatched exactly once, with no automatic retry.~~ **Owner decision 2026-12-22: bounded automatic retry, implemented** (`core_ha_peer_retry.go`). After a failed send the primary retries after 2, 5, 10, 20 and 30 s (about a minute), each time querying the peer for the exact transaction before resending the same payload. It stops when the ledger is terminal or no longer pending, the node drains, the HA settings change, or the config is gone; after that the existing manual resume applies. Tests: a peer that is down for the first attempts still converges without a manual resume, and a peer that never returns leaves the change pending after a bounded number of attempts. Removing the retry makes the first test fail.
+  - Rules-file paths are part of the shared state the nodes compare, so both nodes must load rules from the same path.
+- Lanes 2–8 over the wire (`core_ha_two_node_lanes_test.go`): each lane is sent between the two real nodes through the shipping routes. Covered: engine modes (2), named policy tuning (3), routing (4), a managed rule version with its replay report (5), topology (6), runtime timeouts (7) and upload policy (8). For each lane the test checks that the dispatcher picks that lane, the secondary applies exactly that change and nothing node-local, both nodes end on the same lane digest, and the audit trail exists on both. For lane 8 it also checks that both nodes paused and then resumed upload admission. The fixture now has a real backend with a TCP health monitor, because a rule rollout requires one.
+- Not covered: a node crash mid-transaction, and a real network partition.
+- **Resolved 2026-12-23 (owner decision): upload scanning OFF means no scanning, at any time.** Before, a node that started with OFF set directly in its config held the whole site (every request answered 503) until review history proved OFF, and no reviewed change could release it. The startup hold is removed: an OFF site serves immediately without scanning. The brief drain during a reviewed OFF/ENFORCE switch is unchanged. Test: two nodes start with OFF, neither is held or scanning, and a reviewed OFF → ENFORCE change is confirmed and applied on both.
+
+**HA active/standby handover (step 1 of `HA_ACTIVE_STANDBY_REPLICATION_DESIGN.md`, implemented)**
+- The failover tool runs `waf-proxy -ha-claim-active <config>` on the node taking over; epochs carried on every peer request, response and heartbeat make the former active node step down and refuse stale senders. With no claims, behaviour is unchanged. Tested two-node in both directions, with mutation checks.
+
 **Further code (large design items, not started here)**
-- F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes cover only existing-site page and named policy tuning today, and there is no in-process two-node publication test (the peer client trusts system roots only).
-- A C2: per-handler resource and side-effect authorization for scoped reviewers. The route matrix proves who can reach each route, not what the handler then touches.
-- A C3/C4/C5: complete crash reconciliation across stores, hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
+- F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist and all are covered by the in-process two-node tests below.
+- A C2: site resource authorization for scoped identities and the operation catalogue are now tested (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). The six refused console actions were restored by owner decision (five admitted, one routed through Policy Review). Open: a side-effect review of each global handler.
+- A C4: producer inventory and failure-path tests done (`CORE_A_C4_EVENT_DURABILITY_EVIDENCE.md`); no silent loss or false durability claim found. Remaining C4 items are external (receiver ACK/dedup, retention, measured loss).
+- A C3: crash-and-restart journeys tested end to end for all 9 managed API stores at every crash point, including orphan intents (`CORE_A_C3_CRASH_RECOVERY_EVIDENCE.md`). Remaining C3 items are qualification (shutdown I/O bounds, real power loss).
+- A C5: preservation matrix and backup-consistency tests (`CORE_A_C5_STATE_PRESERVATION_MATRIX.md`). Certificates and keys outside `/etc/waf` are now listed at backup and must be acknowledged before restore (owner decision: warn and confirm).
+- A C3/C5 remaining: hard I/O bounds on shutdown, and atomic cross-store snapshot and restore.
 
 <!-- documentation-review: 2026-12-22; classification: Convergence A–F evidence summary; current-authority: DOCUMENTATION_INDEX.md -->

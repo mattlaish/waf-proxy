@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** template / qualification scaffold. Status lines are dated. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # E07.3 — Maintenance Policy and EOL contract
 
 2026-12-10 · Implementation First · POLICY_ASSETS_DELIVERED / PARTIAL / NOT_RUN · Production NO-GO
@@ -35,3 +37,5 @@ Capture raw reports, approvals, source/commit/CI identity, actual versions and a
 ## 6. Governance integration and residuals
 
 Use original 37 contracts and E00.2 evidence method. E05.4 owner has explicitly retained original fleet scope, PLANNED/NOT_STARTED, no architecture or implementation approval; see exact detached decision copied into handover. Standalone WAF remains independently operable with optional HA; no Central/Probe introduction. No other slice started. No tests, build, Git/CI, network, scanner, signing, release, native operations or deployment. All 87 historical gates and previous obligations retained. No new executable maintenance scheduler, approval verifier, vulnerability tracker or release gate. E07.3 remains PARTIAL; actual owner roles, dates, SLA/clock, reporting channel, external support review, full E07.1/E07.2 acceptance and actual rehearsal OPEN.
+
+<!-- documentation-review: 2026-12-22; classification: template; current-authority: DOCUMENTATION_INDEX.md -->

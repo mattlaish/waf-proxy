@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 — Original C5 / E07.2 legacy API operation semantic migration (2026-12-16 Asia/Taipei)
 
 Exact immediate parent `31d7feeb2d60ee2aa49869db828e15e42a05c6941a65bfe24cd40de5cd4e20b5`. Sealed rollback baseline `e73e6916b3f640bc0e917eea110c9ad7f513b149874ad1b14a70e03bb8b40a46`. Development continues in ChatGPT under the owner's existing 37-slice implementation-first scope. Gemini remains paused; independent E unchanged. This is an unsealed cumulative worktree, not a new numbered version, stage, promoted candidate or release.
@@ -488,3 +490,5 @@ Process-local, same store instance and existing cooperative single-service assum
 ## Deferred verification — NOT_RUN
 
 Concurrent explicit and periodic save ordering, consistent locator/override capture, size-limit preservation of previous snapshot, directory sync failure behavior, native load/save round trip, performance and interruption qualification. No tests, compilation, CI, build, product execution, deployment, merge or E04.2. Archive and hash verification only. No acceptance credit.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

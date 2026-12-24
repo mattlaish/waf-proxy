@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 E05.4 — local Fleet Management WebGUI (source only)
 
 Exact sole parent Multi-Site Upload Integration SHA-256 `912c21615bb8b18b48ed24e7b1341fc5f009673f6520a79794bf8edabefe6d60`. Owner explicitly authorized direct implementation of the original E05.4 Fleet management UI on this baseline. No new roadmap phase, no R34, no E04.2, no formal tests, build or deployment.
@@ -30,3 +32,5 @@ Preview, independently verify exact plan, then click Observe nodes for fresh inv
 ## Status
 
 E05.4 and A–F remain PARTIAL / IMPLEMENTED_UNTESTED. Fixed C1–C5 OPEN, 36 PARTIAL / 1 PLANNED (E04.2) / 0 accepted, all release flags false, Production NO-GO. All original contracts, dependencies, remaining obligations and historical gates remain; three owner decisions unchanged. Two deferred Go test methods authored, NOT_RUN. Go formatting only; no compilation, browser launch, actual HTTP/network calls, formal tests, E04.2, installation or deployment. UI and template execution, origin/browser compatibility, local credential custody, lock/timeouts and journal behavior need real qualification. No claim of full closure.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — History Worker Completion
 
 Exact sole parent: `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Captured-State-Identity-Integrity-Worktree-NO-GO.zip`, SHA-256 `d8110eb079e44f453b0675690c2f70a277992c4b00ef2819f21a4c567aeff187`. Filename identifier only; no R34, new phase, Slice, criterion, gate or waiver.
@@ -20,3 +22,5 @@ C1: read `core_identity_issuer_stage.go` and legacy `identity_api5.go:handleIden
 Notification display still process-local and bounded; after restart, eviction or dismissal the callback cannot reconstruct a notification or its admission state. Queue acceptance remains volatile; crash before commit can lose data. Completion is historical local append outcome, not current disk revalidation or external receipt. Worker callback adds bounded notifier lock work; shutdown latency, concurrency and native resource behavior unqualified. No retry, no terminal fabrication, no fence reset, no new replay. Actual ENOSPC/power-cut/uncertain-write injection not run. No build or product execution.
 
 Owner decisions preserved without reopening: historical SOC Journal compatible, historical Audit unverified; historical Restore exact SOC/Audit predecessor preservation with divergent images refused; bounded Evidence-only Backup approved and not restore admission. All historical evidence gaps, original 37 contracts and remaining obligations, fixed C1–C5 and 87 unwaived gates retained. A PARTIAL / IMPLEMENTED_UNTESTED, C1–C5 OPEN 0/5, 36 PARTIAL/1 PLANNED/0 accepted, B–F NOT_STARTED, E04.2 PLANNED. All release flags false; Production NO-GO. Build, formal tests NOT_RUN; formal review/native qualification DEFERRED. No repository operations, CI, install, deploy, active service changes or external actions.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

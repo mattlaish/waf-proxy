@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 A/F Owner Decisions A — bounded local identity transaction integration
 Status: PARTIAL_SOURCE_IMPLEMENTED / IMPLEMENTED_UNTESTED / MERGE_HOLD / Production NO-GO.
 Owner approved all three contracts (local stable identity migration, bounded HA peer transaction, and 30-minute restricted break-glass). This delivery implements the local global policy review lane and its managed offline identity migration, not the complete approved scope. The prior approved HA and break-glass contracts remain OPEN, not unapproved and not waived. No new numbered phase, R34, E04.2, merge, release or deployment. Sole exact A/F parent: 238082e3d3e33f2158ee17feb3b5636fdcf5fe7219070aaa857a0264fa4031e8. E sibling remains unchanged at SHA-256 36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064.
@@ -18,3 +20,5 @@ Owner approved all three contracts (local stable identity migration, bounded HA 
 
 ## Managed operator interface (not executed)
 The four added offline commands require a direct child full backup and direct child plan file under the existing private maintenance directory. `local-identity-plan <backup> <plan> --manifest-sha256 <pin> --checker <pinned-runtime> --checker-sha256 <pin>` prepares only. `local-identity-migrate` uses the same inputs plus `--plan-sha256 <reviewed-plan-file-pin> --ack OFFLINE_FENCED_AND_EXTERNAL_STATE_REVIEWED`; writers must already be stopped. `local-identity-inspect` uses the same pinned inputs during an incomplete migration. `local-identity-recover` additionally requires `--observed target|predecessor --review-reference <reference>` and returns the exact predecessor, not a regenerated migration. No command has been invoked in this development environment. The real installer, VM, source/DEB/RPM transitions, login, HTTP/browser, process interruption, disk-full/fsync and downgrade behavior require separate authorized verification.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

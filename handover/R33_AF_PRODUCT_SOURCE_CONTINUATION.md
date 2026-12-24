@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — A/F product source continuation (2026-12-11)
 
 Sole parent `be2802884302482a4f7539627329afb6aaea5e5d76abd79a1547286081f71caa`; independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` unchanged. Owner Option A already approved. This is a source continuation of R33, not a new phase/slice/version or R34. No merge. 36 PARTIAL / 1 PLANNED (E04.2) / 0 accepted; all C1–C5 OPEN; A–F PARTIAL / IMPLEMENTED_UNTESTED; all 87 historical gates retained without new PASS. Production NO-GO, Merge HOLD. scope_complete=false; full_regression_green=false; release_eligible=false; installation_approved=false. Installer/updater NOT_BUILT.
@@ -24,3 +26,5 @@ This is partial source progress, **not completion of all remaining necessary sou
 ## Intake limitation
 
 Only Part01 was physically available in this chat, including exact A/F, E and common parent. Part02–06 and the detached whole-handover SHA256SUMS were not found in mounted files or relevant Library search. Part01 CRC and 322/322 internal hashes, all three head source CRC/manifests (935/935, 908/908, 906/906) and A/F parent detached 8/8 reverified. Earlier source graph is preserved as supplied historical record, not independently reverified in full this turn. Original Part01 is retained byte-for-byte in evidence; unavailable parts are not fabricated, omitted from source graph, or represented as reverified. Retain original Parts02–06 separately.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** planning record. Its status lines are dated; the slice definitions and criteria remain the reference. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF — Convergence A Implementation Completion Criteria（唯讀建議）
 
 日期：2026-12-10 14:44:34 UTC+8。唯讀判定，**提案／未授權進一步實作**。不是新增 Slice、子階段、正式 Gate 或新版本。
@@ -76,3 +78,5 @@ C1+C2：只補明確已承諾管理操作；C3+C4：共用持久化/事件權威
 ## 原始契約的有效治理
 
 E05.3 immutable 原文仍是雙人覆核，2026-12-08 R5 owner 明確改單人授權；原文保留歷史，不把雙人當新必要功能。E06.2 standard Syslog、E06.3 local SOC、E02.2 DESIGN_ONLY、E08–10 advisory、E05.4 Fleet scope retained、standalone optional HA 原樣。87 inherited gates 未重跑，原始 37 契約及依賴有效。
+
+<!-- documentation-review: 2026-12-22; classification: roadmap / planning record; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF R33 A/F — Recovery Operations Continuation (2026-12-11)
 
 Sole parent `e8ac1906fa6f331645b9c0cc5cbc53b013f3e408b0a3f79295c97ce674b2ba63`. E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` remains immutable and separate. Owner Option A remains approved; no new phase, R34, merge or acceptance. A–F PARTIAL, C1–C5 OPEN, 36 PARTIAL / 1 PLANNED E04.2 / 0 accepted, original 87 gates retained. IMPLEMENTED_UNTESTED; Production NO-GO / Merge HOLD. All release flags false. No product test, CI, compilation, build, deployment, installer, E04.2 or Git execution. Only source editing, Go formatting, archive and hash checks.
@@ -8,3 +10,5 @@ Sole parent `e8ac1906fa6f331645b9c0cc5cbc53b013f3e408b0a3f79295c97ce674b2ba63`. 
 
 ## Remaining work / limitations
 These are operational integration improvements, not full remaining C1–C5/E04.1 implementation. No new C1 policy lifecycle, C4 producer admission or C5 custody/migration functionality this delivery; inherited gaps remain. C3 still requires historical orphan adjudication, other store recovery, actual durable crash/restore evidence; this UI reuses existing handlers. E04.1 still requires actual approved peer/PKI/external fencing/admission, supported cross-node writes and independent native evidence. No external trust contract invented, no Mock, no blocked path counted as completion. Native tests, formal qualification, all gates remain deferred. Part02–06 and outer handover checksums still not physically available; prior Part01 and prior evidence preserved unchanged in nested evidence archive. Source chain history retained, not fully independently reverified. Prior detached 10/10 and parent manifest 936/936 reverified. No new tests authored or executed.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

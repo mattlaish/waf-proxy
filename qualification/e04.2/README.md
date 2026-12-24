@@ -17,6 +17,7 @@ Started on the owner's explicit instruction of 2026-12-22. This delivery is the 
 | `drill-matrix.csv` | The seven drills: fault, who injects it, traffic, measurements, evidence. All NOT_RUN. |
 | `campaign-approval.UNAPPROVED.json` | Lab, window, permitted faults, stop conditions, owners. Null values block execution. |
 | `thresholds.UNAPPROVED.json` | Per-drill limits in the exact format `wafdrill analyze --thresholds` reads. All null, so every verdict stays NOT_APPROVED until the owner sets numbers. |
+| `thresholds.APPROVED.json` | Owner-approved per-drill limits (2026-12-22), from `RECOVERY_TARGETS.md`. Use these with `wafdrill analyze --thresholds`; the campaign approval still blocks execution. |
 | `run-evidence.NOT_RUN.json` | Empty evidence record. No fabricated timings or counts. |
 
 `wafdrill` never injects faults. Partitions, kills, reboots, certificate swaps, upgrades and restores are done by the operator or lab automation, and the exact times are recorded so the analyzer can attribute interruptions to the fault window.

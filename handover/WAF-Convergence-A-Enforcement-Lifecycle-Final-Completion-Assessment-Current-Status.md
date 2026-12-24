@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** superseded. Parts of this document no longer match the code; do not use it as current authority. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF — Current Status / A 最終功能收斂判定
 
 日期：2026-12-10 14:44:34 UTC+8。唯讀判定，**提案／未授權進一步實作**。不是新增 Slice、子階段、正式 Gate 或新版本。
@@ -23,3 +25,5 @@ A 維持 PARTIAL，五項有限 source completion criteria 尚未閉合：
 ## 交接
 
 完整 criteria：`WAF-Convergence-A-Enforcement-Lifecycle-Final-Completion-Assessment-Implementation-Completion-Criteria.md`。完整原始 37 Slice：同 prefix Full-37-Slice-Roadmap.md（附原始逐項剩餘及原始六工作包文件）。不修改任何原始 Source/Ledger/Current Status 或 Roadmap。
+
+<!-- documentation-review: 2026-12-22; classification: superseded; current-authority: DOCUMENTATION_INDEX.md -->

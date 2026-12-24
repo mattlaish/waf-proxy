@@ -4592,8 +4592,17 @@
           <div class="muted">Local admission (not receiver confirmation): webhook ${esc(n.webhook_admission||"unknown")} · local security history ${esc(n.history_admission||"unknown")} · retained webhook outcome ${esc(n.webhook_local_outcome||"unknown")}</div>
           <div class="ba">${applyBtn}${investigate}${n.read?'':`<button class="btn sm" data-bell-read="${n.id}" data-required-capability="review">Mark read</button>`}${n.handled?'<span>Handled</span>':`<button class="btn sm" data-bell-handle="${n.id}" data-required-capability="review">Mark handled</button>`}<button class="btn sm dismn" data-id="${n.id}" data-required-capability="review">Dismiss</button></div></div>`;
       }).join("");
+      // A suggested exclusion changes active policy, so it goes through the
+      // same exact Policy Review flow as a learned exclusion.
       $("belllist").querySelectorAll(".applyn").forEach(b=>b.onclick=async()=>{
-        try{ await api("/api/notifications/apply",{method:"POST",body:JSON.stringify({id:+b.dataset.id})}); toast("applied"); loadBell(); }catch(e){ toast(e.message,"err"); }
+        const n=items.find(x=>x.id===+b.dataset.id),p=n?.payload||{},ids=(Array.isArray(p.rule_ids)?p.rule_ids:[]).map(x=>+x).filter(Boolean);
+        try{
+          if(!n||typeof p.site!=="string"||!p.site||!ids.length)throw new Error("This suggestion has no applicable rule exclusion.");
+          const path=typeof p.path==="string"&&p.path?p.path:"/";
+          const r=await runLivePageAction("/api/learn/apply",{site:p.site,path,rule_ids:ids,note:"notification: "+path},"Apply suggested rule exceptions?",`Skip ${ids.length} rule(s) on ${path} for ${p.site}, as suggested by this alert. This goes through Policy Review and changes active protection.`);
+          if(r.cancelled)return;
+          toast(`excluded ${ids.length} rule(s) on ${path}`);loadBell();
+        }catch(e){ toast(e.message,"err"); }
       });
       $("belllist").querySelectorAll(".dismn").forEach(b=>b.onclick=async()=>{ try{await api("/api/notifications/dismiss",{method:"POST",body:JSON.stringify({id:+b.dataset.id})});}catch(e){toast(e.message,"err");}finally{loadBell();} });
       $("belllist").querySelectorAll("[data-investigate]").forEach(b=>b.onclick=()=>investigateAlert(items.find(n=>n.id===+b.dataset.investigate)).catch(e=>toast(e.message,"err")));

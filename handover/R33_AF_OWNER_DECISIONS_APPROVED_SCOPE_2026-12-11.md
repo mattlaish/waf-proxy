@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** owner decision record. The decision stands unless a later record replaces it; status lines are dated. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Owner approval record
 The owner explicitly approved option A in the conversation on 2026-12-11. The following is the exact proposal text; the authorization does not mark implementation or qualification complete.
 
@@ -18,3 +20,5 @@ Observed admin.go:287–339 existing startup token maps to break_glass (not name
 ## Integrated execution authorization options
 A (recommended): approve all three proposed contracts, including narrowly necessary versioned formats and custody integration and stated peer budget/30-minute break-glass limit. One complete A/F source delivery, then independent review. Complete actual existing UI/API operations and fixed C1–C5 source gaps where supported by approved contracts; preserve explicit confirmation, role/site authorization, existing engines. B: approve local identity + HA contracts, retain existing break-glass only and OPEN lifecycle. C: approve local identity only, keep HA and expanded emergency operations blocked. No option authorizes actual deployment, external trust provisioning, retention deletion, unsupported historical conversion, automatic failover, R34, new phase, E04.2, tests, CI or Build. Separate owner decision for any necessary departure from approved bounds. No merge until source review and separately authorized qualification. All old evidence and E branch immutable.
 Deliver complete editable ZIP, Current Status, Full Roadmap preserving historical bytes, ledger, branch source chain (no false linear ancestry), implementation/custody/operation/recovery matrices and SHA256SUMS/Artifact Gate. Source-only is IMPLEMENTED_UNTESTED, not acceptance.
+
+<!-- documentation-review: 2026-12-22; classification: owner decision record; current-authority: DOCUMENTATION_INDEX.md -->

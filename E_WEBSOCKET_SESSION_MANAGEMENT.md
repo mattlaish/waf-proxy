@@ -13,3 +13,5 @@ HTTP 200 means LOCAL_STOP_REQUESTED plus durable management terminal; not peer c
 ## Deferred qualification and limitations
 
 Two authored Go test methods for exact selection, handshake refusal, stale epoch, single local stop, both local socket closes, first reason/drain, and narrow mutation allow-list are NOT_RUN. No compilation, formal tests, browser, real backend, live session, fault injection, HA/E04.2 or deployment. Go formatting and static JavaScript syntax parsing only. Additional required later verification: full route RBAC and MFA, revoked authority during intent, terminal persistence refusal, audit contention/capacity, concurrent deadline/drain/stop and copy join, transport close errors and latency while applyMu held, existing policy withdraw/reconnect, independent browser/backend compatibility. All A–F residuals, original 37 Slice contracts, 87 gates and three Owner decisions retained; no R34, new phase or acceptance. The finite local management operation is the only new product function; no complete E14 source closure claimed.
+
+<!-- documentation-review: 2026-12-22; classification: current reference; current-authority: DOCUMENTATION_INDEX.md -->

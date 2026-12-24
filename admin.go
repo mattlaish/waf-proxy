@@ -173,10 +173,12 @@ func (r *accessRing) snapshot(limit int) []accessRec {
 // ── admin server ────────────────────────────────────────────────────────
 
 type adminServer struct {
-	srv                  *server
-	token                string
-	haPeerToken          string
-	haPeerTokenPinned    bool
+	srv               *server
+	token             string
+	haPeerToken       string
+	haPeerTokenPinned bool
+	// haPeerRetry overrides the bounded HA dispatch retry delays (nil: defaults).
+	haPeerRetry          []time.Duration
 	sessions             *sessionStore
 	oidc                 *adminOIDC
 	oidcRequired         bool
@@ -280,6 +282,11 @@ func (a *adminServer) haPeerAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if len(r.Header.Values("Authorization")) != 1 || len(r.Header.Values("X-WAF-HA-Sync")) != 1 {
 			http.Error(w, "ambiguous HA authentication", 403)
+			return
+		}
+		// Epoch fencing: learn the peer's epoch (stepping down if it is newer),
+		// refuse a stale sender, and stamp ours on the response.
+		if !a.haEpochExchange(w, r) {
 			return
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {

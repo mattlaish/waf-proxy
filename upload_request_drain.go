@@ -2,11 +2,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -126,34 +123,6 @@ func waitUploadDrains(ctx context.Context, ds []*uploadRequestDrain) bool {
 		}
 	}
 	return true
-}
-
-// A reviewed OFF configuration cannot resume on restart merely because the
-// runtime was built. Reuse existing strict journal and exact config checks.
-// Missing history remains held; no initialization or automatic repair here.
-func (s *server) confirmUploadOffStartup(cfg Config) bool {
-	if s.configPath == "" {
-		return false
-	}
-	dir, err := filepath.Abs(s.configPath + ".policy-review")
-	if err != nil {
-		return false
-	}
-	st, err := os.Lstat(dir)
-	if err != nil || !st.IsDir() || st.Mode().Perm() != 0700 || !securityHistoryOwned(st) {
-		return false
-	}
-	st, err = os.Lstat(filepath.Join(dir, "journal.lock"))
-	if err != nil || !st.Mode().IsRegular() || st.Mode().Perm() != 0600 || st.Size() != 0 || !securityHistoryOwned(st) || !deliverySingleLink(st) {
-		return false
-	}
-	j, err := openReviewJournal(s.configPath)
-	if err != nil {
-		return false
-	}
-	defer j.close()
-	b, err := json.Marshal(cfg)
-	return err == nil && confirmReviewConfig(s.configPath, cfg, reviewHash(b))
 }
 
 func (s *server) uploadModeChangesQuiesced(before, after Config) bool {

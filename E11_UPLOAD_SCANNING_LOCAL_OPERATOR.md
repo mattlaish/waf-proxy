@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** superseded. Parts of this document no longer match the code; do not use it as current authority. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 Convergence B — Local upload scanning operator contract
 
 Development-only, IMPLEMENTED_UNTESTED, NO-GO. The shipped configuration remains OFF. Do not install or activate this candidate on production. This file describes the source integration; no daemon, database, service, site, or files were configured or exercised during development.
@@ -42,3 +44,5 @@ API Security → Local malware scanning: named global OIDC MFA Reviewer+ sees ca
 ## Limitations
 
 The concrete engine service, actual signatures and complete coverage, application multipart compatibility, backend exact-byte proof, health/probe contention, HTTP and archive cases, cleanup, role matrix, latency, physical resource bounds, daemon custody and full product qualification remain NOT_RUN. WAF-side logging minimizes match details and disables debug capture on the protected site; all existing observation, third-party parser and OS/daemon privacy paths are not independently verified. No automatic installation, network access from scanner adapter, package manager, external destination, or live service change occurred. Original A C1–C5, all remaining E11 obligations and 87 historical gates are unwaived.
+
+<!-- documentation-review: 2026-12-22; classification: superseded; current-authority: DOCUMENTATION_INDEX.md -->

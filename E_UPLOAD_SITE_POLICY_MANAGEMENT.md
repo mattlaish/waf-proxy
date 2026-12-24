@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** superseded. Parts of this document no longer match the code; do not use it as current authority. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 E11.1–E11.3 — reviewed site upload scanning policy management
 
 Implementation-only development candidate. No formal product tests, compilation, live browser, real ClamAV, service changes, installation or deployment; E04.2 not started. A–F all PARTIAL / IMPLEMENTED_UNTESTED. Existing fixed C1–C5 remain OPEN; all original obligations and three owner decisions retained.
@@ -17,3 +19,5 @@ API Security > Local malware scanning now includes actual eligible-site rows, mo
 ## Remaining limits
 
 Activation is a runtime publication change, not a guarantee of draining all already-admitted requests; requests holding the previous runtime may complete under it. The existing transaction can have an uncertain outcome and rollback behavior. No new generation drain, per-site fairness, separate tenant RBAC, per-site scanner identity/signature-age policy, unscanned availability fallback, hot disable, shared listener or HA scan support. No production engine coverage proof. Old binaries must not be used with the new persisted fields without verified version compatibility. Two Go test methods defined but NOT_RUN; gofmt only. Real compile, review transaction, browser, engine, restart, rollback, HA and native qualification remain OPEN. No change to any other A–F residuals. This is a source candidate, not installation authorization.
+
+<!-- documentation-review: 2026-12-22; classification: superseded; current-authority: DOCUMENTATION_INDEX.md -->

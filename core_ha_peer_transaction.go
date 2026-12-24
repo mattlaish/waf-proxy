@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1413,10 +1415,15 @@ func (a *adminServer) handleHAPeerTransaction(w http.ResponseWriter, r *http.Req
 
 // Outbound HTTPS uses normal CA/hostname verification AND a configured leaf
 // pin before credentials are transmitted. No redirect, proxy, or arbitrary URL.
+// haPeerTestRoots is nil in production (system roots). Only in-process
+// two-node tests set it, so a test CA can be verified; the leaf pin and
+// hostname checks still apply.
+var haPeerTestRoots *x509.CertPool
+
 func haPeerClient(c HAConfig) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = nil
-	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, VerifyConnection: func(cs tls.ConnectionState) error {
+	tr.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: haPeerTestRoots, VerifyConnection: func(cs tls.ConnectionState) error {
 		if len(cs.VerifiedChains) == 0 || len(cs.PeerCertificates) == 0 {
 			return errHAPeerState
 		}
@@ -1428,7 +1435,7 @@ func haPeerClient(c HAConfig) *http.Client {
 	}}
 	return &http.Client{Transport: tr, Timeout: 5 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
-func haPeerRequest(ctx context.Context, client *http.Client, c HAConfig, method, path string, body []byte) (haPeerAck, error) {
+func haPeerRequest(ctx context.Context, client *http.Client, c HAConfig, method, path string, body []byte, s *server) (haPeerAck, error) {
 	var out haPeerAck
 	req, e := http.NewRequestWithContext(ctx, method, trimSlash(c.PeerURL)+path, bytes.NewReader(body))
 	if e != nil {
@@ -1437,11 +1444,20 @@ func haPeerRequest(ctx context.Context, client *http.Client, c HAConfig, method,
 	req.Header.Set("Authorization", "Bearer "+c.PeerToken)
 	req.Header.Set("X-WAF-HA-Sync", "v2")
 	req.Header.Set("Content-Type", "application/json")
+	if s != nil {
+		req.Header.Set(haEpochHeader, strconv.FormatUint(s.haLocalEpoch(), 10))
+	}
 	resp, e := client.Do(req)
 	if e != nil {
 		return out, e
 	}
 	defer resp.Body.Close()
+	if s != nil {
+		// A newer peer epoch makes this node step down before anything else.
+		if pe, ok := parseHAEpoch(resp.Header.Get(haEpochHeader)); ok && pe > 0 {
+			_, _ = s.haReconcileRole(pe)
+		}
+	}
 	if resp.StatusCode != 200 || decodeHAReply(resp.Body, &out) != nil || (out.Version < 1 || out.Version > haPeerMaxVersion) ||
 		out.Role != "secondary" || out.Source != c.NodeID || out.Target != c.PeerNodeID ||
 		!validHADigest(out.CurrentDigest) {
@@ -1539,7 +1555,7 @@ func (a *adminServer) dispatchHAPeer(id string) {
 	if m.Proof.Version != 1 {
 		path += fmt.Sprintf("&projection_version=%d", m.Proof.Version)
 	}
-	ack, e := haPeerRequest(ctx, client, c, "GET", path, nil)
+	ack, e := haPeerRequest(ctx, client, c, "GET", path, nil, s)
 	if e != nil || ack.ID != id || ack.Version != m.Proof.Version {
 		return
 	}
@@ -1559,12 +1575,15 @@ func (a *adminServer) dispatchHAPeer(id string) {
 	default:
 		return
 	}
+	if rt := s.rt.Load(); rt == nil || rt.cfg.HA.Role != "primary" {
+		return // stepped down on a newer peer epoch: never send
+	}
 	if ack.State != "applied" && ack.State != "reconciled_applied" && ack.State != "reconciled_predecessor" {
 		body, e := json.Marshal(m)
 		if e != nil {
 			return
 		}
-		ack, e = haPeerRequest(ctx, client, c, "PUT", "/api/ha/peer-config", body)
+		ack, e = haPeerRequest(ctx, client, c, "PUT", "/api/ha/peer-config", body, s)
 		if e != nil {
 			return
 		}
@@ -1794,7 +1813,7 @@ func (a *adminServer) handleHAPeerVerify(w http.ResponseWriter, r *http.Request)
 	if m.Proof.Version != 1 {
 		path += fmt.Sprintf("&projection_version=%d", m.Proof.Version)
 	}
-	ack, e := haPeerRequest(r.Context(), client, c, "GET", path, nil)
+	ack, e := haPeerRequest(r.Context(), client, c, "GET", path, nil, s)
 	if e != nil {
 		http.Error(w, "peer readback unavailable", 503)
 		return
@@ -1879,7 +1898,7 @@ func (a *adminServer) handleHAPeerResume(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.applyMu.Unlock()
-	go a.dispatchHAPeer(id)
+	go a.dispatchHAPeerWithRetry(id)
 	setJSONSecurityHeaders(w)
 	w.WriteHeader(http.StatusAccepted)
 	_ = json.NewEncoder(w).Encode(map[string]any{"transaction_id": id, "state": "readback_requested"})

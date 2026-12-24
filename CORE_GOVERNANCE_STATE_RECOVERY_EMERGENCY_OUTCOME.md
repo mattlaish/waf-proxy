@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Emergency Policy Review outcome recovery (R33)
 
 2026-12-10 TPE. Delivery filename identifier only; no new release, slice, substage, criterion or gate. Sole exact parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Scoped-Outcome-Recovery-Worktree-NO-GO.zip`, SHA-256 `c9a82bbbb85224a0c9af1e5fac54f1b2a7a544f591687216e77ca9e1471d4976`. Parent source manifest 796/796 and detached 6/6 independently verified; CRC PASS. Historical source chain and evidence unchanged; no deep historical requalification.
@@ -20,3 +22,5 @@ Bounded exact historical outcome recovery only. Missing or contradictory termina
 C1 OPEN — issuer/lifecycle obligations unchanged. C2 OPEN — resource/side-effect authorization and handler proof unchanged. C3 OPEN — exact emergency terminal recovery source added; historical orphan, missing terminal, incomplete/conflicting emergency evidence, partial/multiple attempts, other stores, finite retention and native proof remain. C4 OPEN — producer/admission/retention/receiver/shutdown obligations unchanged. C5 OPEN — custody/cross-store/rule/cert/restore obligations unchanged.
 
 A PARTIAL / IMPLEMENTED_UNTESTED; C1–C5 0/5 SOURCE_CLOSED; 36 PARTIAL / 1 PLANNED / 0 accepted. B–F NOT_STARTED; E04.2 PLANNED. All original 37 contracts, remaining obligations and 87 historical gates retained unwaived. R33 sole numbered ancestor; no R34. Five missing historical detached lists, missing original E08.3 outer ZIP, historical manifest discrepancy and Legacy Markdown review NON_PASS remain. Build/formal tests/native qualification/formal review/scan/Git/CI/installation/deployment NOT_RUN or DEFERRED; installer NOT_BUILT. No product process/network execution. scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

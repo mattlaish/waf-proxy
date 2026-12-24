@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** owner decision record. The decision stands unless a later record replaces it; status lines are dated. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise — E05.4 Fleet Management scope decision
 
 - Decision date: 2026-12-10 (Asia/Taipei)
@@ -24,3 +26,5 @@ Retain the original Fleet Management obligation; it is not excluded or waived. S
 The sole development baseline remains `WAF-Enterprise-E00.2-R33-Implementation-First-Qualification-Methodology-Worktree-NO-GO.zip`, SHA-256 `bce945493d45b1b52cbaa37699a7c830a98352729c9c1b0bd1ccb6cc6f18d1c7`. All five existing detached payload checksums were verified on intake for this decision. E05.4 remains PLANNED. Overall: 34 PARTIAL, 3 PLANNED (E04.2, E05.4, E07.3), 0 formally accepted. Production NO-GO; no release flags changed. R33 remains the sole numbered ancestor.
 
 This is a detached decision record, not a replacement Roadmap or a new source candidate. No source, original ledger, original Roadmap, or other prior artifact was edited. No development, build, test, benchmark, Git, installation, or deployment was performed. Carry this decision into canonical governance documentation at the next separately authorized source checkpoint.
+
+<!-- documentation-review: 2026-12-22; classification: owner decision record; current-authority: DOCUMENTATION_INDEX.md -->

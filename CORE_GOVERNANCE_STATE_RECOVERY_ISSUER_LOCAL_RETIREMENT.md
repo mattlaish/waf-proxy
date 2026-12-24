@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Issuer Local Retirement (R33)
 
 2026-12-10 TPE. Filename identifier only; no new numbered ancestor, Slice, substage, criterion or gate. Sole parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-GraphQL-Named-Lifecycle-Worktree-NO-GO.zip` SHA-256 `74b9f0010ec782b33a3c40285cb3786e7bbce433cc4c7e932cd6d3fcd34ec9a3`. Parent detached 6/6, manifest 817/817, CRC PASS.
@@ -13,3 +15,5 @@ Reviewed fixed C1–C5, original roadmap and ledger, existing `core_identity_iss
 Local disable is not external IdP revocation, global token/session invalidation or cancellation of already in-flight requests. Existing enabled issuer trust replacement and controlled refresh still require independently verified issuer/egress/redirect/proxy contract; no network admission change. Existing staged TLS rotation and retirement remain unchanged; native certificate provisioning, actual live TLS, chain trust and rollback qualification remain OPEN. This was a bounded inspection, not exhaustive C1/C2 review or C3 store audit. All inherited C1–C5 obligations remain OPEN, including C3 partial/missing/conflicting evidence, manual recovery, SOC cross-store interruption and durable fencing, retention, C4 producer/receiver durability and C5 migration/custody. Historical evidence gaps remain unchanged, including five missing detached lists, E08.3 original outer archive, historical SOURCE_MANIFEST discrepancy and Legacy Markdown NON_PASS. No proof fabricated or gate waived.
 
 A PARTIAL / IMPLEMENTED_UNTESTED; C1–C5 OPEN 0/5; 36 PARTIAL, 1 PLANNED, 0 accepted. B–F NOT_STARTED; E04.2 PLANNED. No build, formal tests, formal review, native qualification, Git/CI, installation or deployment. Installer NOT_BUILT; scope_complete=false; full_regression_green=false; release_eligible=false; installation_approved=false; Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

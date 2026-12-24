@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Unresolved Intent Disposition (R33)
 
 2026-12-10 TPE. Delivery filename identifier only, no new release, slice, substage, criterion or gate. Sole exact parent `WAF-Enterprise-Convergence-A-R33-Implementation-First-Core-Governance-State-Recovery-Emergency-Outcome-Recovery-Worktree-NO-GO.zip`, SHA-256 `71551f968d8a2391e6cfab7d872d8dd40b521806bf8247713296dac51ab04300`. Parent detached 6/6, source manifest 799/799 and CRC verified. No deep historical requalification.
@@ -28,3 +30,5 @@ For unresolved or unavailable observations, preserve current journal, audit and 
 ## Fixed original criteria and status
 
 C1 OPEN — issuer/lifecycle unchanged. C2 OPEN — resource/side-effect authorization and handler proof unchanged. C3 OPEN — targeted read-only disposition for unresolved Review evidence; all remaining obligations retained. C4 OPEN — producer/admission/retention/receiver/shutdown unchanged. C5 OPEN — custody/cross-store/rule/cert/restore unchanged. A PARTIAL / IMPLEMENTED_UNTESTED; 0/5 SOURCE_CLOSED. 36 PARTIAL / 1 PLANNED / 0 accepted. B–F NOT_STARTED; E04.2 PLANNED. R33 sole numbered ancestor. All original 37 contracts and 87 historical gates retained unwaived. Five historical missing detached lists, original E08.3 outer ZIP unavailable, historical manifest discrepancy and Legacy Markdown NON_PASS unchanged. Build/formal tests/formal review/native qualification/scan/Git/CI/installation/deployment NOT_RUN or DEFERRED; installer NOT_BUILT. All release flags false. Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

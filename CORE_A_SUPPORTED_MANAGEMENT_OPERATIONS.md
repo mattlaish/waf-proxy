@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 — Reviewed equivalent referenced custom-profile retirement (2026-12-16 Asia/Taipei)
 
 Exact immediate parent `6ae4684430f5167eb34ca0a23dc3acf69e7a41ddc0a6187caf9bfd3d2a931219`. Same unfinished R33 worktree; no new version, phase, Slice, Gate or engine. Gemini paused; independent E and Option A unchanged.
@@ -862,3 +864,5 @@ Registration line numbers refer to this worktree. Read-only does not mean non-se
 
 ## R33 A/F continuation (2026-12-11)
 Existing global Admin reviewed issuer stage: explicit replace_local, exact independently provisioned public snapshot and only DETECT references; no new trust target; existing cache refresh. Existing GraphQL exact advisory edit preserves siblings/fallback, preview impact. Existing global notification GET: read-only retained delivery inventory, no payloads, no mutation; no scoped widening.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

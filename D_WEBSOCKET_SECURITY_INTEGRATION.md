@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence D — WebSocket Security Integration (source-only)
 
 Owner authorization: direct implementation of existing E14.1–E14.3; no new stage, no R34, no formal tests/build/deployment. Exact sole parent Convergence C Application Security Integration SHA-256 `c18c85e0ae72d1510604d4f3e931e81d205c9bf3b6d0b0df0b02479498fbef5f`.
@@ -16,3 +18,5 @@ Optional keys inside existing reviewed `websocket_protocol` object: `"max_sessio
 ## Evidence and remaining obligations
 
 Three Go test methods authored, NOT_RUN (options/projection, decline-by-omission, expired partial assembly). Formatting and source/package integrity only. No compilation, browser/backend/Coraza integration, actual WebSocket session, timers/races/transport stress, close handshake, copy goroutine join, policy reload/rollback, throughput, native HA or formal qualification executed. General schema/binary semantics, broader browser negotiation/subprotocol support and actual application behavior remain OPEN. Full original E14.1–E14.3 acceptance remains OPEN; D PARTIAL / IMPLEMENTED_UNTESTED. No new scope or waiver. A/B/C PARTIAL, C1–C5 OPEN, E/F NOT_STARTED, E04.2 PLANNED. All 37 original contracts, 87 inherited gates and three Owner decisions retained. Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

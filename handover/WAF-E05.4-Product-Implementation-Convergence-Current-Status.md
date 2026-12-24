@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** planning record. Its status lines are dated; the slice definitions and criteria remain the reference. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise Product Implementation Convergence — Current Status
 
 2026-12-10 (Asia/Taipei)；唯讀盤點已交付。唯一開發基線仍為 `WAF-Enterprise-E05.4-R33-Implementation-First-Optional-Fleet-Management-Worktree-NO-GO.zip` SHA-256 `bf83154c52e2fd700dbb7fbc3c61c9436a1ebc661b7a8281f46fa479cd01db10`，715 entries、714/714 Manifest、5/5 detached、37/37 原始契約與 Ledger 一致。封裝檢查 PASS，不是產品驗收。
@@ -11,3 +13,5 @@
 - `scope_complete=false`, `full_regression_green=false`, `release_eligible=false`, `installation_approved=false`；Production NO-GO。
 
 完整收斂 Roadmap：`WAF-E05.4-Product-Implementation-Convergence-Full-37-Slice-Roadmap.md`。逐列分類 CSV：`WAF-E05.4-Product-Implementation-Convergence-37-Slice-Matrix.csv`。原始正式 Roadmap/Ledger/交付物保持原樣；新文件僅分析層。
+
+<!-- documentation-review: 2026-12-22; classification: roadmap / planning record; current-authority: DOCUMENTATION_INDEX.md -->

@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # A/F — HA Topology and Retention Governance (source-only)
 
 Owner-approved Option A; sole exact parent `5799b8b41cca8b7cd7014574f2464ff489570b5ad4a462ff6badea796fb810c3`. E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` remains separate and unchanged. This is R33 implementation work only. Original 37 slices, 87 unwaived gates, C1–C5, three original owner decisions, all historical obligations and single-actor authorization remain unchanged. Merge HOLD; Production NO-GO.
@@ -12,3 +14,5 @@ Owner-approved Option A; sole exact parent `5799b8b41cca8b7cd7014574f2464ff48957
 ## Qualification boundary
 
 Three new Go regression definitions authored (one topology projection/template test, two local governance/receipt tests); all NOT_RUN. Existing tests remain byte-identical. Only gofmt on changed Go sources, Python AST syntax parsing, archive/manifest/document integrity and independent extraction/repack checks performed. These are not compilation or behavior evidence. 36 PARTIAL / 1 PLANNED / 0 accepted, C1–C5 OPEN, all release flags false. Installer NOT_BUILT, Production NO-GO.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

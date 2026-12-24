@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -100,12 +101,15 @@ type haState struct {
 }
 
 type haEngine struct {
-	mu     sync.Mutex
-	cfg    HAConfig
-	state  haState
-	client *http.Client
-	log    *slog.Logger
-	notify *notifier
+	// Epoch hooks set by the server (nil in tests that build a bare engine).
+	epochOut func() uint64
+	epochIn  func(uint64)
+	mu       sync.Mutex
+	cfg      HAConfig
+	state    haState
+	client   *http.Client
+	log      *slog.Logger
+	notify   *notifier
 
 	peerDispatchMu sync.Mutex
 	syncMu         sync.Mutex
@@ -235,6 +239,9 @@ func (h *haEngine) tick(ctx context.Context) {
 	if !cfg.Enabled {
 		return
 	}
+	if h.epochIn != nil {
+		h.epochIn(0) // adopt a new local claim from the failover tool
+	}
 	peer, ok := h.pingPeer(ctx, cfg)
 	role, state := haObservedRole(cfg.Role, peer, ok)
 	if strings.TrimSpace(cfg.PeerToken) == "" {
@@ -272,6 +279,9 @@ func (h *haEngine) pingPeer(ctx context.Context, cfg HAConfig) (haPeerStatus, bo
 	}
 	req.Header.Set("Authorization", "Bearer "+cfg.PeerToken)
 	req.Header.Set("X-WAF-HA-Sync", "v2")
+	if h.epochOut != nil {
+		req.Header.Set(haEpochHeader, strconv.FormatUint(h.epochOut(), 10))
+	}
 	client := h.client
 	if cfg.PeerTransactions {
 		if !haPeerLaneConfig(cfg) {
@@ -285,6 +295,11 @@ func (h *haEngine) pingPeer(ctx context.Context, cfg HAConfig) (haPeerStatus, bo
 		return peer, false
 	}
 	defer resp.Body.Close()
+	if h.epochIn != nil {
+		if pe, ok := parseHAEpoch(resp.Header.Get(haEpochHeader)); ok && pe > 0 {
+			h.epochIn(pe)
+		}
+	}
 	if resp.StatusCode != http.StatusOK || decodeHAReply(resp.Body, &peer) != nil || !validHADigest(peer.Digest) {
 		return haPeerStatus{}, false
 	}

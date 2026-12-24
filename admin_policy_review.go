@@ -938,7 +938,7 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 	if peerApply {
 		// The existing journal outcome is durable now. Dispatch reacquires the
 		// existing lock to verify it, then performs network work outside Apply.
-		go a.dispatchHAPeer(p.Version)
+		go a.dispatchHAPeerWithRetry(p.Version)
 	}
 	if account {
 		a.accountReviewResponse(w, *p)

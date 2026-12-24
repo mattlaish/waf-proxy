@@ -15,3 +15,5 @@ Normal online review preserves all retained pairs and their site/origin/cookie b
 ## Scope and outstanding obligations
 
 Actual application must authenticate, invalidate/logout sessions and deny reuse across all routes and nodes, including direct backend paths. New WAF checks supplement those decisions only; nonmatch never implies validity. Previously admitted requests/old runtime may complete; no immediate global revocation, distributed state, automatic session enumeration, server-state replay prevention, external trust, expiry-based cleanup or safe-method revocation claim. Backend owner integration, actual reviewed transaction, native restart/rollback, browser/login/logout, HA and privacy/performance qualification OPEN. Two deferred Go methods authored NOT_RUN, gofmt only. No compile or product execution.
+
+<!-- documentation-review: 2026-12-22; classification: current reference; current-authority: DOCUMENTATION_INDEX.md -->

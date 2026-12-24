@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 Convergence A C1 — reviewed local issuer trust management
 
 Sole parent R33 Audit Retention Management SHA-256 `e33adfaafd9eb4bcdef8d254b5e3e28134e016c038705d7bfde382140b84cfb4`. Existing C1/API-5/E02.1 functionality; no new phase, R34 or E04.2 activation. Owner authorized source implementation only. All original obligations and three Owner decisions retained.
@@ -13,3 +15,5 @@ Sole parent R33 Audit Retention Management SHA-256 `e33adfaafd9eb4bcdef8d254b5e3
 ## Boundaries and evidence
 
 Local file authority is trusted root, not proof of real IdP or independent network retrieval. Correct clock, service file permissions, independently approved public keys, nonrollback host state and normal filesystem semantics required. Atomic replacement after descriptor open can race reads; sampled snapshots do not prove continuous file identity. Snapshot provenance, external key rotation/revocation, real IdP/TLS/egress contract, native browser/API, restart/concurrency/fault and actual management acceptance remain OPEN. Cache withdrawal and refresh are volatile, not persistent anti-replay/fencing; retained intent/terminal uncertainty is not automatic recovery. Old pending identity transaction authority is unchanged. No existing remote trust boundary widened; remote management refresh remains refused. No new route, role, network caller, or external IdP created. One deferred Go test method authored NOT_RUN; gofmt only. No compile, formal tests, runtime, real key provisioning, network, service changes, E04.2 or deployment. A–F PARTIAL / IMPLEMENTED_UNTESTED, C1–C5 OPEN, E04.2 PLANNED, 36 PARTIAL / 1 PLANNED / 0 accepted, all 87 inherited gates unwaived, Production NO-GO and release flags false.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

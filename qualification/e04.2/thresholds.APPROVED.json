@@ -1,0 +1,85 @@
+{
+  "format": "waf-e042-thresholds-v1",
+  "status": "APPROVED",
+  "approved": {
+    "by": "owner",
+    "date": "2026-12-22",
+    "scope": "E04.2 drill thresholds and recovery targets in RECOVERY_TARGETS.md, unchanged from the proposal"
+  },
+  "note": "Owner-approved drill limits. Pass each drill object to wafdrill analyze --thresholds on its own. Counts assume wafdrill traffic at its default 50 requests/second; scale loss and reset limits with the rate (a change of rate needs owner re-approval). Approval of thresholds does not approve a campaign: campaign-approval.UNAPPROVED.json still blocks execution.",
+  "drills": {
+    "D1": {
+      "max_interruption_ms": 1000,
+      "max_normal_loss": 0,
+      "max_event_loss": 0,
+      "max_duplicate_events": 0,
+      "max_session_resets": 0,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 0,
+      "max_attack_leaks": 0
+    },
+    "D2": {
+      "max_interruption_ms": 5000,
+      "max_normal_loss": 50,
+      "max_event_loss": 0,
+      "max_duplicate_events": 10,
+      "max_session_resets": 250,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 10,
+      "max_attack_leaks": 0
+    },
+    "D3": {
+      "max_interruption_ms": 10000,
+      "max_normal_loss": 500,
+      "max_event_loss": 0,
+      "max_duplicate_events": 10,
+      "max_session_resets": 500,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 0,
+      "max_attack_leaks": 0
+    },
+    "D4": {
+      "max_interruption_ms": 30000,
+      "max_normal_loss": 1500,
+      "max_event_loss": 0,
+      "max_duplicate_events": 20,
+      "max_session_resets": 1500,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 0,
+      "max_attack_leaks": 0
+    },
+    "D5": {
+      "max_interruption_ms": 1000,
+      "max_normal_loss": 10,
+      "max_event_loss": 0,
+      "max_duplicate_events": 0,
+      "max_session_resets": 100,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 0,
+      "max_attack_leaks": 0
+    },
+    "D6": {
+      "max_interruption_ms": 30000,
+      "max_normal_loss": 1500,
+      "max_event_loss": 0,
+      "max_duplicate_events": 20,
+      "max_session_resets": 1500,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 0,
+      "max_attack_leaks": 0
+    },
+    "D7": {
+      "max_interruption_ms": 1000,
+      "max_normal_loss": 0,
+      "max_event_loss": 0,
+      "max_duplicate_events": 0,
+      "max_session_resets": 0,
+      "max_duplicate_receipts": 0,
+      "max_dual_serving_seconds": 0,
+      "max_attack_leaks": 0
+    }
+  },
+  "restore": {
+    "required_verdict": "RESTORED_EXACT"
+  }
+}

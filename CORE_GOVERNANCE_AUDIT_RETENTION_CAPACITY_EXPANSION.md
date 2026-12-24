@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 Convergence A — bounded non-destructive Audit capacity expansion
 
 Sole parent HA Reviewed Rejoin SHA-256 `f321ebf8651b451eca1ddd9f07abe633687fcdeebd2d14cb6855349aa14d6cbd`. Existing E06.1/E06.2 functionality, not a new phase or R34. Owner approved direct product implementation, not execution of maintenance on a real system.
@@ -14,3 +16,5 @@ Sole parent HA Reviewed Rejoin SHA-256 `f321ebf8651b451eca1ddd9f07abe633687fcdee
 This is one explicit local non-destructive capacity extension, not indefinite audit retention or approved physical disposition. No safe reference-aware sealed-prefix reclaim or external archive/readback/receipt retention policy has been established; full capacity still refuses writes. No live capacity change via WebGUI, dynamic capacity selection, external anchor or immutable ledger. Catalog metadata changes on approved expansion, while prior segment bytes are retained; prior exact source catalog can be reconstructed, not a substitute for an independently preserved predecessor image. Coherent privileged rollback and torn writes remain open. Current root/service startup trust, stable filesystem and correct local storage remain required. Existing restore/retention HOLD checks refuse expansion, without modifying them. Existing degraded Audit startup behavior remains; no assertion of whole-product fail-closed startup. No new deletion or restore authority.
 
 Two deferred Go test methods authored, NOT_RUN, only gofmt. No compile, formal tests, runtime storage operations, browser execution, backup execution, production maintenance, deployment or E04.2. Source packaging checks only. A–F remain PARTIAL / IMPLEMENTED_UNTESTED; all C1–C5 OPEN, E04.2 PLANNED, 36 PARTIAL / 1 PLANNED / 0 accepted. All 87 inherited gates and three Owner decisions retained; Production NO-GO and all release flags false.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

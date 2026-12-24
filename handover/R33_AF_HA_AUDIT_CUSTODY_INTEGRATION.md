@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — HA audit custody integration (2026-12-11 Asia/Taipei)
 
 Sole parent `63b7c7a2f3dd0becb29868a4e598e2efcc1c43e6ea0374dc74bfc7a2934870a5`; independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` unchanged. Owner Option A approved; original 37 slices, 87 gates, three owner decisions, single-actor authority and A–F obligations retained. This is not a new phase or R34. C1–C5 OPEN, E04.1 PARTIAL, E04.2 PLANNED; 36 PARTIAL / 1 PLANNED / 0 accepted. IMPLEMENTED_UNTESTED / Merge HOLD / Production NO-GO. All release flags remain false.
@@ -30,3 +32,5 @@ Real IdP/JWKS, SIEM receipts/dedup, VIP/LB/fencing, native upgrade/restore, fail
 ## Limitations and disposition
 
 Additional live scans, fsync and reservation use may increase lock time and block operations on exhausted capacity, missing/expired/legacy Audit or unreadable storage; no performance or backward compatibility qualification. Existing exact receipt validation can now refuse previously accepted history lacking matching independent evidence. No automatic repair, replay, invented success or external proof. Offline check is read-only and limited to supported captured maintenance paths, not full semantic migration or proof of live predecessor preservation. No claim of whole local source closure. Part02–06 and original outer sums are still unavailable; retain existing cumulative evidence without claiming complete historical revalidation. Merge HOLD and Production NO-GO unchanged.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

@@ -21,7 +21,8 @@ func openSecurityHistoryFile(string) (*os.File, error) {
 	return nil, errors.New("security history requires Linux local storage")
 }
 
-func securityHistoryOwned(os.FileInfo) bool { return false }
+func securityHistoryOwned(os.FileInfo) bool  { return false }
+func fileOwner(os.FileInfo) (int, int, bool) { return 0, 0, false }
 
 func lockExistingEvidence(string) (*os.File, error) {
 	return nil, errors.New("offline evidence admission requires Linux")

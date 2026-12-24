@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # R33 A/F — Site operator lifecycle, API governance and durable recovery integration (source-only)
 
 Sole exact parent `93bc5cfdb7234966f70b056b57b12a28d03fe5f58741577e88b4684343a50800`. E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` verified unchanged; no merge. Owner Option A remains the authority. No new phase, no R34, no new approval, no E04.2. Original 37 slices, 87 gates, C1–C5, three original Owner decisions, single-actor confirmation and all existing obligations retained.
@@ -13,3 +15,5 @@ Sole exact parent `93bc5cfdb7234966f70b056b57b12a28d03fe5f58741577e88b4684343a50
 ## Remaining obligations / honest scope
 
 No changes to HA transaction v1–v6 product sources or E branch. HA site lifecycle including local binding coordination, HA-enabled local account/governance writes, External Admission / Fencing, real peer enrollment/rotation, arbitrary or corrupt/isolated recovery remain OPEN. C1 still requires exact promised Positive/GraphQL/issuer lifecycle and live IdP/keys; C2 actual complete operation catalogue/real HTTP/browser; C3 recovery coverage beyond six markers, retained evidence and ambiguity handling; C4 all promised producer coverage, real backpressure and independent receiver evidence; C5 native semantic restore/upgrade and supported-state matrix. No source closure or release qualification claimed. No scope expansion, no new external trust or deletion. 36 PARTIAL / 1 PLANNED / 0 accepted; all C1–C5 OPEN, all release flags false, Merge HOLD / Production NO-GO. No product test definitions added in this change; all previous test files preserved, NOT_RUN. Only gofmt, Python AST, archive and file/document integrity checks; no compile, product execution, tests, CI, Build, installation, migration, deployment or E04.2.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

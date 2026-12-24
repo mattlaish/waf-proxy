@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — Original obligation convergence (2026-12-11 Asia/Taipei)
 
 Sole parent `3ab132411f9e238212090a83698de7f30e86507c8f7f4d8b32ef1af86a295304`; independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` retained byte-for-byte. Owner Option A remains approved; original 37 slices, 87 gates, three original owner decisions, single-actor authorization and all A–F obligations remain. This is not a new phase or R34. C1–C5 OPEN; E04.1 PARTIAL; E04.2 PLANNED; 36 PARTIAL / 1 PLANNED / 0 accepted. IMPLEMENTED_UNTESTED / Merge HOLD / Production NO-GO. All release flags false.
@@ -27,3 +29,5 @@ Authority read directly from Part01: `00-READ-FIRST.md`, `NEW-CHAT-PROMPT.md`, `
 ## Stop conditions and limits
 
 This delivery does not reach SOURCE_CLOSED for all five criteria, nor full E04.1. No completion asserted from a document, a refusal, a mock, or packaging checks. The new quarantine reservation can refuse explicit deletion while Audit is exhausted/busy; automatic original expiry remains independent. The new operation may hold existing Apply lock longer for Audit fsync; actual contention and compatibility are unverified. A lost response or missing terminal remains uncertain; no new crash recovery authority. There is no new C5/HA runtime modification in this delivery. Independent E source and its obligations remain distinct. Part02–06 and original outer checksums remain physically absent; the available original Part01 and cumulative earlier evidence are retained, not falsely revalidated in full. No automatic merge, release, qualification or new phase is authorized.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

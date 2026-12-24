@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # Convergence A — Policy Lifecycle and State Custody
 
 ## 2026-12-10 — Current authority: Convergence A policy lifecycle (Implementation First)
@@ -20,3 +22,5 @@ Exact sole parent Credential-Policy-Authoring `a2bea211cce93b7006af0242adaa8cd4b
 
 ## Packaging basis
 The current authoritative parent manifest is `E011_CANDIDATE_SOURCE_SHA256SUMS.txt` (765/765 exact payloads) and detached sums 5/5. An incidental check of the inherited historical `release-evidence/SOURCE_MANIFEST.sha256` against current worktree reported 61 absent paths and 115 hash mismatches; it is not the current manifest and is retained byte-identically, not repaired or requalified. No historical evidence closure asserted.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->

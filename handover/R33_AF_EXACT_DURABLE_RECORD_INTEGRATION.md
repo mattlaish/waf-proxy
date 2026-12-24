@@ -1,3 +1,5 @@
+> **Documentation review 2026-12-22:** historical record. Its status lines (counts, NOT_RUN tests, "B–F NOT_STARTED") are dated and are not current truth. Current status: `CONVERGENCE_A_F_EVIDENCE_2026-12-22.md` and `DOCUMENTATION_INDEX.md`. Known stale points: `MARKDOWN_REVIEW_2026-12-22_IMPORTED.md`.
+
 # WAF Enterprise R33 — Exact durable record integration (2026-12-11 Asia/Taipei)
 
 Sole parent `8004332ce8b045bf470279f4f4a225bad70efa0a5d377dae9391cd46c9bfd509`. Independent E sibling `36942ae4390ef7778f6b0cfbde940a7f4684365a70101bbdb06c06cb6e11e064` unchanged. Approved Option A, original C1–C5, 37 Slices, 87 Gates, three Owner decisions, single-actor authority and all A–F obligations retained. C1–C5 OPEN; E04.1 PARTIAL; E04.2 PLANNED_NOT_STARTED; 36 PARTIAL / 1 PLANNED / 0 accepted. IMPLEMENTED_UNTESTED / Merge HOLD / Production NO-GO; scope_complete=false, full_regression_green=false, release_eligible=false, installation_approved=false. No R34 or new stage.
@@ -17,3 +19,5 @@ This is one coherent durability confirmation integration across existing writers
 ## Deferred product verification — NOT_RUN
 
 Normal and error append/readback, unexpected bytes/short read/inode replacement, append after rotation, original legacy audit tail separator, exact admission refusal/uncertainty, review exclusive write/receipt digest, retained interrupted records, typed HA callers, retention pending/terminal state and existing recovery paths, real storage/crash/native performance and all inherited gates. No product tests, CI, build, compilation, product execution, deployment, merge or E04.2. gofmt and archive integrity only. Existing tests and CI preserved byte-for-byte. Original ledger unchanged.
+
+<!-- documentation-review: 2026-12-22; classification: historical evidence; current-authority: DOCUMENTATION_INDEX.md -->
