@@ -221,6 +221,7 @@ func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adm
 		}
 	}
 	as.audit.sink = s.syslog.forwardAudit // fan audit entries out to syslog
+	as.audit.node = s.nodeLabel
 	auditPath := strings.TrimSpace(os.Getenv("WAF_ADMIN_AUDIT_FILE"))
 	if auditPath == "" && s.configPath != "" {
 		auditPath = filepath.Join(filepath.Dir(s.configPath), "admin-audit.jsonl")
@@ -494,6 +495,7 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/ha/sync", a.authRole(roleOperator, a.handleHASync))
 	mux.HandleFunc("PUT /api/ha/peer-config", a.haPeerAuth(a.handleHAPeerConfig))
 	mux.HandleFunc("GET /api/ha/peer-status", a.haPeerAuth(a.handleHAPeerStatus))
+	mux.HandleFunc("GET /api/ha/peer-store", a.haPeerAuth(a.handleHAPeerStore))
 	mux.HandleFunc("GET /api/pagepolicy", a.auth(a.handlePagePolicies))
 	mux.HandleFunc("GET /api/forms", a.auth(a.handleDiscoveredForms))
 	mux.HandleFunc("GET /api/security/contracts", a.auth(a.contractReadFence(a.handleContracts)))

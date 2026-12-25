@@ -119,6 +119,7 @@ type notification struct {
 	SIEM                *siemExportEvent     `json:"-"`
 	Action              string               `json:"action,omitempty"` // e.g. "apply_exclusion"
 	Payload             map[string]any       `json:"payload,omitempty"`
+	Node                string               `json:"node,omitempty"` // HA node that raised the alert
 }
 
 type webhookJob struct {
@@ -153,13 +154,14 @@ type notifier struct {
 	attackOn                  atomic.Bool // fast path: skip the notifier lock when attack alerts are off
 
 	// dedupe map + optional external sink (e.g. syslog)
-	dedupe          map[string]time.Time
-	sink            func(eventID, level, kind, title, body string, ctx *notificationContext)
-	durableMode     bool
-	outbox          *notificationOutbox
-	outboxOpenError string
-	ingressMu       sync.Mutex
-	ingressClosed   bool
+	dedupe            map[string]time.Time
+	sink              func(eventID, level, kind, title, body string, ctx *notificationContext)
+	node              func() string // HA node ID for alerts; set once at startup
+	durableMode       bool
+	outbox            *notificationOutbox
+	outboxOpenError   string
+	ingressMu         sync.Mutex
+	ingressClosed     bool
 	outboxStop        chan struct{}
 	outboxDone        chan struct{}
 	outboxShutdownErr error // published before outboxDone closes
@@ -367,7 +369,7 @@ func (n *notifier) deliverOutbox(now time.Time) {
 	if !current {
 		return
 	}
-	item := notification{EventID: r.EventID, Time: r.Time, Kind: r.Kind, Level: r.Level, Title: r.Title, Body: r.Body, SIEM: r.SIEM}
+	item := notification{EventID: r.EventID, Time: r.Time, Kind: r.Kind, Level: r.Level, Title: r.Title, Body: r.Body, SIEM: r.SIEM, Node: r.Node}
 	var receipt *siemReceipt
 	var retry bool
 	if cfg.WebhookKind == "siem" && r.SIEM == nil {
@@ -544,6 +546,7 @@ func (n *notifier) pushContextBound(kind, level, title, body, dedupeKey, action 
 		Context:          ctx,
 		WebhookAdmission: admissionNotConfigured,
 		HistoryAdmission: admissionNotApplicable,
+		Node:             callNode(n.node),
 	}
 	if n.cfg.WebhookURL != "" {
 		item.WebhookAdmission = admissionPending
@@ -651,6 +654,9 @@ func (n *notifier) sendWebhookWithReceipt(url, kind string, item notification, p
 	}
 	var payload any
 	text := "[" + item.Level + "] " + item.Title + " — " + item.Body
+	if item.Node != "" {
+		text += "\nNode: " + item.Node
+	}
 	if kind == "siem" {
 		if item.SIEM == nil {
 			// Test/isolated notifier path. Durable production jobs carry the
@@ -668,6 +674,9 @@ func (n *notifier) sendWebhookWithReceipt(url, kind string, item notification, p
 		payload = map[string]any{
 			"level": item.Level, "kind": item.Kind, "title": item.Title,
 			"body": item.Body, "time": item.Time, "event_id": item.EventID,
+		}
+		if item.Node != "" {
+			payload.(map[string]any)["node"] = item.Node
 		}
 	}
 	b, err := json.Marshal(payload)

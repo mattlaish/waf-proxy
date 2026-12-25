@@ -46,13 +46,16 @@ type apiOperation struct {
 }
 
 type apiOperationStore struct {
-	saveMu  sync.Mutex // serializes capture through publication of the existing snapshot
-	mu      sync.RWMutex
-	ops     map[string]*apiOperation // ID -> operation
-	cap     int
-	pending              *observationStorePending // under saveMu; pending disk image must not be overwritten
-	runtimeMismatchFence bool                     // under saveMu; reconciled disk phase differs from runtime
-	settledObservationSHA string                 // under saveMu; exact last loaded or confirmed settled file bytes
+	saveMu                sync.Mutex // serializes capture through publication of the existing snapshot
+	mu                    sync.RWMutex
+	ops                   map[string]*apiOperation // ID -> operation
+	cap                   int
+	pending               *observationStorePending // under saveMu; pending disk image must not be overwritten
+	runtimeMismatchFence  bool                     // under saveMu; reconciled disk phase differs from runtime
+	settledObservationSHA string                   // under saveMu; exact last loaded or confirmed settled file bytes
+	// held: HA-synced decisions for operations this node has not observed
+	// yet (under mu). Applied when the operation first appears.
+	held map[string]haOpDecision
 }
 
 func newAPIOperationStore() *apiOperationStore {
@@ -200,6 +203,10 @@ func (s *apiOperationStore) note(site, host, method, path, contentType, authSche
 			AuthObserved:   map[string]int64{},
 			PathParameters: inferPathParameters(path, normalized),
 			FirstSeen:      now,
+		}
+		if d, ok := s.held[id]; ok {
+			applyOpDecision(op, d) // held until seen (HA step 3)
+			delete(s.held, id)
 		}
 		s.ops[id] = op
 	}

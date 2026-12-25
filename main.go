@@ -3078,6 +3078,8 @@ func main() {
 	}
 	s.securityHistory = history
 	notifier.securityHistory = history
+	notifier.node = s.nodeLabel // before any background notifier work starts
+	s.syslog.node = s.nodeLabel
 	notifier.startIncidentRecovery(filepath.Join(filepath.Dir(outboxPath), "active-incidents"))
 	notifier.sink = s.syslog.forwardNotify // fan notifications out to syslog
 	s.objectRelationships.locators = s.objectLocators
@@ -3088,6 +3090,10 @@ func main() {
 	// ── persisted discovery/API intelligence: restore before traffic mutates it ──
 	if err := s.maps.load(*configPath); err != nil {
 		log.Error("could not load saved site map")
+		os.Exit(1)
+	}
+	if err := s.apiOps.loadHeld(*configPath); err != nil {
+		log.Error("held HA operation decisions unreadable", "err", err)
 		os.Exit(1)
 	}
 	if err := s.apiOps.load(*configPath); err != nil {
@@ -3277,6 +3283,14 @@ func main() {
 	s.ha.epochIn = func(e uint64) {
 		if _, err := s.haReconcileRole(e); err != nil {
 			s.log.Error("HA epoch reconcile failed", "err", err)
+		}
+	}
+	// Standby pulls the active node's API authoring settings (step 2).
+	s.ha.storeSync = func(ctx context.Context) {
+		if changed, err := admin.haSyncStores(ctx); err != nil {
+			s.log.Warn("HA store sync incomplete", "err", err)
+		} else if len(changed) != 0 {
+			s.log.Info("HA store settings synced from active node", "stores", changed)
 		}
 	}
 	go s.ha.run(ctx)       // peer health polling + role computation

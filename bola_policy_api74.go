@@ -724,7 +724,7 @@ func (a *adminServer) runBOLAPolicyMutation(w http.ResponseWriter, r *http.Reque
 	actor := policyReviewActor(who(r))
 	referencesCurrent := func() bool { return true }
 	authorize := func() bool {
-		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleReviewer) && policyReviewActor(who(r)) == actor && a.coreReviewStoreReady() && referencesCurrent()
+		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleReviewer) && policyReviewActor(who(r)) == actor && a.coreStoreReady("bola_decisions") && referencesCurrent()
 	}
 	if !authorize() {
 		http.Error(w, "policy management unavailable", 503)

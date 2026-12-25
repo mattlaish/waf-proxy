@@ -85,8 +85,8 @@ if ! command -v go >/dev/null 2>&1; then
   [[ "$mode" == "required" ]] && exit 1 || exit 3
 fi
 gov=$(GOTOOLCHAIN=local go version 2>/dev/null | awk '{print $3}' | sed 's/^go//' || true)
-if [[ "$gov" != "1.26.9" ]]; then
-  write_evidence BLOCKED "Pinned Go 1.26.9 required by project; local toolchain is ${gov:-unknown}" "$govuln_version"
+if [[ "$gov" != "1.26.12" ]]; then
+  write_evidence BLOCKED "Pinned Go 1.26.12 required by project; local toolchain is ${gov:-unknown}" "$govuln_version"
   [[ "$mode" == "required" ]] && exit 1 || exit 3
 fi
 

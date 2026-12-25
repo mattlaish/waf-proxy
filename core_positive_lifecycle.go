@@ -222,7 +222,7 @@ func (a *adminServer) handleCorePositiveLifecycle(w http.ResponseWriter, r *http
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, roleAdmin) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, roleAdmin) || !a.coreStoreReady("positive_schema") {
 		http.Error(w, "authority unavailable", 503)
 		return
 	}

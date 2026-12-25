@@ -42,7 +42,7 @@ test('Facility zero is retained in the actual saved draft payload',async()=>{
 
 test('delivery test confirms active target and generation despite pending form edits',async()=>{
  const s=await session();let sent=false;const requests=[];try{
-  await s.page.route('**/api/status',route=>route.fulfill({json:{sites:[],syslog_delivery:{enabled:true,state:sent?'last_send_succeeded':'unverified',config_generation:7,config_token:'node-test:7',target:'tls://active.example:6514',sent:sent?1:0}}}));
+  await s.page.route('**/api/status',route=>route.fulfill({json:{sites:[],syslog_delivery:{counter_scope:'process_lifetime_transport_only',enabled:true,state:sent?'last_send_succeeded':'unverified',config_generation:7,config_token:'node-test:7',target:'tls://active.example:6514',sent:sent?1:0}}}));
   await s.page.route('**/api/syslog/test',route=>{requests.push(route.request().postDataJSON());sent=true;return route.fulfill({json:{ok:true,source:'active',receipt_verified:false}});});
   await tab(s.page,'setup');await s.page.locator('#sl_host').fill('pending.example');await s.page.locator('#sl_test').click();await s.page.locator('#ux_dialog:not([hidden])').waitFor();assert.match(await s.page.locator('#ux_dialog_body').innerText(),/active.example:6514/);assert.match(await s.page.locator('#ux_dialog_body').innerText(),/not active/);await choice(s.page,'cancel');assert.equal(requests.length,0);
   await s.page.locator('#sl_test').click();await choice(s.page,'test');await s.page.locator('#sl_delivery').filter({hasText:'Last send succeeded'}).waitFor();assert.deepEqual(requests,[{expected_generation:7,expected_token:'node-test:7'}]);assert.equal(await s.page.locator('#sl_host').inputValue(),'pending.example');assert.equal(writes(s.calls).some(c=>c.path==='/api/config'),false);assert.deepEqual(s.errors,[]);
@@ -118,10 +118,10 @@ test('security settings save explicit webhook exceptions and attack thresholds a
 test('delivery observations expose losses and never equate enabled with verified', async () => {
   const s=await session();
   try {
-    await s.page.route('**/api/status',route=>route.fulfill({json:{sites:[],webhook_delivery:{state:'unverified',enabled:true},syslog_delivery:{state:'degraded',enabled:true,failures:2,dropped:4,last_success:'2026-11-19T00:00:00Z'}}}));
+    await s.page.route('**/api/status',route=>route.fulfill({json:{sites:[],webhook_delivery:{state:'unverified',enabled:true},syslog_delivery:{counter_scope:'process_lifetime_transport_only',state:'degraded',enabled:true,failures:2,dropped:4,last_success:'2026-11-19T00:00:00Z'}}}));
     await tab(s.page,'setup');
     await s.page.locator('#nt_delivery').filter({hasText:'Not verified'}).waitFor();
-    await s.page.locator('#sl_delivery').filter({hasText:'failures 2 · dropped 4'}).waitFor();
+    await s.page.locator('#sl_delivery').filter({hasText:'failures: 2 · dropped: 4'}).waitFor();
     assert.deepEqual(s.errors,[]);
   } finally {await s.close();}
 });
@@ -154,7 +154,7 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
     if (path === '/theme.css') return send(theme, 200, 'text/css');
     if (holds[path]) await holds[path];
     if (failures[path]) return send({ error: 'fixture unavailable' }, failures[path]);
-    if (path === '/api/whoami') return send({ user: 'operator', role, auth_method:'oidc_mfa',scope:'global',scope_policy_required:true,can_edit_config: ['admin', 'operator'].includes(role), can_review: role !== 'viewer', can_manage_users: role === 'admin' });
+    if (path === '/api/whoami') return send({ user: 'operator', role, auth_method:'oidc_mfa',scope:'global',scope_policy_required:true,can_edit_config: ['admin', 'operator'].includes(role), can_review: role !== 'viewer', can_manage_users: role === 'admin', policy_review_admitted: ['admin','operator'].includes(role), policy_review_actor: 'operator' });
     if (path.startsWith('/api/config')) {
       if (method === 'DELETE') {
         if (role !== 'admin' && role !== 'operator') return send({ error: 'forbidden' }, 403);
@@ -206,6 +206,9 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
     if(path==='/api/pagepolicy/upsert'||path==='/api/pagepolicy/delete')return send({error:'legacy mutation blocked'},403);
     return send([]);
   });
+  // The console asks for a native confirmation before applying an exact
+  // pending policy version; the operator in these workflows confirms it.
+  page.on('dialog', d => d.accept());
   await page.goto('http://waf-console.test/');
   await page.locator('#ux_change_state').filter({ hasText: 'matches active settings' }).waitFor();
   return { page, context, calls, errors, active, failures, close: () => context.close() };

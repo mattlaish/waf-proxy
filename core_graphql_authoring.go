@@ -408,7 +408,7 @@ func (a *adminServer) handleReviewedGraphQL(w http.ResponseWriter, r *http.Reque
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, role) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, role) || !a.coreStoreReady("graphql") {
 		http.Error(w, "authoring unavailable", 503)
 		return
 	}
@@ -554,7 +554,7 @@ func (a *adminServer) handleGraphQLAuthoringRecovery(w http.ResponseWriter, r *h
 		return
 	}
 	v := s.coreSnapshotLocked()
-	if !a.coreReviewStoreReady() || p == nil || p.IntentID != q.IntentID || validateCoreGraphQLPending(v) != nil {
+	if !a.coreStoreReady("graphql") || p == nil || p.IntentID != q.IntentID || validateCoreGraphQLPending(v) != nil {
 		http.Error(w, "recovery refused", 503)
 		return
 	}
@@ -581,7 +581,7 @@ func (a *adminServer) handleGraphQLAuthoringRecovery(w http.ResponseWriter, r *h
 		return
 	}
 	authorize := func() bool {
-		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreReviewStoreReady() && r.Context().Err() == nil
+		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreStoreReady("graphql") && r.Context().Err() == nil
 	}
 	alreadyClean, e := a.recoverCoreMarker(r.Context(), policyReviewActor(who(r)), p.Actor, p.IntentID, coreGraphQLAction, p.intentDetail(), p.terminalDetail(), p.Phase, p.BaseSHA, p.ResultSHA, q.AcceptPrepared, q.AcceptPublished, observe, authorize)
 	if e != nil || !authorize() {

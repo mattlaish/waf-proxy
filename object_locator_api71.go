@@ -914,7 +914,7 @@ func (a *adminServer) handleObjectLocatorOverrideUpsert(w http.ResponseWriter, r
 		http.Error(w, "only new INCLUDE for a non-sensitive identifier field is available", http.StatusUnprocessableEntity)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "object_locator_overrides", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		// Same source-lock ordering as the existing BOLA policy transaction.
 		ops := a.srv.apiOps
 		if ops == nil || !ops.saveMu.TryLock() {
@@ -951,7 +951,7 @@ func (a *adminServer) handleObjectLocatorOverrideDelete(w http.ResponseWriter, r
 		http.Error(w, "invalid override selector", 400)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "object_locator_overrides", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		if a.srv.objectLocators == nil {
 			return nil, errInvestigationConflict
 		}

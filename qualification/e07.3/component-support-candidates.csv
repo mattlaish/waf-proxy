@@ -1,5 +1,5 @@
 component,source_declared_identity,source_reference,support_status,qualification_status,approved_support_end_utc,approval_ref,remaining
-Go,1.26.0 directive / go1.26.9 toolchain,go.mod; .github/workflows/ci.yml,CANDIDATE_NOT_APPROVED,NOT_RUN,,,actual toolchain/build and upstream status
+Go,1.26.0 directive / go1.26.12 toolchain,go.mod; .github/workflows/ci.yml,CANDIDATE_NOT_APPROVED,NOT_RUN,,,actual toolchain/build and upstream status
 Coraza,v3.8.1,go.mod,CANDIDATE_NOT_APPROVED,NOT_RUN,,,actual build/module and vulnerabilities
 Go dependency closure,exact go.mod + go.sum,go.mod; go.sum,CANDIDATE_NOT_APPROVED,NOT_RUN,,,complete dependency inventory/SCA
 OWASP CRS,UNPINNED_SITE_ARTIFACT,packaging/deb/CRS-PROVISIONING.md; packaging/rpm/CRS-PROVISIONING.md,CANDIDATE_NOT_APPROVED,NOT_RUN,,,exact version/tree digest/CRS review and replay

@@ -133,7 +133,7 @@ func (a *adminServer) handleReviewedIssuerStage(w http.ResponseWriter, r *http.R
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, roleAdmin) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, roleAdmin) || !a.coreStoreReady("identity") {
 		http.Error(w, "authority unavailable", 503)
 		return
 	}
@@ -217,7 +217,7 @@ func (a *adminServer) handleReviewedIssuerStage(w http.ResponseWriter, r *http.R
 	}
 	p := coreIdentityPending{Kind: "identity_issuer_stage", Phase: "prepared", Actor: policyReviewActor(who(r)), BaseSHA: coreIdentityStateDigest(base), InputSHA: input, ResultSHA: coreIdentityStateDigest(next), Endpoint: subject, Binding: binding}
 	authorize := func() bool {
-		if !a.apiGovernanceIdentity(r, roleAdmin) || r.Context().Err() != nil || !a.coreReviewStoreReady() {
+		if !a.apiGovernanceIdentity(r, roleAdmin) || r.Context().Err() != nil || !a.coreStoreReady("identity") {
 			return false
 		}
 		if !q.Activate && !q.ReplaceLocal {

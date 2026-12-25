@@ -42,7 +42,7 @@ def summarize(raw):
             if config is not None or messages != 1:
                 raise ValueError('unexpected scan configuration')
             config = body
-            if body.get('scanner_name') != 'govulncheck' or body.get('scan_level') != 'symbol' or body.get('scan_mode') != 'source' or body.get('go_version') != 'go1.26.9':
+            if body.get('scanner_name') != 'govulncheck' or body.get('scan_level') != 'symbol' or body.get('scan_mode') != 'source' or body.get('go_version') != 'go1.26.12':
                 raise ValueError('unsupported scanner configuration')
         elif config is None:
             raise ValueError('missing scan configuration')
@@ -56,7 +56,7 @@ def summarize(raw):
                 called.add(ident)
             else:
                 other.add(ident)
-        elif tag not in ('progress', 'osv', 'sbom'):
+        elif tag not in ('progress', 'osv', 'sbom', 'SBOM'):  # govulncheck v1.9.0 emits SBOM
             raise ValueError('unsupported scan message')
     if config is None:
         raise ValueError('missing scan configuration')

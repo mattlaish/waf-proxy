@@ -39,7 +39,7 @@ func (a *adminServer) handleAPIOperationIgnore(w http.ResponseWriter, r *http.Re
 		http.Error(w, "only explicit restoration of learning is currently supported", 403)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "api_operations", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		return a.srv.apiOps.commitManagement(a.srv.configPath, "ignore", id, actor, nil, func(cp *apiOperationStore) (apiOperation, error) {
 			prior, exists := cp.get(id)
 			if !exists || !prior.Ignored {
@@ -71,7 +71,7 @@ func (a *adminServer) handleAPIOperationReclassify(w http.ResponseWriter, r *htt
 		http.Error(w, "invalid operation selector", 400)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "api_operations", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		return a.srv.apiOps.commitManagement(a.srv.configPath, "reclassify", id, actor, func() (func(), bool) { return a.holdOperationReferences(id) }, func(cp *apiOperationStore) (apiOperation, error) {
 			return cp.reclassify(id, req.NormalizedPath, req.Classification)
 		}, audit, authorize)
@@ -104,7 +104,7 @@ func (a *adminServer) handleSchemaReview(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "forbidden", 403)
 		return
 	}
-	if !a.coreReviewStoreReady() {
+	if !a.coreStoreReady("schema_reviews") {
 		http.Error(w, "schema review unavailable", 503)
 		return
 	}

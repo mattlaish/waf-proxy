@@ -33,6 +33,7 @@ type siemExportEvent struct {
 	Site       string    `json:"site,omitempty"`
 	IncidentID string    `json:"incident_id,omitempty"`
 	Action     string    `json:"action,omitempty"`
+	Node       string    `json:"node,omitempty"`
 }
 type siemReceipt struct {
 	Schema        string `json:"schema"`
@@ -59,6 +60,9 @@ func validateSIEMDestination(raw string, p NotifyConfig) error {
 }
 func siemEventFor(item notification, at time.Time) siemExportEvent {
 	e := siemExportEvent{Schema: siemExportSchema, EventID: item.EventID, OccurredAt: at.UTC(), Kind: "other", Level: "unknown"}
+	if validNodeLabel(item.Node) {
+		e.Node = item.Node
+	}
 	switch item.Kind {
 	case notifyAttack, notifySuggestion, notifyAIBlock, notifyMemberDown, notifySync, notifyPeer, notifyInfo, "test":
 		e.Kind = item.Kind
@@ -79,7 +83,7 @@ func siemEventFor(item notification, at time.Time) siemExportEvent {
 	return e
 }
 func (e siemExportEvent) valid() bool {
-	if e.Schema != siemExportSchema || !validDeliveryEventID(e.EventID) || e.OccurredAt.IsZero() || e.Site != auditSearchLabel(e.Site) {
+	if e.Schema != siemExportSchema || !validDeliveryEventID(e.EventID) || e.OccurredAt.IsZero() || e.Site != auditSearchLabel(e.Site) || (e.Node != "" && !validNodeLabel(e.Node)) {
 		return false
 	}
 	switch e.Kind {
