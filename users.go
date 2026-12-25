@@ -370,6 +370,7 @@ type auditEntry struct {
 	Detail    string `json:"detail"`
 	Durable   bool   `json:"durable"`
 	Truncated bool   `json:"truncated,omitempty"`
+	Node      string `json:"node,omitempty"` // HA node that wrote the record
 }
 
 type auditLog struct {
@@ -377,6 +378,7 @@ type auditLog struct {
 	recs                 []auditEntry
 	cap                  int
 	sink                 func(eventID, user, action, detail string)
+	node                 func() string // HA node ID for records; set once at startup
 	persistMu            sync.Mutex
 	persistPath          string
 	persistLock          *os.File
@@ -644,7 +646,7 @@ func (a *auditLog) addCapacityEntry(user, action, detail, id string, idErr error
 		idErr = errors.New("invalid internal audit event identity")
 	}
 	now := time.Now()
-	entry := auditEntry{EventID: id, CreatedAt: now.UTC().Format(time.RFC3339Nano), Time: now.Format("2006-01-02 15:04:05"), User: user, Action: action, Detail: detail}
+	entry := auditEntry{EventID: id, CreatedAt: now.UTC().Format(time.RFC3339Nano), Time: now.Format("2006-01-02 15:04:05"), User: user, Action: action, Detail: detail, Node: callNode(a.node)}
 	// Bound the ring, local record and syslog projection. Preserve event identity.
 	for _, field := range []*string{&entry.User, &entry.Action, &entry.Detail} {
 		if len(*field) > 8192 {

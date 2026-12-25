@@ -102,6 +102,10 @@ jobs:
         if: success() || failure()
         run: python3 ./tools/tests/test-api12-source.py
 
+      - name: HA node identity source gate
+        if: success() || failure()
+        run: python3 ./tools/tests/test-node-identity-source.py
+
       - name: API-3 OpenAPI source gate
         if: success() || failure()
         run: python3 ./tools/tests/test-api3-source.py

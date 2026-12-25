@@ -1,6 +1,6 @@
 # HA active/standby configuration replication — design (2026-12-23)
 
-Status: steps 1, 2 and 3 implemented and tested (2026-12-25 for steps 2 and 3).
+Status: steps 1, 2 and 3 and node IDs on audit and alerts implemented and tested (2026-12-25).
 
 ## Owner decisions
 
@@ -75,9 +75,16 @@ Authoring for endpoint decisions, contracts and schema review (and their recover
 
 Tests: `TestHAStoreSyncOperationDecisions` (ignore and reclassify reach seen endpoints; an unseen endpoint's decision is held across a restart and applied on first sight; a withdrawn decision is reset; a forged decision is refused), `TestHAStoreSyncContractsRematchLocally` (the standby matches one of two endpoints because it has seen only one; a contract the standby matched nothing for still converges), `TestHAStoreSyncSchemaReviews` (same-shape approval applies, a different shape is held and applied once learned, a withdrawal returns the candidate). Breaking the held apply, the withdrawal reset, the standby's match-site record or the shape check each makes a test fail.
 
-## Audit and alerts
+## Audit and alerts (implemented 2026-12-25)
 
-No replication. Add the node ID to audit and alert records so a merged SIEM view shows the source node.
+No replication. On an HA node, each record now carries the node's `ha.node_id` as `node`:
+
+- admin audit records (persisted file, in-memory list and the syslog `AUDIT` line);
+- alerts: the notification, its outbox record, the generic webhook JSON (`node`), the Slack text (`Node: ...`), the SIEM export event (`node`) and the syslog `NOTIFY` line (also in metadata-only mode; a node ID is not personal data).
+
+A standalone node adds nothing, so its records are byte-identical to before. The ID is added only when it is a plain label (letters, digits, `-`, `_`, `.`, at most 64 characters). Rollback note: an older binary reads the alert outbox strictly, so on an HA node it would refuse outbox records that carry `node`; drain the outbox before rolling an HA node back to a build from before this change.
+
+Tests: `TestNodeIDOnAuditAndAlerts` (two real nodes, each audit record names its own node; notification, outbox record and SIEM event carry it; an invalid label is refused; syslog line), `TestNodeIDAbsentStandalone`. Source gate `tools/tests/test-node-identity-source.py` (in CI) checks the production wiring.
 
 ## Not in scope
 

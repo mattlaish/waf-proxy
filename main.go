@@ -3078,6 +3078,8 @@ func main() {
 	}
 	s.securityHistory = history
 	notifier.securityHistory = history
+	notifier.node = s.nodeLabel // before any background notifier work starts
+	s.syslog.node = s.nodeLabel
 	notifier.startIncidentRecovery(filepath.Join(filepath.Dir(outboxPath), "active-incidents"))
 	notifier.sink = s.syslog.forwardNotify // fan notifications out to syslog
 	s.objectRelationships.locators = s.objectLocators

@@ -108,6 +108,7 @@ type syslogQueuedLine struct {
 }
 
 type syslogEngine struct {
+	node func() string // HA node ID for audit and alert lines; set once at startup
 	mu   sync.Mutex
 	cfg  atomic.Pointer[SyslogConfig]
 	log  *slog.Logger
@@ -119,16 +120,16 @@ type syslogEngine struct {
 	auditEnabled  atomic.Bool
 	notifyEnabled atomic.Bool
 
-	queue    chan syslogQueuedLine
-	conn     net.Conn
-	running  int32
-	cancel   chan struct{}
-	done     chan struct{}
-	ingress  sync.RWMutex // short admission/closure boundary; never holds network I/O
-	closing  atomic.Bool
+	queue             chan syslogQueuedLine
+	conn              net.Conn
+	running           int32
+	cancel            chan struct{}
+	done              chan struct{}
+	ingress           sync.RWMutex // short admission/closure boundary; never holds network I/O
+	closing           atomic.Bool
 	shutdownDiscarded atomic.Uint64
-	dropped  uint64
-	delivery deliveryHealth
+	dropped           uint64
+	delivery          deliveryHealth
 
 	// Reconnect backoff while the SIEM is unreachable (guarded by mu): lines
 	// are dropped without dialling until retryAt, and the outage is logged once.
@@ -146,7 +147,7 @@ func newSyslogEngine(log *slog.Logger) *syslogEngine {
 		host:   h,
 		queue:  make(chan syslogQueuedLine, 4096),
 		cancel: make(chan struct{}),
-		done: make(chan struct{}),
+		done:   make(chan struct{}),
 	}
 	e.storeConfig(defaultSyslogConfig())
 	return e
@@ -274,6 +275,7 @@ func (s *syslogEngine) deliver(line string) {
 	}
 	s.deliverQueued(syslogQueuedLine{line, cfg})
 }
+
 // Stop accepts no new queued lines, makes no shutdown delivery attempts,
 // and distinguishes deliberately discarded volatile work from a receipt.
 // An already in-flight dial/write may complete or fail before the worker joins.
@@ -622,10 +624,10 @@ func (s *syslogEngine) forwardAudit(eventID, user, action, detail string) {
 		return
 	}
 	if cfg.MetadataOnly {
-		s.emitWithConfig(cfg, sylNotice, "AUDIT", kv("event", "audit", "event_id", maskedSyslogID(eventID)))
+		s.emitWithConfig(cfg, sylNotice, "AUDIT", kv(s.withNode("event", "audit", "event_id", maskedSyslogID(eventID))...))
 		return
 	}
-	s.emitWithConfig(cfg, sylNotice, "AUDIT", kv("event", "audit", "event_id", eventID, "user", user, "action", action, "detail", detail))
+	s.emitWithConfig(cfg, sylNotice, "AUDIT", kv(s.withNode("event", "audit", "event_id", eventID, "user", user, "action", action, "detail", detail)...))
 }
 
 func (s *syslogEngine) forwardHSMAudit(e hsm.AuditEvent) {
@@ -677,11 +679,11 @@ func (s *syslogEngine) forwardNotify(eventID, level, kind, title, body string, c
 		if kind == notifyAttack && ctx != nil {
 			pairs = append(pairs, "site", maskedSyslogSite(ctx.Site), "incident_id", maskedSyslogID(ctx.IncidentID))
 		}
-		s.emitWithConfig(cfg, sev, "NOTIFY", kv(pairs...))
+		s.emitWithConfig(cfg, sev, "NOTIFY", kv(s.withNode(pairs...)...))
 		return
 	}
 	pairs := []string{"event", "notify", "event_id", eventID, "kind", kind, "title", title, "detail", body}
-	s.emitWithConfig(cfg, sev, "NOTIFY", kv(append(pairs, syslogIncidentCorrelation(kind, ctx)...)...))
+	s.emitWithConfig(cfg, sev, "NOTIFY", kv(s.withNode(append(pairs, syslogIncidentCorrelation(kind, ctx)...)...)...))
 }
 
 // test sends a single message immediately (synchronously) to validate config.
@@ -765,4 +767,12 @@ func maskedSyslogID(id string) string {
 		return id
 	}
 	return ""
+}
+
+// withNode adds the HA node ID to an audit or alert line when one is set.
+func (s *syslogEngine) withNode(pairs ...string) []string {
+	if id := callNode(s.node); id != "" {
+		return append(pairs, "node", id)
+	}
+	return pairs
 }

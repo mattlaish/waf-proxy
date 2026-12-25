@@ -58,6 +58,7 @@ type outboxRecord struct {
 	Attempts          uint64           `json:"attempts"`
 	SIEM              *siemExportEvent `json:"siem,omitempty"`
 	LastAttemptReason string           `json:"last_attempt_reason,omitempty"`
+	Node              string           `json:"node,omitempty"`
 }
 type outboxOutcome struct {
 	EventID    string       `json:"event_id"`
@@ -320,6 +321,7 @@ func validateOutboxState(s outboxState) error {
 	}
 	return nil
 }
+
 // Common persisted-state admission for the live Store and the existing
 // offline verifiers. The pure format decoder remains compatible; an image
 // with contradictory counters or scheduling cannot become an admitted queue.
@@ -741,7 +743,10 @@ func (o *notificationOutbox) finish() error {
 	return errors.Join(err, o.lock.Close())
 }
 func outboxRecordFor(job webhookJob, now time.Time) (outboxRecord, error) {
-	r := outboxRecord{EventID: job.item.EventID, Created: now.UTC(), Next: now.UTC(), Policy: webhookPolicyDigest(job.policy), Level: job.item.Level, Kind: job.item.Kind, Title: job.item.Title, Body: job.item.Body, Time: job.item.Time}
+	r := outboxRecord{EventID: job.item.EventID, Created: now.UTC(), Next: now.UTC(), Policy: webhookPolicyDigest(job.policy), Level: job.item.Level, Kind: job.item.Kind, Title: job.item.Title, Body: job.item.Body, Time: job.item.Time, Node: job.item.Node}
+	if r.Node != "" && !validNodeLabel(r.Node) {
+		return outboxRecord{}, errors.New("invalid outbox node")
+	}
 	if job.policy.WebhookKind == "siem" {
 		e := job.item.SIEM
 		if e == nil {

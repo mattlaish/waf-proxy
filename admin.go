@@ -221,6 +221,7 @@ func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adm
 		}
 	}
 	as.audit.sink = s.syslog.forwardAudit // fan audit entries out to syslog
+	as.audit.node = s.nodeLabel
 	auditPath := strings.TrimSpace(os.Getenv("WAF_ADMIN_AUDIT_FILE"))
 	if auditPath == "" && s.configPath != "" {
 		auditPath = filepath.Join(filepath.Dir(s.configPath), "admin-audit.jsonl")
