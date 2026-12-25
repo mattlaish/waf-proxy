@@ -13,7 +13,7 @@ import subprocess
 
 from source_manifest import manifest_digest, sha256_file
 
-PINNED_GO = 'go1.26.9'
+PINNED_GO = 'go1.26.12'
 CHECKS = {
     'tidy': (['go', 'mod', 'tidy', '-diff'], '0'),
     'build': (['go', 'build', './...'], '0'),

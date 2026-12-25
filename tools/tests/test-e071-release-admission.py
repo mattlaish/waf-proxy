@@ -56,7 +56,7 @@ class ReleaseAdmission(unittest.TestCase):
             json_obj(b'{"x":1,"x":2}')
 
     def test_scan_symbol_vs_package(self):
-        config = json.dumps({'config': {'scanner_name': 'govulncheck', 'scan_level': 'symbol', 'scan_mode': 'source', 'go_version': 'go1.26.9'}})
+        config = json.dumps({'config': {'scanner_name': 'govulncheck', 'scan_level': 'symbol', 'scan_mode': 'source', 'go_version': 'go1.26.12'}})
         package = json.dumps({'finding': {'osv': 'GO-EXAMPLE-1', 'trace': [{'module': 'example.org/m', 'package': 'example.org/m'}]}})
         symbol = json.dumps({'finding': {'osv': 'GO-EXAMPLE-2', 'trace': [{'module': 'example.org/m', 'function': 'Example'}]}})
         self.assertEqual(summarize(config + '\n' + package + '\n' + symbol), {'symbol_findings': ['GO-EXAMPLE-2'], 'module_or_package_findings': ['GO-EXAMPLE-1']})

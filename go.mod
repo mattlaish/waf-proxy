@@ -2,7 +2,7 @@ module waf-proxy
 
 go 1.26.0
 
-toolchain go1.26.9
+toolchain go1.26.12
 
 require (
 	github.com/corazawaf/coraza/v3 v3.8.1
