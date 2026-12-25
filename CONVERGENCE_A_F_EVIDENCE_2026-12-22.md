@@ -55,6 +55,9 @@ These package documents had recorded their tests as NOT_RUN. They now run in the
 **HA active/standby handover (step 1 of `HA_ACTIVE_STANDBY_REPLICATION_DESIGN.md`, implemented)**
 - The failover tool runs `waf-proxy -ha-claim-active <config>` on the node taking over; epochs carried on every peer request, response and heartbeat make the former active node step down and refuse stale senders. With no claims, behaviour is unchanged. Tested two-node in both directions, with mutation checks.
 
+**HA API settings sync (step 2, implemented)**
+- Identity, GraphQL and positive schema settings are authored on the active node and pulled by the standby on each heartbeat (settings only; each node's observations stay local), with durable audit before and after each apply. Tested two-node, including after a handover.
+
 **Further code (large design items, not started here)**
 - F: replication of the node-local API governance stores, audit and outbox; coordinated cross-node policy commit; TLS key and session-ticket secret provisioning and rotation. Peer lanes 1–8 exist and all are covered by the in-process two-node tests below.
 - A C2: site resource authorization for scoped identities and the operation catalogue are now tested (`CORE_A_C2_ROUTE_AUTHORIZATION_EVIDENCE.md`). The six refused console actions were restored by owner decision (five admitted, one routed through Policy Review). Open: a side-effect review of each global handler.

@@ -3279,6 +3279,14 @@ func main() {
 			s.log.Error("HA epoch reconcile failed", "err", err)
 		}
 	}
+	// Standby pulls the active node's API authoring settings (step 2).
+	s.ha.storeSync = func(ctx context.Context) {
+		if changed, err := admin.haSyncStores(ctx); err != nil {
+			s.log.Warn("HA store sync incomplete", "err", err)
+		} else if len(changed) != 0 {
+			s.log.Info("HA store settings synced from active node", "stores", changed)
+		}
+	}
 	go s.ha.run(ctx)       // peer health polling + role computation
 	go s.learnScanner(ctx) // periodic learner → notification (never auto-applies)
 	wdStop := make(chan struct{})

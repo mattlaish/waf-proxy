@@ -116,7 +116,7 @@ func (a *adminServer) handleReviewedLocalIssuerRefresh(w http.ResponseWriter, r 
 	}
 	defer a.srv.applyMu.Unlock()
 	authorized := func() bool {
-		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleAdmin) && a.coreReviewStoreReady()
+		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleAdmin) && a.coreStoreReady("identity")
 	}
 	if !authorized() {
 		http.Error(w, "authority unavailable", 503)

@@ -225,7 +225,7 @@ func (a *adminServer) handleReviewedPositiveSchema(w http.ResponseWriter, r *htt
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, roleOperator) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, roleOperator) || !a.coreStoreReady("positive_schema") {
 		http.Error(w, "authoring unavailable", 503)
 		return
 	}
@@ -391,7 +391,7 @@ func (a *adminServer) handlePositiveAuthoringRecovery(w http.ResponseWriter, r *
 		return
 	}
 	v := s.coreSnapshotLocked()
-	if !a.coreReviewStoreReady() || p == nil || p.IntentID != q.IntentID || validateCorePositiveState(v) != nil {
+	if !a.coreStoreReady("positive_schema") || p == nil || p.IntentID != q.IntentID || validateCorePositiveState(v) != nil {
 		http.Error(w, "recovery refused", 503)
 		return
 	}
@@ -418,7 +418,7 @@ func (a *adminServer) handlePositiveAuthoringRecovery(w http.ResponseWriter, r *
 		return
 	}
 	authorize := func() bool {
-		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreReviewStoreReady() && r.Context().Err() == nil
+		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreStoreReady("positive_schema") && r.Context().Err() == nil
 	}
 	alreadyClean, err := a.recoverCoreMarker(r.Context(), policyReviewActor(who(r)), p.Actor, p.IntentID, corePositiveAction, p.intentDetail(), p.terminalDetail(), p.Phase, p.BaseSHA, p.ResultSHA, q.AcceptPrepared, q.AcceptPublished, observe, authorize)
 	if err != nil || !authorize() {

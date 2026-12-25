@@ -104,12 +104,14 @@ type haEngine struct {
 	// Epoch hooks set by the server (nil in tests that build a bare engine).
 	epochOut func() uint64
 	epochIn  func(uint64)
-	mu       sync.Mutex
-	cfg      HAConfig
-	state    haState
-	client   *http.Client
-	log      *slog.Logger
-	notify   *notifier
+	// storeSync pulls synced store settings on the standby (nil in tests).
+	storeSync func(context.Context)
+	mu        sync.Mutex
+	cfg       HAConfig
+	state     haState
+	client    *http.Client
+	log       *slog.Logger
+	notify    *notifier
 
 	peerDispatchMu sync.Mutex
 	syncMu         sync.Mutex
@@ -243,6 +245,9 @@ func (h *haEngine) tick(ctx context.Context) {
 		h.epochIn(0) // adopt a new local claim from the failover tool
 	}
 	peer, ok := h.pingPeer(ctx, cfg)
+	if h.storeSync != nil && ok {
+		h.storeSync(ctx)
+	}
 	role, state := haObservedRole(cfg.Role, peer, ok)
 	if strings.TrimSpace(cfg.PeerToken) == "" {
 		state = "unknown"

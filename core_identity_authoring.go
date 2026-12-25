@@ -241,7 +241,7 @@ func (a *adminServer) handleReviewedIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, role) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, role) || !a.coreStoreReady("identity") {
 		http.Error(w, "authoring unavailable", 503)
 		return
 	}
@@ -311,7 +311,7 @@ func (a *adminServer) handleReviewedIdentity(w http.ResponseWriter, r *http.Requ
 	}
 	p := coreIdentityPending{Kind: kind, Phase: "prepared", Actor: actor, BaseSHA: coreIdentityStateDigest(base), ResultSHA: coreIdentityStateDigest(next), InputSHA: input, Endpoint: endpoint, Binding: binding}
 	authorize := func() bool {
-		if !a.apiGovernanceIdentity(r, role) || r.Context().Err() != nil || !a.coreReviewStoreReady() {
+		if !a.apiGovernanceIdentity(r, role) || r.Context().Err() != nil || !a.coreStoreReady("identity") {
 			return false
 		}
 		if q.Action != "enforce" {
@@ -434,7 +434,7 @@ func (a *adminServer) handleIdentityAuthoringRecovery(w http.ResponseWriter, r *
 		return
 	}
 	v := s.coreSnapshotLocked()
-	if !a.coreReviewStoreReady() || p == nil || p.IntentID != q.IntentID || validateCoreIdentityState(v) != nil {
+	if !a.coreStoreReady("identity") || p == nil || p.IntentID != q.IntentID || validateCoreIdentityState(v) != nil {
 		http.Error(w, "recovery refused", 503)
 		return
 	}
@@ -461,7 +461,7 @@ func (a *adminServer) handleIdentityAuthoringRecovery(w http.ResponseWriter, r *
 		return
 	}
 	authorize := func() bool {
-		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreReviewStoreReady() && r.Context().Err() == nil
+		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreStoreReady("identity") && r.Context().Err() == nil
 	}
 	alreadyClean, e := a.recoverCoreMarker(r.Context(), policyReviewActor(who(r)), p.Actor, p.IntentID, coreIdentityAction, p.intentDetail(), p.terminalDetail(), p.Phase, p.BaseSHA, p.ResultSHA, q.AcceptPrepared, q.AcceptPublished, observe, authorize)
 	if e != nil || !authorize() {

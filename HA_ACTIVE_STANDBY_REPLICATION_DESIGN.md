@@ -1,6 +1,6 @@
 # HA active/standby configuration replication — design (2026-12-23)
 
-Status: step 1 implemented and tested (2026-12-23); steps 2 and 3 not yet built.
+Status: steps 1 and 2 implemented and tested (2026-12-25 for step 2); step 3 not yet built.
 
 ## Owner decisions
 
@@ -39,13 +39,19 @@ Tests (`core_ha_handover_test.go`, two real nodes over real TLS in both directio
 - Network split: both nodes may claim active and publish locally. Neither accepts the other's transactions (the receiver must be in the secondary role and on the current epoch). On heal, the lower epoch steps down and the existing divergent-rejoin flow reconciles it. Split brain cannot propagate, but it can diverge until healed; a witness is the remedy and stays external.
 - The static `ha.role` remains the starting role when no claim exists, so existing deployments are unchanged until the failover tool starts using the command.
 
-## Step 2 — API authoring stores over a store lane
+## Step 2 — API authoring settings sync from the active node (implemented)
 
-- A new typed peer lane carries one store's change: store name, exact base digest and the complete clean target image (bounded by the existing state limit). It uses the same reserve → local apply → durable audit → dispatch order and the bounded retry.
-- The receiver applies it with the store's own marker protocol (prepared/published markers, then readback), and refuses on any base mismatch. Crash recovery on the receiver is therefore the same as on a standalone node, which is already tested for every store.
-- Order: identity, GraphQL, positive schema, contracts, schema review. On the standby these stores stay read-only for authoring.
+Implementation choice: the standby pulls rather than receiving a push transaction. On every heartbeat it compares the digest of each synced store's settings with the active node's (`GET /api/ha/peer-store?name=...`, peer token, epoch-fenced) and, when they differ, fetches and applies them. Each apply writes durable audit records before (`ha_store.sync_intent`) and after (`ha_store.synced`), or `ha_store.sync_refused`. A crash at any point is repeated on the next heartbeat, so the pair always converges on the active node's settings, and no new transaction journal is needed.
 
-## Step 3 — decisions on learned data
+- Only the settings part of each store syncs. Identity: issuers and policies. GraphQL: schema contracts and policies. Positive schema: profiles, versions, deployments and exceptions. Observations from each node's own traffic (violations, observed GraphQL operations and persisted queries) stay node-local.
+- The active node serves its settings only while it is primary and has no unresolved local transaction marker. The standby refuses to serve, and refuses settings that fail the store's own validation.
+- Authoring for these stores is now allowed on the active node of a typed-peer HA pair (`coreStoreReady`), and stays refused on the standby. The same applies to their recovery routes.
+- Local issuer trust snapshots in `/run/waf-issuer-trust` are node-local: provision them on both nodes, or a synced issuer that uses one fails closed on the node without it.
+- Contracts and schema review are deferred to step 3, because their records are tied to operations and candidates learned from each node's traffic.
+
+Tests (`core_ha_store_sync_test.go`, two real nodes): identity settings reach the standby and are persisted while its own violations are kept; a second sync changes nothing; an unresolved marker on the active node blocks serving; the standby never serves; authoring is allowed only on the active node; after a handover the direction reverses; GraphQL and positive schema settings sync. Skipping the standby's disk write makes the test fail.
+
+## Step 3 — decisions on learned data, contracts and schema review
 
 Observation stores (operations, sequence, locators, BOLA candidates and relationships) are learned from each node's own traffic and stay node-local. Only the decisions replicate: endpoint ignore, reclassification, field overrides, BOLA rules and evidence reviews, and sequence modes and exceptions. A decision that names an object the standby has not observed yet is kept as pending intent there and applied when the object appears, rather than refused. This needs its own small design review.
 
