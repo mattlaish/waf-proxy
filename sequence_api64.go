@@ -416,7 +416,7 @@ func (a *adminServer) handleSequenceMode(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "only explicit activation of existing mature-workflow monitoring is currently supported", 403)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "sequence_decisions", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		return a.srv.sequence.commitManagement(a.srv.configPath, "mode", site, actor, nil, func(cp *sequenceStore) (any, error) {
 			// cp is detached, owned by this transaction. Existing mode and
 			// maturity requirements are rechecked rather than trusting the UI.
@@ -443,7 +443,7 @@ func (a *adminServer) handleSequenceRelearn(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	site := strings.TrimSpace(req.Site)
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "sequence_decisions", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		return a.srv.sequence.commitManagement(a.srv.configPath, "relearn", site, actor, a.srv.bolaPolicy, func(cp *sequenceStore) (any, error) { return cp.resetAndRelearn(site, time.Time{}) }, audit, authorize)
 	})
 	if ok {
@@ -472,7 +472,7 @@ func (a *adminServer) handleSequenceExceptionCreate(w http.ResponseWriter, r *ht
 		http.Error(w, "exception ttl outside allowed range", 422)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "sequence_decisions", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		return a.srv.sequence.commitManagement(a.srv.configPath, "exception_create", strings.TrimSpace(req.Site), actor, nil, func(cp *sequenceStore) (any, error) {
 			return cp.createSequenceException(SequenceException{Site: req.Site, WorkflowID: req.WorkflowID, Type: req.Type, FromOperationID: req.FromOperationID, ToOperationID: req.ToOperationID, RelatedOperationID: req.RelatedOperationID}, time.Duration(req.TTLSeconds)*time.Second, time.Time{})
 		}, audit, authorize)
@@ -491,7 +491,7 @@ func (a *adminServer) handleSequenceExceptionDelete(w http.ResponseWriter, r *ht
 		http.Error(w, "invalid exception selector", 400)
 		return
 	}
-	result, ok := a.runObservationManagement(w, r, func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
+	result, ok := a.runObservationManagement(w, r, "sequence_decisions", func(actor string, audit func(string, string, string) auditEntry, authorize func() bool) (any, error) {
 		return a.srv.sequence.commitManagement(a.srv.configPath, "exception_delete", id, actor, nil, func(cp *sequenceStore) (any, error) {
 			row, ok := cp.exceptions[id]
 			if !ok || row.ID != id || !row.Enabled || row.ExpiresAt.IsZero() || !validSequenceException(row, cp.now()) || !validSequenceSite(row.Site) || !validSequenceAnomalyType(row.Type) || (row.WorkflowID == "" && row.FromOperationID == "" && row.ToOperationID == "" && row.RelatedOperationID == "") {

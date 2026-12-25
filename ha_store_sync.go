@@ -25,7 +25,9 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"time"
 )
 
 const haStoreIntentMax = packageAPIStateMax
@@ -51,6 +53,24 @@ type haPositiveIntent struct {
 	VersionsByOperation map[string][]string                     `json:"versions_by_operation"`
 	Deployments         map[string]PositiveSchemaDeployment     `json:"deployments"`
 	Exceptions          map[string]PositiveSchemaException      `json:"exceptions"`
+}
+
+// Step 3 decision stores: decisions are kept as their own keyed lists, so a
+// decision about something the standby has not observed yet simply waits
+// there until it appears (owner decision: hold until seen). Lists are sorted
+// so the digest is stable.
+type haLocatorIntent struct {
+	Overrides []ObjectLocatorOverride `json:"overrides"`
+}
+
+type haSequenceIntent struct {
+	Controls   []SequenceSiteControl `json:"controls"`
+	Exceptions []SequenceException   `json:"exceptions"`
+}
+
+type haBOLAIntent struct {
+	Policies []BOLAPolicy         `json:"policies"`
+	Reviews  []BOLAEvidenceReview `json:"reviews"`
 }
 
 type haIdentityIntent struct {
@@ -167,6 +187,173 @@ func haSyncedStores() []haSyncedStore {
 					return err
 				}
 				st.coreAdoptLocked(v)
+				return nil
+			}},
+		{name: "object_locator_overrides",
+			intent: func(s *server) ([]byte, bool) {
+				st := s.objectLocators
+				if st == nil {
+					return nil, false
+				}
+				st.saveMu.Lock()
+				pending := st.pending != nil || st.runtimeMismatchFence
+				st.saveMu.Unlock()
+				if pending {
+					return nil, false
+				}
+				st.mu.RLock()
+				out := make([]ObjectLocatorOverride, 0, len(st.overrides))
+				for _, v := range st.overrides {
+					out = append(out, v)
+				}
+				st.mu.RUnlock()
+				sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+				raw, err := json.Marshal(haLocatorIntent{Overrides: out})
+				return raw, err == nil
+			},
+			apply: func(s *server, raw []byte) error {
+				var in haLocatorIntent
+				if err := haDecodeIntent(raw, &in); err != nil || in.Overrides == nil || len(in.Overrides) > objectLocatorMaxOverrides {
+					return errors.New("invalid locator override intent")
+				}
+				next := make(map[string]ObjectLocatorOverride, len(in.Overrides))
+				for _, v := range in.Overrides {
+					if !validObjectLocatorOverride(v) || next[v.ID].ID != "" {
+						return errors.New("invalid locator override")
+					}
+					next[v.ID] = v
+				}
+				st := s.objectLocators
+				st.mu.Lock()
+				prev := st.overrides
+				st.overrides = next
+				st.mu.Unlock()
+				if err := st.save(s.configPath); err != nil {
+					st.mu.Lock()
+					st.overrides = prev
+					st.mu.Unlock()
+					return err
+				}
+				return nil
+			}},
+		{name: "sequence_decisions",
+			intent: func(s *server) ([]byte, bool) {
+				st := s.sequence
+				if st == nil {
+					return nil, false
+				}
+				st.saveMu.Lock()
+				pending := st.pending != nil || st.runtimeMismatchFence
+				st.saveMu.Unlock()
+				if pending {
+					return nil, false
+				}
+				st.stateMu.Lock()
+				in := haSequenceIntent{Controls: make([]SequenceSiteControl, 0, len(st.controls)), Exceptions: make([]SequenceException, 0, len(st.exceptions))}
+				for _, v := range st.controls {
+					in.Controls = append(in.Controls, v)
+				}
+				for _, v := range st.exceptions {
+					in.Exceptions = append(in.Exceptions, v)
+				}
+				st.stateMu.Unlock()
+				sort.Slice(in.Controls, func(i, j int) bool { return in.Controls[i].Site < in.Controls[j].Site })
+				sort.Slice(in.Exceptions, func(i, j int) bool { return in.Exceptions[i].ID < in.Exceptions[j].ID })
+				raw, err := json.Marshal(in)
+				return raw, err == nil
+			},
+			apply: func(s *server, raw []byte) error {
+				var in haSequenceIntent
+				if err := haDecodeIntent(raw, &in); err != nil || in.Controls == nil || in.Exceptions == nil {
+					return errors.New("invalid sequence decision intent")
+				}
+				now := time.Now()
+				controls := make(map[string]SequenceSiteControl, len(in.Controls))
+				for _, c := range in.Controls {
+					// Owner decision: apply DETECT even before the standby's own
+					// workflow matures (detect only alerts, never blocks).
+					if !validSequenceSite(c.Site) || !validSequenceMode(c.Mode) || controls[c.Site].Site != "" {
+						return errors.New("invalid sequence site control")
+					}
+					controls[c.Site] = c
+				}
+				exceptions := make(map[string]SequenceException, len(in.Exceptions))
+				for _, x := range in.Exceptions {
+					if !validSequenceException(x, now) || exceptions[x.ID].ID != "" {
+						return errors.New("invalid sequence exception")
+					}
+					exceptions[x.ID] = x
+				}
+				st := s.sequence
+				st.stateMu.Lock()
+				prevC, prevE := st.controls, st.exceptions
+				st.controls, st.exceptions = controls, exceptions
+				st.stateMu.Unlock()
+				if err := st.save(s.configPath); err != nil {
+					st.stateMu.Lock()
+					st.controls, st.exceptions = prevC, prevE
+					st.stateMu.Unlock()
+					return err
+				}
+				return nil
+			}},
+		{name: "bola_decisions",
+			intent: func(s *server) ([]byte, bool) {
+				st := s.bolaPolicy
+				if st == nil {
+					return nil, false
+				}
+				st.mu.RLock()
+				defer st.mu.RUnlock()
+				if st.pending != nil || st.persistenceUncertain || st.runtimeMismatchFence {
+					return nil, false
+				}
+				in := haBOLAIntent{Policies: make([]BOLAPolicy, 0, len(st.policies)), Reviews: make([]BOLAEvidenceReview, 0, len(st.reviews))}
+				for _, p := range st.policies {
+					in.Policies = append(in.Policies, *p)
+				}
+				for _, r := range st.reviews {
+					in.Reviews = append(in.Reviews, *r)
+				}
+				sort.Slice(in.Policies, func(i, j int) bool { return in.Policies[i].ID < in.Policies[j].ID })
+				sort.Slice(in.Reviews, func(i, j int) bool { return in.Reviews[i].CandidateID < in.Reviews[j].CandidateID })
+				raw, err := json.Marshal(in)
+				return raw, err == nil
+			},
+			apply: func(s *server, raw []byte) error {
+				var in haBOLAIntent
+				if err := haDecodeIntent(raw, &in); err != nil || in.Policies == nil || in.Reviews == nil || len(in.Policies) > bolaPolicyMaxRules || len(in.Reviews) > bolaReviewMaxRecords {
+					return errors.New("invalid BOLA decision intent")
+				}
+				now := time.Now().UTC()
+				policies := make(map[string]*BOLAPolicy, len(in.Policies))
+				for i := range in.Policies {
+					p := in.Policies[i]
+					if !validBOLAPolicy(p, now) || policies[p.ID] != nil {
+						return errors.New("invalid BOLA policy")
+					}
+					policies[p.ID] = &p
+				}
+				reviews := make(map[string]*BOLAEvidenceReview, len(in.Reviews))
+				for i := range in.Reviews {
+					r := in.Reviews[i]
+					if !validBOLAEvidenceReview(r, now) || reviews[r.CandidateID] != nil {
+						return errors.New("invalid BOLA evidence review")
+					}
+					reviews[r.CandidateID] = &r
+				}
+				st := s.bolaPolicy
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				if st.pending != nil {
+					return errors.New("local BOLA transaction unresolved")
+				}
+				prevP, prevR := st.policies, st.reviews
+				st.policies, st.reviews = policies, reviews
+				if err := st.saveLocked(s.configPath, now); err != nil {
+					st.policies, st.reviews = prevP, prevR
+					return err
+				}
 				return nil
 			}},
 	}

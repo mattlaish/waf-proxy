@@ -51,9 +51,21 @@ Implementation choice: the standby pulls rather than receiving a push transactio
 
 Tests (`core_ha_store_sync_test.go`, two real nodes): identity settings reach the standby and are persisted while its own violations are kept; a second sync changes nothing; an unresolved marker on the active node blocks serving; the standby never serves; authoring is allowed only on the active node; after a handover the direction reverses; GraphQL and positive schema settings sync. Skipping the standby's disk write makes the test fail.
 
-## Step 3 — decisions on learned data, contracts and schema review
+## Step 3 — decisions on learned data, contracts and schema review (in progress)
 
-Observation stores (operations, sequence, locators, BOLA candidates and relationships) are learned from each node's own traffic and stay node-local. Only the decisions replicate: endpoint ignore, reclassification, field overrides, BOLA rules and evidence reviews, and sequence modes and exceptions. A decision that names an object the standby has not observed yet is kept as pending intent there and applied when the object appears, rather than refused. This needs its own small design review.
+Owner decisions (2026-12-25): a decision about something the standby has not observed is held until it appears; sequence detect mode is applied on the standby even before its own workflow matures (detect only alerts); for API contracts, the imported contracts sync and the standby matches them against its own observed endpoints.
+
+Implemented (same pull mechanism as step 2; lists sorted so the digest is stable):
+
+- Object locator field overrides (the whole override list).
+- Sequence site modes and exceptions.
+- BOLA rules and evidence reviews (the transaction predecessor history stays node-local).
+
+These decisions are already stored as keyed lists separate from the observations, so "hold until seen" needs no extra machinery: a decision waits in the list until the matching operation, field or candidate is observed. Authoring for these stores is allowed on the active node of an HA pair (the shared observation-management gate now names its store) and refused on the standby. Operation ignore/reclassify stays standalone-only until it syncs.
+
+Tests: `TestHAStoreSyncDecisions` (an override and a BOLA rule for an operation the standby never saw, plus a sequence mode, all reach and persist on the standby; converged on a second sync; operation decisions still closed on HA).
+
+Remaining in step 3: operation ignore/reclassify (decisions embedded in observed operation rows; needs a held-decision list on the standby), API contracts (sync imported contracts, rematch locally) and schema review decisions (embedded in learned candidates).
 
 ## Audit and alerts
 

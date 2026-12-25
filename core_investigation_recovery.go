@@ -551,7 +551,7 @@ func (a *adminServer) handleInvestigationRecovery(w http.ResponseWriter, r *http
 				matches := false
 				reconcilable := false
 				diskPhase := ""
-				if a.coreReviewStoreReady() && store.persistenceUncertain && validateInvestigationPending(store.investigationSnapshotLocked()) == nil {
+				if a.coreStoreReady("bola_decisions") && store.persistenceUncertain && validateInvestigationPending(store.investigationSnapshotLocked()) == nil {
 					raw, err := packageReadState(apiSecurityStatePath(a.srv.configPath, "api-bola-policy.json"), packageAPIStateMax, false)
 					var disk bolaPolicyStateFile
 					if err == nil && packageDecodeAPIState("api-bola-policy.json", raw) == nil && json.Unmarshal(raw, &disk) == nil {
@@ -659,7 +659,7 @@ func (a *adminServer) handleInvestigationRecovery(w http.ResponseWriter, r *http
 			return clean, err
 		}
 		_, err := a.recoverCoreMarker(r.Context(), reviewer, eff.Actor, eff.IntentID, "api_investigation", eff.intentDetail(), eff.terminalDetail(), eff.Phase, eff.BaseSHA, eff.ResultSHA, req.AcceptPrepared, req.AcceptPublished, observe, func() bool {
-			return a.apiGovernanceIdentity(r, roleAdmin) && policyReviewActor(who(r)) == reviewer && a.coreReviewStoreReady() && r.Context().Err() == nil
+			return a.apiGovernanceIdentity(r, roleAdmin) && policyReviewActor(who(r)) == reviewer && a.coreStoreReady("bola_decisions") && r.Context().Err() == nil
 		})
 		return err
 	})

@@ -188,3 +188,76 @@ func TestHAStoreSyncGraphQLAndPositiveSchema(t *testing.T) {
 		t.Fatalf("second sync: changed=%v err=%v", changed, err)
 	}
 }
+
+// Step 3: decisions on learned data. Each is its own keyed list, so a
+// decision about something the standby has not observed waits there.
+func TestHAStoreSyncDecisions(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	haStoreNodes(t, pri, sec)
+	for _, n := range []*haTwoNode{pri, sec} {
+		if err := n.a.srv.objectLocators.ensureFingerprintKey(n.cfgPath, true); err != nil {
+			t.Fatal(err)
+		}
+		if err := n.a.srv.sequence.ensureCorrelationKey(n.cfgPath, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, store := range []string{"object_locator_overrides", "sequence_decisions", "bola_decisions"} {
+		if !pri.a.coreStoreReady(store) || sec.a.coreStoreReady(store) {
+			t.Fatalf("%s authoring readiness wrong on HA", store)
+		}
+	}
+	if pri.a.coreStoreReady("api_operations") {
+		t.Fatal("operation decisions opened on HA before they sync")
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	unseenOp := strings.Repeat("c", 32) // never observed on the standby
+	// Active node decisions.
+	ov, err := pri.a.srv.objectLocators.upsertOverride(ObjectLocatorOverride{OperationID: unseenOp, Location: "query", Field: "account_id", Action: objectLocatorOverrideSuppress})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pri.a.srv.sequence.setSequenceMode("site-a", "LEARN", now); err != nil {
+		t.Fatal(err)
+	}
+	pol := BOLAPolicy{ID: bolaPolicyID(unseenOp, "", "", "HIGH"), OperationID: unseenOp, MinConfidence: "HIGH", Action: bolaPolicyActionReview, Enabled: true, CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(24 * time.Hour)}
+	if !validBOLAPolicy(pol, now) {
+		t.Fatal("fixture BOLA policy invalid")
+	}
+	pri.a.srv.bolaPolicy.mu.Lock()
+	pri.a.srv.bolaPolicy.policies[pol.ID] = &pol
+	pri.a.srv.bolaPolicy.mu.Unlock()
+
+	changed, err := sec.a.haSyncStores(t.Context())
+	if err != nil {
+		t.Fatalf("sync: %v (changed %v)", err, changed)
+	}
+	want := map[string]bool{"object_locator_overrides": true, "sequence_decisions": true, "bola_decisions": true}
+	for _, c := range changed {
+		delete(want, c)
+	}
+	if len(want) != 0 {
+		t.Fatalf("decision stores not synced: %v (changed %v)", want, changed)
+	}
+	sec.a.srv.objectLocators.mu.RLock()
+	_, hasOverride := sec.a.srv.objectLocators.overrides[ov.ID]
+	sec.a.srv.objectLocators.mu.RUnlock()
+	sec.a.srv.sequence.stateMu.Lock()
+	mode := sec.a.srv.sequence.controls["site-a"].Mode
+	sec.a.srv.sequence.stateMu.Unlock()
+	sec.a.srv.bolaPolicy.mu.RLock()
+	_, hasPolicy := sec.a.srv.bolaPolicy.policies[pol.ID]
+	sec.a.srv.bolaPolicy.mu.RUnlock()
+	if !hasOverride || mode != "LEARN" || !hasPolicy {
+		t.Fatalf("standby decisions: override=%v mode=%q policy=%v", hasOverride, mode, hasPolicy)
+	}
+	// Persisted on the standby, and converged.
+	var lf objectLocatorStateFile
+	if err := readJSONIfExists(apiSecurityStatePath(sec.cfgPath, "api-object-locators.json"), &lf); err != nil || len(lf.Overrides) != 1 {
+		t.Fatalf("standby did not persist the override: %v %d", err, len(lf.Overrides))
+	}
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || len(changed) != 0 {
+		t.Fatalf("second sync: changed=%v err=%v", changed, err)
+	}
+}

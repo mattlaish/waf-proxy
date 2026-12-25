@@ -38,6 +38,17 @@ func observationStoreFamily(name string) string {
 		return ""
 	}
 }
+// haObservationSyncedStore names the HA-synced decision store for an
+// observation file ("" when its decisions do not sync).
+func haObservationSyncedStore(name string) string {
+	switch name {
+	case "api-object-locators.json":
+		return "object_locator_overrides"
+	case "api-sequence.json":
+		return "sequence_decisions"
+	}
+	return ""
+}
 func observationStoreVersions(name string) (int, int) {
 	switch name {
 	case "api-operations.json":
@@ -460,7 +471,7 @@ func commitObservationImage(configPath, name, kind, target, actor string, base, 
 
 // Existing global Reviewer lane, original apply/HOLD/HA authority and two-slot
 // durable Audit reservation. No new route, delegation or policy authority.
-func (a *adminServer) runObservationManagement(w http.ResponseWriter, r *http.Request, run func(string, func(string, string, string) auditEntry, func() bool) (any, error)) (any, bool) {
+func (a *adminServer) runObservationManagement(w http.ResponseWriter, r *http.Request, store string, run func(string, func(string, string, string) auditEntry, func() bool) (any, error)) (any, bool) {
 	oidcHeaders(w)
 	if a == nil || a.srv == nil || a.audit == nil || !a.apiGovernanceIdentity(r, roleReviewer) {
 		http.Error(w, "forbidden or unavailable", 403)
@@ -470,7 +481,7 @@ func (a *adminServer) runObservationManagement(w http.ResponseWriter, r *http.Re
 	defer a.srv.applyMu.Unlock()
 	actor := policyReviewActor(who(r))
 	authorize := func() bool {
-		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleReviewer) && policyReviewActor(who(r)) == actor && a.coreReviewStoreReady()
+		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleReviewer) && policyReviewActor(who(r)) == actor && a.coreStoreReady(store)
 	}
 	if !authorize() {
 		http.Error(w, "management unavailable", 503)
@@ -1036,7 +1047,7 @@ func (a *adminServer) reconcileObservationStore(r *http.Request, name, intent, b
 	defer a.srv.applyMu.Unlock()
 	reviewer := policyReviewActor(who(r))
 	authorize := func() bool {
-		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleAdmin) && policyReviewActor(who(r)) == reviewer && a.coreReviewStoreReady()
+		return r.Context().Err() == nil && a.apiGovernanceIdentity(r, roleAdmin) && policyReviewActor(who(r)) == reviewer && a.coreStoreReady(haObservationSyncedStore(name))
 	}
 	if !authorize() {
 		return false, errInvestigationUncertain
@@ -1174,7 +1185,7 @@ func (a *adminServer) handleObservationRecovery(w http.ResponseWriter, r *http.R
 		a.srv.applyMu.Lock()
 		defer a.srv.applyMu.Unlock()
 		actor := policyReviewActor(who(r))
-		if !a.apiGovernanceIdentity(r, roleAdmin) || !a.coreReviewStoreReady() || r.Context().Err() != nil {
+		if !a.apiGovernanceIdentity(r, roleAdmin) || !a.coreStoreReady(haObservationSyncedStore(name)) || r.Context().Err() != nil {
 			http.Error(w, "recovery unavailable", 503)
 			return
 		}
@@ -1200,7 +1211,7 @@ func (a *adminServer) handleObservationRecovery(w http.ResponseWriter, r *http.R
 				out, err = a.observationRecoveryView(name, s.pending, s.runtimeMismatchFence)
 			}
 		}
-		if err != nil || r.Context().Err() != nil || !a.coreReviewStoreReady() || !a.apiGovernanceIdentity(r, roleAdmin) || policyReviewActor(who(r)) != actor {
+		if err != nil || r.Context().Err() != nil || !a.coreStoreReady(haObservationSyncedStore(name)) || !a.apiGovernanceIdentity(r, roleAdmin) || policyReviewActor(who(r)) != actor {
 			http.Error(w, "retained marker unavailable or ambiguous", 503)
 			return
 		}
