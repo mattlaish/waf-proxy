@@ -24,9 +24,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -71,6 +73,195 @@ type haSequenceIntent struct {
 type haBOLAIntent struct {
 	Policies []BOLAPolicy         `json:"policies"`
 	Reviews  []BOLAEvidenceReview `json:"reviews"`
+}
+
+// haOpDecision is an operator decision on one observed operation, keyed by
+// its stable discovery identity.
+type haOpDecision struct {
+	ID             string `json:"id"`
+	Site           string `json:"site"`
+	Method         string `json:"method"`
+	DiscoveryPath  string `json:"discovery_path"`
+	Path           string `json:"path"`
+	Classification string `json:"classification"`
+	Ignored        bool   `json:"ignored"`
+}
+
+type haOpIntent struct {
+	Decisions []haOpDecision `json:"decisions"`
+}
+
+// opDecisionOf reports the decision carried by an operation, if any. A new
+// operation is classified API, not ignored and not reclassified.
+func opDecisionOf(op *apiOperation) (haOpDecision, bool) {
+	if !op.Ignored && op.DiscoveryPath == "" && op.Classification == "API" {
+		return haOpDecision{}, false
+	}
+	disc := op.Path
+	if op.DiscoveryPath != "" {
+		disc = op.DiscoveryPath
+	}
+	return haOpDecision{ID: op.ID, Site: op.Site, Method: op.Method, DiscoveryPath: disc, Path: op.Path, Classification: op.Classification, Ignored: op.Ignored}, true
+}
+
+func validOpDecision(d haOpDecision) bool {
+	switch d.Classification {
+	case "API", "NON_API", "STATIC", "UNKNOWN":
+	default:
+		return false
+	}
+	return d.ID == apiOperationID(d.Site, d.Method, d.DiscoveryPath) && strings.HasPrefix(d.Path, "/") && len(d.Path) <= 2048 &&
+		!strings.ContainsAny(d.Path, "\x00\r\n\t ?#") && strings.HasPrefix(d.DiscoveryPath, "/") && normalizeAPIOperationPath(d.DiscoveryPath) == d.DiscoveryPath
+}
+
+func applyOpDecision(op *apiOperation, d haOpDecision) {
+	op.Ignored, op.Classification = d.Ignored, d.Classification
+	if d.Path != d.DiscoveryPath {
+		op.DiscoveryPath, op.Path, op.Confidence = d.DiscoveryPath, d.Path, 1.0
+	} else {
+		op.DiscoveryPath, op.Path = "", d.DiscoveryPath
+	}
+	op.Fingerprint = operationFingerprint(op.Method, op.Path)
+}
+
+// retainedPath is the operation's discovery path (its original identity).
+func retainedPath(op *apiOperation) string {
+	if op.DiscoveryPath != "" {
+		return op.DiscoveryPath
+	}
+	return op.Path
+}
+
+func haHeldOpsPath(configPath string) string { return configPath + ".ha-held-operations.json" }
+
+func (s *apiOperationStore) loadHeld(configPath string) error {
+	var in haOpIntent
+	raw, err := packageReadState(haHeldOpsPath(configPath), packageAPIStateMax, false)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := haDecodeIntent(raw, &in); err != nil {
+		return err
+	}
+	held := map[string]haOpDecision{}
+	for _, d := range in.Decisions {
+		if !validOpDecision(d) {
+			return errors.New("invalid held operation decision")
+		}
+		held[d.ID] = d
+	}
+	s.mu.Lock()
+	s.held = held
+	s.mu.Unlock()
+	return nil
+}
+
+// haContractIntent carries imported contracts and version comparisons. Match
+// results stay local: the standby rematches against its own observations of
+// the same site. Rows that matched nothing carry no operation identity and are
+// copied as-is.
+type haContractIntent struct {
+	Contracts         map[string]APIContract         `json:"contracts"`
+	Versions          map[string]APIContractVersion  `json:"versions"`
+	ContractVersions  map[string][]string            `json:"contract_versions"`
+	Operations        map[string][]ContractOperation `json:"operations"`
+	Diffs             map[string][]ContractDiff      `json:"diffs"`
+	MatchSites        map[string]string              `json:"match_sites"`
+	UnmatchedBindings map[string][]OperationBinding  `json:"unmatched_bindings"`
+}
+
+func haContractSitesPath(configPath string) string { return configPath + ".ha-contract-sites.json" }
+
+// haContractMatchSite finds the site a binding set was matched against from
+// this node's own observed operations.
+func haContractMatchSite(ops *apiOperationStore, rows []OperationBinding) string {
+	for _, b := range rows {
+		if b.Status != "MATCHED" || b.APIOperationID == "" {
+			continue
+		}
+		if op, ok := ops.get(b.APIOperationID); ok && scopeName(op.Site) {
+			return op.Site
+		}
+	}
+	return ""
+}
+
+func (s *server) haContractSites() (map[string]string, bool) {
+	sites := map[string]string{}
+	raw, err := packageReadState(haContractSitesPath(s.configPath), packageAPIStateMax, false)
+	if os.IsNotExist(err) {
+		return sites, true
+	}
+	if err != nil || haDecodeIntent(raw, &sites) != nil || sites == nil {
+		return nil, false
+	}
+	return sites, true
+}
+
+// Schema review approvals. An approval is bound to the learned field shape it
+// reviewed; the standby applies it only to a candidate of the same shape and
+// otherwise holds it until its own learning reaches that shape.
+type haSchemaField struct {
+	Path      string   `json:"path"`
+	Location  string   `json:"location"`
+	Sensitive bool     `json:"sensitive"`
+	Required  bool     `json:"required"`
+	Types     []string `json:"types"`
+	Dominant  string   `json:"dominant"`
+	Formats   []string `json:"formats"`
+	Enum      []string `json:"enum"`
+}
+
+type haSchemaApproval struct {
+	ID          string          `json:"id"`
+	OperationID string          `json:"operation_id"`
+	Shape       []haSchemaField `json:"shape"`
+}
+
+type haSchemaIntent struct {
+	Approvals []haSchemaApproval `json:"approvals"`
+}
+
+func haSchemaShape(c *SchemaCandidate) []haSchemaField {
+	out := make([]haSchemaField, 0, len(c.Fields))
+	for _, f := range c.Fields {
+		out = append(out, haSchemaField{Path: f.Path, Location: f.Location, Sensitive: f.Sensitive, Required: f.RequiredCandidate,
+			Types: append([]string{}, sortedCountKeys(f.TypeCounts)...), Dominant: dominantObservedType(f.TypeCounts),
+			Formats: append([]string{}, f.Formats...), Enum: append([]string{}, f.EnumCandidate...)})
+	}
+	return out
+}
+
+func haSchemaShapeEqual(a, b []haSchemaField) bool {
+	x, e1 := json.Marshal(a)
+	y, e2 := json.Marshal(b)
+	return e1 == nil && e2 == nil && string(x) == string(y)
+}
+
+// haSchemaApproved reports a current operator approval of this exact version.
+func haSchemaApproved(c *SchemaCandidate) bool {
+	return c != nil && c.Status == "REVIEWED" && c.Review != nil && c.Review.Source == "operator" && c.Review.Recommendation == "approved" && c.Review.CandidateVersion == c.Version
+}
+
+func haHeldSchemaPath(configPath string) string { return configPath + ".ha-held-schema-reviews.json" }
+
+func (s *server) haHeldSchema() (map[string]haSchemaApproval, bool) {
+	held := map[string]haSchemaApproval{}
+	raw, err := packageReadState(haHeldSchemaPath(s.configPath), packageAPIStateMax, false)
+	if os.IsNotExist(err) {
+		return held, true
+	}
+	var in haSchemaIntent
+	if err != nil || haDecodeIntent(raw, &in) != nil {
+		return nil, false
+	}
+	for _, a := range in.Approvals {
+		held[a.ID] = a
+	}
+	return held, true
 }
 
 type haIdentityIntent struct {
@@ -352,6 +543,291 @@ func haSyncedStores() []haSyncedStore {
 				st.policies, st.reviews = policies, reviews
 				if err := st.saveLocked(s.configPath, now); err != nil {
 					st.policies, st.reviews = prevP, prevR
+					return err
+				}
+				return nil
+			}},
+		{name: "api_operations",
+			intent: func(s *server) ([]byte, bool) {
+				st := s.apiOps
+				if st == nil {
+					return nil, false
+				}
+				st.saveMu.Lock()
+				pending := st.pending != nil || st.runtimeMismatchFence
+				st.saveMu.Unlock()
+				if pending {
+					return nil, false
+				}
+				st.mu.RLock()
+				in := haOpIntent{Decisions: []haOpDecision{}}
+				for _, op := range st.ops {
+					if d, ok := opDecisionOf(op); ok {
+						in.Decisions = append(in.Decisions, d)
+					}
+				}
+				for _, d := range st.held {
+					in.Decisions = append(in.Decisions, d)
+				}
+				st.mu.RUnlock()
+				sort.Slice(in.Decisions, func(i, j int) bool { return in.Decisions[i].ID < in.Decisions[j].ID })
+				raw, err := json.Marshal(in)
+				return raw, err == nil
+			},
+			apply: func(s *server, raw []byte) error {
+				var in haOpIntent
+				if err := haDecodeIntent(raw, &in); err != nil || in.Decisions == nil || len(in.Decisions) > 10000 {
+					return errors.New("invalid operation decision intent")
+				}
+				want := map[string]haOpDecision{}
+				for _, d := range in.Decisions {
+					if !validOpDecision(d) || want[d.ID].ID != "" {
+						return errors.New("invalid operation decision")
+					}
+					want[d.ID] = d
+				}
+				st := s.apiOps
+				st.mu.Lock()
+				prevOps := map[string]*apiOperation{} // only the records this apply replaces
+				prevHeld := st.held
+				held := map[string]haOpDecision{}
+				for id, d := range want {
+					if op := st.ops[id]; op != nil {
+						next := cloneAPIOperation(*op)
+						applyOpDecision(&next, d)
+						prevOps[id], st.ops[id] = op, &next
+					} else {
+						held[id] = d // hold until seen
+					}
+				}
+				for id, op := range st.ops {
+					if _, keep := want[id]; keep {
+						continue
+					}
+					if _, has := opDecisionOf(op); has { // withdrawn on the active node
+						next := cloneAPIOperation(*op)
+						applyOpDecision(&next, haOpDecision{Path: retainedPath(op), DiscoveryPath: retainedPath(op), Classification: "API"})
+						prevOps[id], st.ops[id] = op, &next
+					}
+				}
+				st.held = held
+				st.mu.Unlock()
+				restore := func() {
+					st.mu.Lock()
+					for id, op := range prevOps {
+						st.ops[id] = op
+					}
+					st.held = prevHeld
+					st.mu.Unlock()
+				}
+				// Held list first: a decision the standby has acknowledged must
+				// survive a restart before the observed records change.
+				list := haOpIntent{Decisions: make([]haOpDecision, 0, len(held))}
+				for _, d := range held {
+					list.Decisions = append(list.Decisions, d)
+				}
+				sort.Slice(list.Decisions, func(i, j int) bool { return list.Decisions[i].ID < list.Decisions[j].ID })
+				if err := atomicWriteJSONMode(haHeldOpsPath(s.configPath), list, true, packageAPIStateMax); err != nil {
+					restore()
+					return err
+				}
+				if err := st.save(s.configPath); err != nil {
+					restore()
+					return err
+				}
+				return nil
+			}},
+		{name: "api_contracts",
+			intent: func(s *server) ([]byte, bool) {
+				st := s.contracts
+				if st == nil || s.apiOps == nil {
+					return nil, false
+				}
+				rt := s.rt.Load()
+				standby := rt != nil && rt.cfg.HA.Enabled && rt.cfg.HA.Role != "primary"
+				var local map[string]string
+				if standby {
+					var ok bool
+					if local, ok = s.haContractSites(); !ok {
+						return nil, false
+					}
+				}
+				st.mu.RLock()
+				if st.pending != nil || st.importUncertain {
+					st.mu.RUnlock()
+					return nil, false
+				}
+				v := st.snapshotLocked()
+				st.mu.RUnlock()
+				in := haContractIntent{Contracts: v.Contracts, Versions: v.Versions, ContractVersions: v.ContractVersions, Operations: v.Operations, Diffs: v.Diffs, MatchSites: map[string]string{}, UnmatchedBindings: map[string][]OperationBinding{}}
+				for ver, rows := range v.Bindings {
+					site := ""
+					if standby {
+						site = local[ver]
+					} else {
+						site = haContractMatchSite(s.apiOps, rows)
+					}
+					if site != "" {
+						in.MatchSites[ver] = site
+					} else {
+						in.UnmatchedBindings[ver] = rows
+					}
+				}
+				raw, err := json.Marshal(in)
+				return raw, err == nil
+			},
+			apply: func(s *server, raw []byte) error {
+				var in haContractIntent
+				if err := haDecodeIntent(raw, &in); err != nil || in.MatchSites == nil || in.UnmatchedBindings == nil {
+					return errors.New("invalid contract intent")
+				}
+				v := contractStateFile{Version: contractReviewStateVersion, Saved: time.Now().UTC(), Contracts: in.Contracts, Versions: in.Versions, ContractVersions: in.ContractVersions, Operations: in.Operations, Diffs: in.Diffs, Bindings: map[string][]OperationBinding{}}
+				observed := s.apiOps.snapshot()
+				for ver, site := range in.MatchSites {
+					x, ok := v.Versions[ver]
+					if _, dup := in.UnmatchedBindings[ver]; !ok || dup || !scopeName(site) {
+						return errors.New("invalid contract match site")
+					}
+					rows := matchContractOperations(x, v.Operations[ver], reviewedMatchObservations(observed, site)) // rematch locally
+					for i := range rows {
+						if rows[i].Status != "MATCHED" {
+							rows[i].APIOperationID = ""
+						}
+					}
+					if rows == nil {
+						rows = []OperationBinding{}
+					}
+					v.Bindings[ver] = rows
+				}
+				for ver, rows := range in.UnmatchedBindings {
+					if rows == nil {
+						rows = []OperationBinding{}
+					}
+					v.Bindings[ver] = rows
+				}
+				if err := validateContractV3State(v); err != nil {
+					return err
+				}
+				st := s.contracts
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				if st.pending != nil || st.importUncertain {
+					return errors.New("contract store requires recovery")
+				}
+				if err := atomicWriteJSONMode(haContractSitesPath(s.configPath), in.MatchSites, true, packageAPIStateMax); err != nil {
+					return err
+				}
+				if err := atomicWriteJSONMode(apiSecurityStatePath(s.configPath, "api-contracts.json"), v, true, packageAPIStateMax); err != nil {
+					if errors.Is(err, errStateDirectorySync) {
+						st.adoptLocked(v)
+						st.importUncertain = true
+					}
+					return err
+				}
+				st.adoptLocked(v)
+				return nil
+			}},
+		{name: "schema_reviews",
+			intent: func(s *server) ([]byte, bool) {
+				st := s.schema
+				if st == nil {
+					return nil, false
+				}
+				rt := s.rt.Load()
+				standby := rt != nil && rt.cfg.HA.Enabled && rt.cfg.HA.Role != "primary"
+				held := map[string]haSchemaApproval{}
+				if standby {
+					var ok bool
+					if held, ok = s.haHeldSchema(); !ok {
+						return nil, false
+					}
+				}
+				st.mu.RLock()
+				if st.pending != nil || st.reviewUncertain {
+					st.mu.RUnlock()
+					return nil, false
+				}
+				in := haSchemaIntent{Approvals: []haSchemaApproval{}}
+				for id, c := range st.candidates {
+					if haSchemaApproved(c) {
+						in.Approvals = append(in.Approvals, haSchemaApproval{ID: id, OperationID: c.OperationID, Shape: haSchemaShape(c)})
+					}
+				}
+				for id, a := range held {
+					// A held approval whose candidate has now reached the
+					// reviewed shape is left out, so the next sync applies it.
+					if c := st.candidates[id]; c != nil && (c.Status == "CANDIDATE" || c.Status == "REVIEWED") && haSchemaShapeEqual(haSchemaShape(c), a.Shape) {
+						continue
+					}
+					in.Approvals = append(in.Approvals, a)
+				}
+				st.mu.RUnlock()
+				sort.Slice(in.Approvals, func(i, j int) bool { return in.Approvals[i].ID < in.Approvals[j].ID })
+				raw, err := json.Marshal(in)
+				return raw, err == nil
+			},
+			apply: func(s *server, raw []byte) error {
+				var in haSchemaIntent
+				if err := haDecodeIntent(raw, &in); err != nil || in.Approvals == nil || len(in.Approvals) > 10000 {
+					return errors.New("invalid schema review intent")
+				}
+				want := map[string]haSchemaApproval{}
+				for _, a := range in.Approvals {
+					if !validSchemaReviewID(a.ID) || a.ID != schemaCandidateID(a.OperationID) || a.Shape == nil || len(a.Shape) > 4096 || want[a.ID].ID != "" {
+						return errors.New("invalid schema approval")
+					}
+					want[a.ID] = a
+				}
+				st := s.schema
+				st.saveMu.Lock()
+				defer st.saveMu.Unlock()
+				st.mu.Lock()
+				defer st.mu.Unlock()
+				if st.pending != nil || st.reviewUncertain {
+					return errors.New("schema store requires recovery")
+				}
+				now := time.Now().UTC()
+				prev := map[string]*SchemaCandidate{}
+				held := haSchemaIntent{Approvals: []haSchemaApproval{}}
+				for id, a := range want {
+					c := st.candidates[id]
+					if c == nil || c.OperationID != a.OperationID || !(c.Status == "CANDIDATE" || c.Status == "REVIEWED") || !haSchemaShapeEqual(haSchemaShape(c), a.Shape) {
+						held.Approvals = append(held.Approvals, a) // hold until the same shape is learned here
+						continue
+					}
+					if haSchemaApproved(c) {
+						continue
+					}
+					next := cloneSchemaCandidate(c)
+					next.Status, next.UpdatedAt = "REVIEWED", now
+					next.Review = &SchemaReviewRecommendation{Recommendation: "approved", Confidence: 100, Reason: "exact operator review on the active HA node", ReviewedAt: now, Source: "operator", CandidateVersion: next.Version}
+					prev[id], st.candidates[id] = c, next
+				}
+				for id, c := range st.candidates {
+					if _, keep := want[id]; keep || !haSchemaApproved(c) {
+						continue
+					}
+					next := cloneSchemaCandidate(c) // withdrawn on the active node
+					next.Status, next.UpdatedAt = "CANDIDATE", now
+					next.Review = &SchemaReviewRecommendation{Recommendation: "returned_to_candidate", Confidence: 100, Reason: "returned on the active HA node", ReviewedAt: now, Source: "operator", CandidateVersion: next.Version}
+					prev[id], st.candidates[id] = c, next
+				}
+				restore := func() {
+					for id, c := range prev {
+						st.candidates[id] = c
+					}
+				}
+				sort.Slice(held.Approvals, func(i, j int) bool { return held.Approvals[i].ID < held.Approvals[j].ID })
+				if err := atomicWriteJSONMode(haHeldSchemaPath(s.configPath), held, true, packageAPIStateMax); err != nil {
+					restore()
+					return err
+				}
+				if err := st.writeExactSchemaSnapshotLocked(s.configPath); err != nil {
+					if errors.Is(err, errStateDirectorySync) {
+						st.reviewUncertain = true
+					} else {
+						restore()
+					}
 					return err
 				}
 				return nil

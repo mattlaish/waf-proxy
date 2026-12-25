@@ -124,7 +124,7 @@ func (a *adminServer) handleReviewedContractDerived(w http.ResponseWriter, r *ht
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, roleOperator) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, roleOperator) || !a.coreStoreReady("api_contracts") {
 		http.Error(w, "unavailable", 503)
 		return
 	}

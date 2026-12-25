@@ -3090,6 +3090,10 @@ func main() {
 		log.Error("could not load saved site map")
 		os.Exit(1)
 	}
+	if err := s.apiOps.loadHeld(*configPath); err != nil {
+		log.Error("held HA operation decisions unreadable", "err", err)
+		os.Exit(1)
+	}
 	if err := s.apiOps.load(*configPath); err != nil {
 		log.Error("could not load saved API operations")
 		os.Exit(1)

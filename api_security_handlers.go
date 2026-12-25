@@ -104,7 +104,7 @@ func (a *adminServer) handleSchemaReview(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "forbidden", 403)
 		return
 	}
-	if !a.coreReviewStoreReady() {
+	if !a.coreStoreReady("schema_reviews") {
 		http.Error(w, "schema review unavailable", 503)
 		return
 	}

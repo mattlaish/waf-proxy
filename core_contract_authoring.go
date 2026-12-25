@@ -159,7 +159,7 @@ func (a *adminServer) handleReviewedContractImport(w http.ResponseWriter, r *htt
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
-	if !a.apiGovernanceIdentity(r, roleOperator) || !a.coreReviewStoreReady() {
+	if !a.apiGovernanceIdentity(r, roleOperator) || !a.coreStoreReady("api_contracts") {
 		http.Error(w, "contract authoring unavailable", 503)
 		return
 	}
@@ -323,7 +323,7 @@ func (a *adminServer) handleContractImportRecovery(w http.ResponseWriter, r *htt
 		return
 	}
 	v := s.snapshotLocked()
-	if !a.coreReviewStoreReady() || p == nil || !s.importUncertain || p.IntentID != q.IntentID || validateContractImportPending(v) != nil {
+	if !a.coreStoreReady("api_contracts") || p == nil || !s.importUncertain || p.IntentID != q.IntentID || validateContractImportPending(v) != nil {
 		http.Error(w, "recovery refused", 503)
 		return
 	}
@@ -349,7 +349,7 @@ func (a *adminServer) handleContractImportRecovery(w http.ResponseWriter, r *htt
 		return
 	}
 	authorize := func() bool {
-		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreReviewStoreReady() && r.Context().Err() == nil
+		return a.apiGovernanceIdentity(r, roleAdmin) && a.coreStoreReady("api_contracts") && r.Context().Err() == nil
 	}
 	alreadyClean, err := a.recoverCoreMarker(r.Context(), policyReviewActor(who(r)), p.Actor, p.IntentID, p.action(), p.intentDetail(), p.terminalDetail(), p.Phase, p.BaseSHA, p.ResultSHA, q.AcceptPrepared, q.AcceptPublished, observe, authorize)
 	if err != nil || r.Context().Err() != nil || !a.apiGovernanceIdentity(r, roleAdmin) {

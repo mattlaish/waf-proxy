@@ -1,6 +1,6 @@
 # HA active/standby configuration replication — design (2026-12-23)
 
-Status: steps 1 and 2 implemented and tested (2026-12-25 for step 2); step 3 not yet built.
+Status: steps 1, 2 and 3 implemented and tested (2026-12-25 for steps 2 and 3).
 
 ## Owner decisions
 
@@ -51,7 +51,7 @@ Implementation choice: the standby pulls rather than receiving a push transactio
 
 Tests (`core_ha_store_sync_test.go`, two real nodes): identity settings reach the standby and are persisted while its own violations are kept; a second sync changes nothing; an unresolved marker on the active node blocks serving; the standby never serves; authoring is allowed only on the active node; after a handover the direction reverses; GraphQL and positive schema settings sync. Skipping the standby's disk write makes the test fail.
 
-## Step 3 — decisions on learned data, contracts and schema review (in progress)
+## Step 3 — decisions on learned data, contracts and schema review (implemented)
 
 Owner decisions (2026-12-25): a decision about something the standby has not observed is held until it appears; sequence detect mode is applied on the standby even before its own workflow matures (detect only alerts); for API contracts, the imported contracts sync and the standby matches them against its own observed endpoints.
 
@@ -61,11 +61,19 @@ Implemented (same pull mechanism as step 2; lists sorted so the digest is stable
 - Sequence site modes and exceptions.
 - BOLA rules and evidence reviews (the transaction predecessor history stays node-local).
 
-These decisions are already stored as keyed lists separate from the observations, so "hold until seen" needs no extra machinery: a decision waits in the list until the matching operation, field or candidate is observed. Authoring for these stores is allowed on the active node of an HA pair (the shared observation-management gate now names its store) and refused on the standby. Operation ignore/reclassify stays standalone-only until it syncs.
+These decisions are already stored as keyed lists separate from the observations, so "hold until seen" needs no extra machinery: a decision waits in the list until the matching operation, field or candidate is observed. Authoring for these stores is allowed on the active node of an HA pair (the shared observation-management gate now names its store) and refused on the standby.
 
-Tests: `TestHAStoreSyncDecisions` (an override and a BOLA rule for an operation the standby never saw, plus a sequence mode, all reach and persist on the standby; converged on a second sync; operation decisions still closed on HA).
+Tests: `TestHAStoreSyncDecisions` (an override and a BOLA rule for an operation the standby never saw, plus a sequence mode, all reach and persist on the standby; converged on a second sync).
 
-Remaining in step 3: operation ignore/reclassify (decisions embedded in observed operation rows; needs a held-decision list on the standby), API contracts (sync imported contracts, rematch locally) and schema review decisions (embedded in learned candidates).
+Also implemented (2026-12-25, part 2):
+
+- Endpoint decisions (ignore and reclassify). These live inside each node's observed endpoint records, so the active node sends a list of decisions keyed by the endpoint's stable discovery identity. On the standby, a decision for an endpoint it has seen is applied to that record; a decision for an endpoint it has not seen is held in `config.json.ha-held-operations.json` and applied the moment its own traffic first records that endpoint; a decision withdrawn on the active node is reset. The held list is written before the endpoint records change.
+- API contracts. Imported contracts, their versions and operations, and version comparisons sync. Match results do not: the standby matches each contract again against its own observed endpoints of the same site, which it learns from the active node's match and remembers in `config.json.ha-contract-sites.json`. A match that found nothing carries no endpoint identity and is copied as-is. The rematch runs when the contract or match changes on the active node, not continuously.
+- Schema review approvals. An approval is bound to the learned field shape the operator reviewed (fields, locations, types, formats, enums, required and sensitive flags; not sample counts). The standby applies an approval only to its own candidate of the same shape; otherwise it holds it in `config.json.ha-held-schema-reviews.json` until its own learning reaches that shape. This keeps the standby from approving fields nobody reviewed. A return-to-candidate on the active node withdraws the approval on the standby. Enforcement itself already reaches the standby through the positive schema profiles synced in step 2.
+
+Authoring for endpoint decisions, contracts and schema review (and their recovery routes) is now allowed on the active node of an HA pair and refused on the standby.
+
+Tests: `TestHAStoreSyncOperationDecisions` (ignore and reclassify reach seen endpoints; an unseen endpoint's decision is held across a restart and applied on first sight; a withdrawn decision is reset; a forged decision is refused), `TestHAStoreSyncContractsRematchLocally` (the standby matches one of two endpoints because it has seen only one; a contract the standby matched nothing for still converges), `TestHAStoreSyncSchemaReviews` (same-shape approval applies, a different shape is held and applied once learned, a withdrawal returns the candidate). Breaking the held apply, the withdrawal reset, the standby's match-site record or the shape check each makes a test fail.
 
 ## Audit and alerts
 
@@ -75,4 +83,4 @@ No replication. Add the node ID to audit and alert records so a merged SIEM view
 
 Automatic role switching by the WAF itself (unsafe without a witness), a shared outbox, and an audit mirror.
 
-<!-- documentation-review: 2026-12-23; classification: HA replication design (agreed in principle, not implemented); current-authority: DOCUMENTATION_INDEX.md -->
+<!-- documentation-review: 2026-12-25; classification: HA replication design (steps 1-3 implemented); current-authority: DOCUMENTATION_INDEX.md -->

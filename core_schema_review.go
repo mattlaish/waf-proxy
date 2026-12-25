@@ -284,7 +284,7 @@ func (a *adminServer) handleSchemaReviewRecovery(w http.ResponseWriter, r *http.
 		writeJSON(w, v)
 		return
 	}
-	if !a.coreReviewStoreReady() {
+	if !a.coreStoreReady("schema_reviews") {
 		http.Error(w, "recovery unavailable", 503)
 		return
 	}
@@ -312,7 +312,7 @@ func (a *adminServer) handleSchemaReviewRecovery(w http.ResponseWriter, r *http.
 			return clean, err
 		}
 		_, err := a.recoverCoreMarker(r.Context(), policyReviewActor(who(r)), p.Actor, p.IntentID, "api_schema_review", p.intentDetail(), p.terminalDetail(), p.Phase, p.BaseSHA, p.ResultSHA, q.AcceptPrepared, q.AcceptPublished, observe, func() bool {
-			return a.apiGovernanceIdentity(r, roleAdmin) && a.coreReviewStoreReady() && r.Context().Err() == nil
+			return a.apiGovernanceIdentity(r, roleAdmin) && a.coreStoreReady("schema_reviews") && r.Context().Err() == nil
 		})
 		return err
 	})

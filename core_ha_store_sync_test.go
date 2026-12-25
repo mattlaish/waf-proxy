@@ -1,7 +1,9 @@
 package main
 
 import (
+	"encoding/json"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -203,13 +205,10 @@ func TestHAStoreSyncDecisions(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, store := range []string{"object_locator_overrides", "sequence_decisions", "bola_decisions"} {
+	for _, store := range []string{"object_locator_overrides", "sequence_decisions", "bola_decisions", "api_operations"} {
 		if !pri.a.coreStoreReady(store) || sec.a.coreStoreReady(store) {
 			t.Fatalf("%s authoring readiness wrong on HA", store)
 		}
-	}
-	if pri.a.coreStoreReady("api_operations") {
-		t.Fatal("operation decisions opened on HA before they sync")
 	}
 	now := time.Now().UTC().Truncate(time.Second)
 	unseenOp := strings.Repeat("c", 32) // never observed on the standby
@@ -259,5 +258,218 @@ func TestHAStoreSyncDecisions(t *testing.T) {
 	}
 	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || len(changed) != 0 {
 		t.Fatalf("second sync: changed=%v err=%v", changed, err)
+	}
+}
+
+// Endpoint decisions: ignore and reclassify reach endpoints the standby has
+// seen; a decision for an endpoint it has not seen is held until its traffic
+// first shows it; a decision withdrawn on the active node is reset.
+func TestHAStoreSyncOperationDecisions(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	haStoreNodes(t, pri, sec)
+	note := func(n *haTwoNode, path string) apiOperation {
+		return n.a.srv.apiOps.note("site-a", "a.example", "GET", path, "application/json", "none", 200)
+	}
+	seenA, seenB := note(pri, "/api/a"), note(pri, "/api/b")
+	unseen := note(pri, "/api/later")
+	note(sec, "/api/a")
+	note(sec, "/api/b")
+	if _, err := pri.a.srv.apiOps.ignore(seenA.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pri.a.srv.apiOps.reclassify(seenB.ID, "/api/{id}", "NON_API"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pri.a.srv.apiOps.ignore(unseen.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if !pri.a.coreStoreReady("api_operations") || sec.a.coreStoreReady("api_operations") {
+		t.Fatal("operation decision authoring readiness wrong on HA")
+	}
+	changed, err := sec.a.haSyncStores(t.Context())
+	if err != nil || !slices.Contains(changed, "api_operations") {
+		t.Fatalf("sync: changed=%v err=%v", changed, err)
+	}
+	a, _ := sec.a.srv.apiOps.get(seenA.ID)
+	b, _ := sec.a.srv.apiOps.get(seenB.ID)
+	if !a.Ignored || b.Classification != "NON_API" || b.Path != "/api/{id}" || b.DiscoveryPath != "/api/b" || !validRetainedOperationIdentity(b.ID, b) {
+		t.Fatalf("standby decisions: a=%+v b=%+v", a, b)
+	}
+	if _, ok := sec.a.srv.apiOps.get(unseen.ID); ok {
+		t.Fatal("held decision created an endpoint the standby never saw")
+	}
+	// Held across a restart, then applied when the endpoint first appears.
+	fresh := newAPIOperationStore()
+	if err := fresh.loadHeld(sec.cfgPath); err != nil || len(fresh.held) != 1 {
+		t.Fatalf("held decision not persisted: %v %d", err, len(fresh.held))
+	}
+	if later := note(sec, "/api/later"); !later.Ignored {
+		t.Fatalf("held decision not applied on first sight: %+v", later)
+	}
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || len(changed) != 0 {
+		t.Fatalf("converged sync: changed=%v err=%v", changed, err)
+	}
+	// Withdrawn on the active node.
+	if _, err := pri.a.srv.apiOps.ignore(seenA.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || !slices.Contains(changed, "api_operations") {
+		t.Fatalf("withdraw sync: changed=%v err=%v", changed, err)
+	}
+	if a, _ := sec.a.srv.apiOps.get(seenA.ID); a.Ignored {
+		t.Fatal("withdrawn ignore still applied on the standby")
+	}
+	// The standby refuses a forged decision whose id does not match.
+	bad, _ := json.Marshal(haOpIntent{Decisions: []haOpDecision{{ID: strings.Repeat("d", 32), Site: "site-a", Method: "GET", DiscoveryPath: "/x", Path: "/x", Classification: "API", Ignored: true}}})
+	for _, st := range haSyncedStores() {
+		if st.name == "api_operations" && st.apply(sec.a.srv, bad) == nil {
+			t.Fatal("forged operation decision accepted")
+		}
+	}
+}
+
+// Contracts: the imported contract reaches the standby, which rematches it
+// against its own traffic instead of copying the active node's match.
+func TestHAStoreSyncContractsRematchLocally(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	haStoreNodes(t, pri, sec)
+	note := func(n *haTwoNode, path string) {
+		n.a.srv.apiOps.note("site-a", "a.example", "GET", path, "application/json", "none", 200)
+	}
+	note(pri, "/api/a")
+	note(pri, "/api/b")
+	note(sec, "/api/a") // the standby has not seen /api/b
+	if !pri.a.coreStoreReady("api_contracts") || sec.a.coreStoreReady("api_contracts") {
+		t.Fatal("contract authoring readiness wrong on HA")
+	}
+	doc := `{"openapi":"3.0.3","info":{"title":"t","version":"1"},"paths":{"/api/a":{"get":{"responses":{"200":{"description":"ok"}}}},"/api/b":{"get":{"responses":{"200":{"description":"ok"}}}}}}`
+	cs := pri.a.srv.contracts
+	importAndMatch := func(name, doc string) APIContractVersion {
+		ver, err := cs.importDocument(name, "checkout", doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs.mu.Lock()
+		base := cs.snapshotLocked()
+		base.Version = contractReviewStateVersion
+		v, _, _, err := prepareContractDerived(base, ver.ContractID, "match", contractDerivedRequest{Site: "site-a"}, pri.a.srv.apiOps.snapshot())
+		if err == nil {
+			err = validateContractV3State(v)
+		}
+		if err == nil {
+			cs.adoptLocked(v)
+		}
+		cs.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ver
+	}
+	ver := importAndMatch("payments", doc)
+	// A contract whose endpoint only the active node has seen: the standby
+	// matches nothing and must still remember which site to rematch against.
+	note(pri, "/api/c")
+	verC := importAndMatch("orders", `{"openapi":"3.0.3","info":{"title":"c","version":"1"},"paths":{"/api/c":{"get":{"responses":{"200":{"description":"ok"}}}}}}`)
+	matched := func(n *haTwoNode) int {
+		c := 0
+		for _, b := range n.a.srv.contracts.listBindings(ver.ContractID) {
+			if b.Status == "MATCHED" {
+				c++
+			}
+		}
+		return c
+	}
+	if matched(pri) != 2 {
+		t.Fatalf("active node match fixture: %d", matched(pri))
+	}
+	changed, err := sec.a.haSyncStores(t.Context())
+	if err != nil || !slices.Contains(changed, "api_contracts") {
+		t.Fatalf("sync: changed=%v err=%v", changed, err)
+	}
+	if _, ok := sec.a.srv.contracts.get(ver.ContractID); !ok {
+		t.Fatal("contract not on the standby")
+	}
+	if got := matched(sec); got != 1 {
+		t.Fatalf("standby did not rematch against its own traffic: %d matched", got)
+	}
+	var onDisk contractStateFile
+	if err := readJSONIfExists(apiSecurityStatePath(sec.cfgPath, "api-contracts.json"), &onDisk); err != nil || len(onDisk.Contracts) != 2 {
+		t.Fatalf("standby did not persist the contract: %v", err)
+	}
+	if len(sec.a.srv.contracts.listBindings(verC.ContractID)) != 1 {
+		t.Fatal("standby did not rematch the second contract")
+	}
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || len(changed) != 0 {
+		t.Fatalf("converged sync: changed=%v err=%v", changed, err)
+	}
+}
+
+// Schema review: an approval applies on the standby only to a candidate of
+// the same learned shape; otherwise it is held until that shape is learned.
+func TestHAStoreSyncSchemaReviews(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	haStoreNodes(t, pri, sec)
+	opA, opB := strings.Repeat("a", 32), strings.Repeat("b", 32)
+	cand := func(op string, types map[string]int64) *SchemaCandidate {
+		return &SchemaCandidate{ID: schemaCandidateID(op), OperationID: op, Status: "CANDIDATE", Version: 1,
+			Fields: []SchemaFieldObservation{{Path: "id", Location: "body", TypeCounts: types}}}
+	}
+	put := func(n *haTwoNode, c *SchemaCandidate) {
+		n.a.srv.schema.mu.Lock()
+		n.a.srv.schema.candidates[c.ID] = c
+		n.a.srv.schema.mu.Unlock()
+	}
+	approve := func(n *haTwoNode, id string, ok bool) {
+		st := n.a.srv.schema
+		st.mu.Lock()
+		c := cloneSchemaCandidate(st.candidates[id])
+		if ok {
+			c.Status, c.Review = "REVIEWED", &SchemaReviewRecommendation{Recommendation: "approved", Source: "operator", CandidateVersion: c.Version}
+		} else {
+			c.Status, c.Review = "CANDIDATE", &SchemaReviewRecommendation{Recommendation: "returned_to_candidate", Source: "operator", CandidateVersion: c.Version}
+		}
+		st.candidates[id] = c
+		st.mu.Unlock()
+	}
+	approved := func(n *haTwoNode, id string) bool {
+		n.a.srv.schema.mu.RLock()
+		defer n.a.srv.schema.mu.RUnlock()
+		return haSchemaApproved(n.a.srv.schema.candidates[id])
+	}
+	str, num := map[string]int64{"string": 30}, map[string]int64{"number": 30}
+	put(pri, cand(opA, str))
+	put(pri, cand(opB, str))
+	put(sec, cand(opA, map[string]int64{"string": 7})) // same shape, different counts
+	put(sec, cand(opB, num))                           // different shape
+	if !pri.a.coreStoreReady("schema_reviews") || sec.a.coreStoreReady("schema_reviews") {
+		t.Fatal("schema review readiness wrong on HA")
+	}
+	approve(pri, schemaCandidateID(opA), true)
+	approve(pri, schemaCandidateID(opB), true)
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || !slices.Contains(changed, "schema_reviews") {
+		t.Fatalf("sync: changed=%v err=%v", changed, err)
+	}
+	if !approved(sec, schemaCandidateID(opA)) || approved(sec, schemaCandidateID(opB)) {
+		t.Fatal("approval must apply only to the same reviewed shape")
+	}
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || len(changed) != 0 {
+		t.Fatalf("held approval should converge: changed=%v err=%v", changed, err)
+	}
+	// The standby's learning reaches the reviewed shape: the held approval applies.
+	put(sec, cand(opB, map[string]int64{"string": 3}))
+	if changed, err := sec.a.haSyncStores(t.Context()); err != nil || !slices.Contains(changed, "schema_reviews") || !approved(sec, schemaCandidateID(opB)) {
+		t.Fatalf("held approval not applied once seen: changed=%v err=%v", changed, err)
+	}
+	// Returned to candidate on the active node.
+	approve(pri, schemaCandidateID(opA), false)
+	if _, err := sec.a.haSyncStores(t.Context()); err != nil || approved(sec, schemaCandidateID(opA)) {
+		t.Fatalf("withdrawn approval still applied: %v", err)
+	}
+	var disk schemaStateFile
+	if err := readJSONIfExists(apiSecurityStatePath(sec.cfgPath, "api-schema.json"), &disk); err != nil || len(disk.Candidates) != 2 {
+		t.Fatalf("standby schema not persisted: %v", err)
 	}
 }
