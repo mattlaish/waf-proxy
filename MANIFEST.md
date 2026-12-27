@@ -1510,3 +1510,21 @@ Supporting exact connector-source evidence on the available Go 1.23.2 host is **
 - `tools/waf_dashboard_token.py`, `tools/dashboard_connector_r3_source_gate.py`, `tools/assemble_waf_dashboard_return.py`, `tools/validate_waf_dashboard_return.py`
 - `return/waf-proxy/` product-owned Dashboard handoff package
 - `DASHBOARD_CONNECTOR_R3.md`, `DASHBOARD_CONNECTOR_R3_SOURCE_GATE_RESULT.md`
+
+## 2026-12-27 Addendum (`final-v12` Code-Review Remediation)
+
+- **New enforcement capability note**: Opt-in threat-intel `ENFORCE` (`threat_policy.go`, requires `authorized_use: "LOCAL_TRAFFIC_ENFORCE"`) is a **new enforcement capability** (no longer bypassed by `DNT: 1` or `Sec-GPC: 1`). Governance gates remain `C1–C5 OPEN`, `37 PARTIAL / 0 PLANNED / 0 accepted`, `Merge HOLD / Production NO-GO`.
+- **High-severity fixes**:
+  1. `preserveCaptchaSecrets` in `admin.go` restores redacted `SiteConfig.LoginCaptcha.SecretKey` on save.
+  2. `threat_policy.go` runs opt-in `ENFORCE` even when `DNT: 1` or `Sec-GPC: 1` is sent (privacy headers still suppress passive telemetry counters).
+  3. `captcha_challenge.go` coalesces admin audit writes (`captchaAuditCooldown = 60s` per action) and tracks atomic counters (`challenged`/`verified`/`failed`) so internet floods cannot exhaust the admin audit log.
+  4. `captcha_challenge.go` raises `captchaMaxNonces = 65536` and enforces per-IP active nonce limit (`captchaMaxNoncesPerIP = 64`) so one attacker IP cannot lock out other users.
+  5. `websocket_protocol.go` wires shared `newWSAggregateRateLimiter` per path/direction into `wsBindProxy` / `wsResponse`; `websocket_inspection.go` rejects `OBJECT`/`ARRAY` at `depth >= maxDepth`.
+- **Medium/Low fixes**:
+  - Self-service TOTP enroll/disable APIs (`POST /api/users/totp/enroll`, `POST /api/users/totp/disable`) using `encryptTOTPSecret` when `WAF_TOTP_ENCRYPTION_KEY` is set.
+  - Recovery-code reset/state and `lastTOTPStep` replay guard keyed by `account_id` (not `username`), persisted in `totp-recovery-state.json` v2 (`0600`). Reset/enroll/disable restricted to account owner or `break_glass` token (not routine admins). Single-node state is NOT yet replicated across HA peers.
+  - Google reCAPTCHA outbound `siteverify` rate-limited per IP (`10/min`) and globally (`50/s`).
+  - `ha_active_claim.go` performs `os.Chown` on a temp file before atomic `os.Rename`.
+  - `api_state_manifest.go` check remains warn-only (contract/GraphQL/identity/BOLA editors still write directly outside the autosave manifest loop).
+- **23 files added vs unmodified `waf-proxy-main.zip`**:
+  `CORE_A_C2_GLOBAL_SIDE_EFFECT_REVIEW.md`, `MARKDOWN_REVIEW_2026-12-25_ATRACK.md`, `admin_login_totp_test.go`, `api_state_manifest.go`, `api_state_manifest_test.go`, `bot_observation_edge_test.go`, `captcha_challenge.go`, `captcha_challenge_test.go`, `cookie_integrity_edge_test.go`, `csrf_token_validation_edge_test.go`, `fleet_policy_prepare_edge_test.go`, `ha_review_fixes_test.go`, `internal/totp/totp.go`, `internal/totp/totp_test.go`, `investigation_e022_edge_test.go`, `packaging/ha/keepalived.conf.example`, `server_shutdown.go`, `shutdown_bound_test.go`, `threat_feed_edge_test.go`, `threat_policy_enforce_test.go`, `tools/ha_node_parity_check.py`, `upload_clamd_test.go`, `websocket_inspection_nested_test.go`.

@@ -1,3 +1,5 @@
+> Current status (2026-12-25): Go toolchain `go1.26.12`, `golang.org/x/net v0.64.0`; HA active/standby replication (steps 1–3 + node ID on audit/alerts) implemented. A-track follow-up (2026-12-25): bounded final-snapshot shutdown wait (`awaitFinalSnapshot` in `server_shutdown.go`, `shutdown_bound_test.go`), deterministic `mtime` advance in `TestE062R17LiveAnchorMutationRefused`, and `CORE_A_C2_GLOBAL_SIDE_EFFECT_REVIEW.md`. E04.2 is `PARTIAL` (37 PARTIAL / 0 PLANNED / 0 accepted); C1–C5 OPEN; Merge HOLD / Production NO-GO.
+
 > Current R33 A/F source continuation: see `handover/R33_AF_DURABLE_ADMISSION_EVIDENCE_INTEGRATION.md`. C4 actual auxiliary draft Audit intent/terminal admission and exact private state readback; C5 captured preservation receipt to Admin Audit linkage in existing maintenance target admission. Exact sole parent d6fb0a5d45b695025995c073f2e1a69cae542f731df0ff8ba4dbec2129854946. C1–C5 OPEN, 36 PARTIAL / 1 PLANNED / 0 accepted, 87 gates retained; Merge HOLD / Production NO-GO. Product execution NOT_RUN. Earlier records below remain historical.
 
 ---

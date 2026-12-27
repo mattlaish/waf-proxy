@@ -409,6 +409,7 @@ type wsSession struct {
 	inStats, outStats        wsDirectionStats
 	closeFrames              atomic.Uint64
 	inspection               *wsEndpointInspection
+	aggIn, aggOut            *wsAggregateRateLimiter
 	started, deadline        time.Time
 	handshakeDeadline        time.Time
 	assemblyIn, assemblyOut  *wsAssemblyGuard
@@ -640,6 +641,8 @@ func wsResponse(resp *http.Response) error {
 		d.out.inspect.mode = wsMode(s.inspection.Mode)
 		d.in.inspect.stats = &s.inStats
 		d.out.inspect.stats = &s.outStats
+		d.in.inspect.aggregate = s.aggIn
+		d.out.inspect.aggregate = s.aggOut
 	}
 	resp.Body = d
 	return nil
@@ -653,6 +656,15 @@ func wsBindProxy(runtime context.Context, p *websocketProtocolConfig, proxy *htt
 			}
 		}
 		return wsResponse(resp)
+	}
+	aggByPath := map[string][2]*wsAggregateRateLimiter{}
+	if p != nil && p.Inspection != nil {
+		for _, c := range p.Inspection.Endpoints {
+			aggByPath[c.Path] = [2]*wsAggregateRateLimiter{
+				newWSAggregateRateLimiter(c.ClientToBackend),
+				newWSAggregateRateLimiter(c.BackendToClient),
+			}
+		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		original, marked := r.Context().Value(wsIntentKey{}).(wsIntent)
@@ -681,7 +693,12 @@ func wsBindProxy(runtime context.Context, p *websocketProtocolConfig, proxy *htt
 			return
 		}
 		deadline, _ := ctx.Deadline()
-		s := &wsSession{intent: intent, inspection: inspection, cancel: cancel, mode: wsProtocolOnly, started: time.Now(), deadline: deadline, relay: newWSRelay()}
+		var aggIn, aggOut *wsAggregateRateLimiter
+		if inspection != nil {
+			pair := aggByPath[inspection.Path]
+			aggIn, aggOut = pair[0], pair[1]
+		}
+		s := &wsSession{intent: intent, inspection: inspection, aggIn: aggIn, aggOut: aggOut, cancel: cancel, mode: wsProtocolOnly, started: time.Now(), deadline: deadline, relay: newWSRelay()}
 		if p.sessionLifetime() > wsConnectionLifetime {
 			s.assemblyIn = &wsAssemblyGuard{session: s}
 			s.assemblyOut = &wsAssemblyGuard{session: s}

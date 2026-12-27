@@ -486,6 +486,11 @@ func startAPISecurityAutosave(configPath string, every time.Duration, stop <-cha
 					errs = append(errs, fmt.Errorf("%s: %w", item.name, err))
 				}
 			}
+			if len(errs) == 0 {
+				if _, err := writeAPIStateManifest(configPath); err != nil {
+					errs = append(errs, fmt.Errorf("manifest: %w", err))
+				}
+			}
 			return errors.Join(errs...)
 		}
 		for {

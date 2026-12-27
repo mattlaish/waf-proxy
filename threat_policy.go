@@ -33,6 +33,7 @@ type threatPolicyConfig struct {
 	LicenseRef    string                  `json:"license_ref"`
 	ReviewRef     string                  `json:"review_ref"`
 	Until         int64                   `json:"expires_at_unix"`
+	BlockStatus   int                     `json:"block_status,omitempty"` // ENFORCE only: 403 (default) or 429
 	Exceptions    []threatPolicyException `json:"exceptions,omitempty"`
 	Entries       []threatPolicyEntry     `json:"entries,omitempty"`
 	ASNMapping    *threatASNMapping       `json:"asn_mapping,omitempty"`
@@ -65,8 +66,10 @@ func validateThreatPolicy(p *threatPolicyConfig) error {
 	if p == nil {
 		return nil
 	}
-	if p.Mode != "DETECT" || p.AuthorizedUse != "LOCAL_TRAFFIC_DETECT" || !feedSafeRef(p.LicenseRef) || !feedSafeRef(p.ReviewRef) || p.Until <= 0 || !filepath.IsAbs(p.Directory) || filepath.Clean(p.Directory) != p.Directory || len(p.Directory) > 1024 || !feedDigestPattern.MatchString(p.IdentitySHA) || !feedDigestPattern.MatchString(p.ApprovalSHA) || !feedDigestPattern.MatchString(p.PayloadSHA) {
-		return errors.New("threat policy requires exact source pins and distinct DETECT license review")
+	modeAuthOK := (p.Mode == "DETECT" && p.AuthorizedUse == "LOCAL_TRAFFIC_DETECT" && p.BlockStatus == 0) ||
+		(p.Mode == "ENFORCE" && p.AuthorizedUse == "LOCAL_TRAFFIC_ENFORCE" && (p.BlockStatus == 0 || p.BlockStatus == http.StatusForbidden || p.BlockStatus == http.StatusTooManyRequests))
+	if !modeAuthOK || !feedSafeRef(p.LicenseRef) || !feedSafeRef(p.ReviewRef) || p.Until <= 0 || !filepath.IsAbs(p.Directory) || filepath.Clean(p.Directory) != p.Directory || len(p.Directory) > 1024 || !feedDigestPattern.MatchString(p.IdentitySHA) || !feedDigestPattern.MatchString(p.ApprovalSHA) || !feedDigestPattern.MatchString(p.PayloadSHA) {
+		return errors.New("threat policy requires exact source pins and distinct DETECT/ENFORCE license review")
 	}
 	if len(p.Entries) > threatPolicyMaxOverrides || len(p.Exceptions) > threatPolicyMaxOverrides {
 		return errors.New("threat policy override limit")
@@ -397,7 +400,10 @@ func (o *threatPolicyObserver) close() {
 }
 func (o *threatPolicyObserver) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !signalPrivacyRequested(r) {
+		blockStatus := 0
+		privacyReq := signalPrivacyRequested(r)
+		enforcing := o.policy != nil && o.policy.Mode == "ENFORCE"
+		if !privacyReq || enforcing {
 			ip, ok := threatRequestSource(r)
 			o.mu.Lock()
 			if !o.closed {
@@ -409,21 +415,37 @@ func (o *threatPolicyObserver) wrap(next http.Handler) http.Handler {
 						o.counts[k]++
 					}
 				}
-				inc(d.Status)
-				if d.IP {
-					inc("IP_MATCH")
+				if !privacyReq {
+					inc(d.Status)
+					if d.IP {
+						inc("IP_MATCH")
+					}
+					if d.CIDR {
+						inc("CIDR_MATCH")
+					}
+					if d.ASN {
+						inc("ASN_MATCH")
+					}
+					if d.ASNMissing {
+						inc("ASN_MAPPING_MISSING")
+					}
 				}
-				if d.CIDR {
-					inc("CIDR_MATCH")
-				}
-				if d.ASN {
-					inc("ASN_MATCH")
-				}
-				if d.ASNMissing {
-					inc("ASN_MAPPING_MISSING")
+				// Opt-in ENFORCE blocks active non-exception matches even when DNT/Sec-GPC is set; fail-open on UNAVAILABLE/EXPIRED.
+				if enforcing && d.Status != "EXCEPTION" && (d.IP || d.CIDR || d.ASN) {
+					if !privacyReq {
+						inc("ENFORCED_BLOCK")
+					}
+					blockStatus = o.policy.BlockStatus
+					if blockStatus == 0 {
+						blockStatus = http.StatusForbidden
+					}
 				}
 			}
 			o.mu.Unlock()
+		}
+		if blockStatus != 0 {
+			http.Error(w, "blocked by threat intelligence policy", blockStatus)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -442,7 +464,11 @@ func (o *threatPolicyObserver) report(now time.Time) map[string]any {
 	for k, v := range o.counts {
 		counts[k] = v
 	}
-	out := map[string]any{"site": o.site, "mode": "DETECT", "status": status, "identity_sha256": o.policy.IdentitySHA, "approval_sha256": o.policy.ApprovalSHA, "payload_sha256": o.policy.PayloadSHA, "policy_expires_at_unix": o.policy.Until, "counts": counts, "enforcement": false}
+	mode := "DETECT"
+	if o.policy != nil && o.policy.Mode != "" {
+		mode = o.policy.Mode
+	}
+	out := map[string]any{"site": o.site, "mode": mode, "status": status, "identity_sha256": o.policy.IdentitySHA, "approval_sha256": o.policy.ApprovalSHA, "payload_sha256": o.policy.PayloadSHA, "policy_expires_at_unix": o.policy.Until, "counts": counts, "enforcement": mode == "ENFORCE"}
 	if o.index != nil {
 		out["feed_id"] = o.index.feedID
 		out["provider"] = o.index.provider

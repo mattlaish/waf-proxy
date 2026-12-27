@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -88,7 +89,7 @@ func TestE041ProjectionAndCAS(t *testing.T) {
 	if err != nil || !changed || merged.EngineMode != "On" {
 		t.Fatalf("apply=%v changed=%v", err, changed)
 	}
-	if merged.Sites[0].ManageInterface != "ens8" || merged.Sites[0].Listen != local.Sites[0].Listen || merged.Sites[0].TLSKeyProvider.PINSecretRef != "env:LOCAL_PIN" || merged.Sites[0].TLSKey != local.Sites[0].TLSKey || merged.AI.APIKey != local.AI.APIKey || merged.AI.BaseURL != local.AI.BaseURL || merged.Notify != local.Notify || merged.Syslog != local.Syslog || merged.HA != local.HA || merged.Users[0] != local.Users[0] || merged.Rules != local.Rules {
+	if merged.Sites[0].ManageInterface != "ens8" || merged.Sites[0].Listen != local.Sites[0].Listen || merged.Sites[0].TLSKeyProvider.PINSecretRef != "env:LOCAL_PIN" || merged.Sites[0].TLSKey != local.Sites[0].TLSKey || merged.AI.APIKey != local.AI.APIKey || merged.AI.BaseURL != local.AI.BaseURL || merged.Notify != local.Notify || merged.Syslog != local.Syslog || merged.HA != local.HA || !reflect.DeepEqual(merged.Users[0], local.Users[0]) || merged.Rules != local.Rules {
 		t.Fatal("receiver local configuration overwritten")
 	}
 	if haDigest(merged) != env.TargetDigest || local.EngineMode != "DetectionOnly" || local.Sites[0].Listen != "192.0.2.2:443" {

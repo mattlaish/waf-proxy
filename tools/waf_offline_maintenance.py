@@ -2547,7 +2547,7 @@ def package_checker(binary,pin,service,flag,fd=None,evidence_fd=None):
 API_STATE_NAMES = frozenset(('sitemap.json','api-operations.json','api-schema.json','api-contracts.json',
     'api-positive-schema.json','api-identity.json','api-sequence.json','api-object-locators.json',
     'api-object-relationships.json','api-bola-candidates.json','api-bola-policy.json','api-graphql.json',
-    'api-sequence.key','api-object-locator.key','api-object-relationship.key'))
+    'api-sequence.key','api-object-locator.key','api-object-relationship.key','api-state-manifest.json'))
 API_V1_MIGRATION = API_STATE_NAMES - {'sitemap.json','api-sequence.json','api-sequence.key','api-object-locator.key','api-object-relationship.key'}
 SCHEMA_INTENT = 'api-schema-migration-incomplete.json'
 SCHEMA_RESULT = 'api-schema-migration-complete.json'

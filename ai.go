@@ -972,7 +972,10 @@ func (e *aiEngine) doJSON(ctx context.Context, url string, headers map[string]st
 		return nil, err
 	}
 	defer resp.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("read llm response: %w", err)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("llm http %d: %s", resp.StatusCode, truncate(string(b), 200))
 	}

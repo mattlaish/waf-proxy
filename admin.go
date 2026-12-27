@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -23,6 +25,7 @@ import (
 	"time"
 
 	"waf-proxy/internal/tlsfront"
+	"waf-proxy/internal/totp"
 
 	_ "embed"
 )
@@ -185,6 +188,10 @@ type adminServer struct {
 	scopeRequired        bool
 	scopePolicy          *adminScopePolicy
 	loginLimiter         *loginAttemptLimiter
+	lastTOTPStep         map[string]int64            // guarded by srv.applyMu; keyed by account_id (persisted)
+	totpRecoveryState    map[string][]string         // guarded by srv.applyMu; keyed by account_id (persisted)
+	totpEnrolledState    map[string]totpEnrollRecord // guarded by srv.applyMu; runtime opt-in TOTP enrollment
+	totpRecoveryFile     string                      // optional sidecar JSON file next to configPath (0600)
 	audit                *auditLog
 	review               policyReview // guarded by srv.applyMu
 	accountReviewVersion string
@@ -237,6 +244,12 @@ func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adm
 	if g := s.uploadGate; g != nil && g.failure != nil {
 		g.failure.audit.CompareAndSwap(nil, as.audit)
 		g.startQuarantineTimers()
+	}
+	if s.configPath != "" {
+		as.totpRecoveryFile = filepath.Join(filepath.Dir(s.configPath), "totp-recovery-state.json")
+		if err := as.loadTOTPRecoveryState(); err != nil {
+			log.Warn("totp recovery state load failed", "path", as.totpRecoveryFile, "err", err)
+		}
 	}
 	s.wsAudit.CompareAndSwap(nil, as.audit)
 	return as
@@ -475,6 +488,9 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/users/update", a.authRole(roleAdmin, a.handleUserUpdate))
 	mux.HandleFunc("POST /api/users/password", a.auth(a.handleUserPassword)) // self or admin (checked inside)
 	mux.HandleFunc("POST /api/users/delete", a.authRole(roleAdmin, a.handleUserDelete))
+	mux.HandleFunc("POST /api/users/totp/reset-recovery", a.auth(a.handleUserTOTPRecoveryReset))
+	mux.HandleFunc("POST /api/users/totp/enroll", a.auth(a.handleUserTOTPEnroll))
+	mux.HandleFunc("POST /api/users/totp/disable", a.auth(a.handleUserTOTPDisable))
 	mux.HandleFunc("GET /api/users/decision", a.auth(a.handlePendingAccountReview))
 	mux.HandleFunc("POST /api/users/decision", a.auth(a.handlePolicyReviewDecision))
 	mux.HandleFunc("GET /api/audit", a.auth(a.handleAudit))
@@ -751,8 +767,10 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username     string `json:"username"`
+		Password     string `json:"password"`
+		TOTPCode     string `json:"totp_code,omitempty"`
+		RecoveryCode string `json:"recovery_code,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -786,7 +804,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 			same := false
 			if live != nil {
 				for _, cur := range live.cfg.Users {
-					if cur == u {
+					if reflect.DeepEqual(cur, u) {
 						same = true
 						break
 					}
@@ -796,6 +814,64 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 				a.srv.applyMu.Unlock()
 				http.Error(w, "account state changed; login again", 409)
 				return
+			}
+			ukey := totpAccountKey(u)
+			effEnabled, effSecret := a.effectiveTOTPLocked(u, ukey)
+			if effEnabled && effSecret != "" {
+				usedRecovery := false
+				if strings.TrimSpace(req.RecoveryCode) != "" {
+					curHashes := u.TOTPRecoveryHashes
+					if a.totpRecoveryState != nil {
+						if override, exists := a.totpRecoveryState[ukey]; exists {
+							curHashes = override
+						}
+					}
+					if rem, ok := consumeTOTPRecoveryCode(curHashes, req.RecoveryCode); ok {
+						usedRecovery = true
+						if a.totpRecoveryState == nil {
+							a.totpRecoveryState = map[string][]string{}
+						}
+						a.totpRecoveryState[ukey] = rem
+						if err := a.saveTOTPRecoveryStateLocked(); err != nil && a.log != nil {
+							a.log.Warn("totp recovery state persist failed", "err", err)
+						}
+						a.audit.add(u.Username, "login.totp.recovery_used", fmt.Sprintf("remaining=%d remote=%s", len(rem), adminRemoteHost(r)))
+					} else {
+						a.srv.applyMu.Unlock()
+						a.loginLimiter.failure(keys, now)
+						a.audit.add(u.Username, "login.totp.recovery_failed", "remote="+adminRemoteHost(r))
+						http.Error(w, "invalid credentials", http.StatusUnauthorized)
+						return
+					}
+				}
+				if !usedRecovery {
+					var lastStep int64
+					if a.lastTOTPStep != nil {
+						lastStep = a.lastTOTPStep[ukey]
+					}
+					totpSec, derr := decryptTOTPSecret(effSecret)
+					if derr != nil {
+						a.srv.applyMu.Unlock()
+						a.audit.add(u.Username, "login.totp.decrypt_failed", "remote="+adminRemoteHost(r))
+						http.Error(w, "invalid credentials", http.StatusUnauthorized)
+						return
+					}
+					ok, step, terr := totp.Verify(totpSec, req.TOTPCode, now, lastStep, totp.Config{Digits: 6, Period: 30, Skew: 1})
+					if terr != nil || !ok {
+						a.srv.applyMu.Unlock()
+						a.loginLimiter.failure(keys, now)
+						a.audit.add(u.Username, "login.totp.failed", "remote="+adminRemoteHost(r))
+						http.Error(w, "invalid credentials", http.StatusUnauthorized)
+						return
+					}
+					if a.lastTOTPStep == nil {
+						a.lastTOTPStep = map[string]int64{}
+					}
+					a.lastTOTPStep[ukey] = step
+					if err := a.saveTOTPRecoveryStateLocked(); err != nil && a.log != nil {
+						a.log.Warn("totp replay state persist failed", "err", err)
+					}
+				}
 			}
 			tok, err := a.sessions.createLocalWithError(u.Username, u.AccountID, u.Role)
 			a.srv.applyMu.Unlock()
@@ -874,9 +950,19 @@ func (a *adminServer) handleWhoami(w http.ResponseWriter, r *http.Request) {
 func (a *adminServer) handleUsers(w http.ResponseWriter, _ *http.Request) {
 	cfg := a.srv.rt.Load().cfg
 	out := make([]map[string]any, 0, len(cfg.Users))
+	a.srv.applyMu.Lock()
 	for _, u := range cfg.Users {
-		out = append(out, map[string]any{"username": u.Username, "account_id": u.AccountID, "role": u.Role, "disabled": u.Disabled})
+		ukey := totpAccountKey(u)
+		effEnabled, _ := a.effectiveTOTPLocked(u, ukey)
+		rem := len(u.TOTPRecoveryHashes)
+		if a.totpRecoveryState != nil {
+			if override, ok := a.totpRecoveryState[ukey]; ok {
+				rem = len(override)
+			}
+		}
+		out = append(out, map[string]any{"username": u.Username, "account_id": u.AccountID, "role": u.Role, "disabled": u.Disabled, "totp_enabled": effEnabled, "totp_recovery_remaining": rem})
 	}
+	a.srv.applyMu.Unlock()
 	writeJSON(w, out)
 }
 
@@ -892,6 +978,315 @@ func (a *adminServer) handleUserPassword(w http.ResponseWriter, r *http.Request)
 }
 func (a *adminServer) handleUserDelete(w http.ResponseWriter, r *http.Request) {
 	a.prepareAccountReview(w, r, "delete")
+}
+
+// handleUserTOTPRecoveryReset replaces a local account's one-time TOTP recovery
+// codes and returns the new plaintext codes once (only SHA-256 hashes are kept).
+type totpEnrollRecord struct {
+	Enabled bool   `json:"enabled"`
+	Secret  string `json:"secret,omitempty"`
+}
+
+type totpPersistedState struct {
+	Version        int                         `json:"version"`
+	RecoveryHashes map[string][]string         `json:"recovery_hashes,omitempty"`
+	LastStep       map[string]int64            `json:"last_step,omitempty"`
+	Enrolled       map[string]totpEnrollRecord `json:"enrolled,omitempty"`
+}
+
+func totpAccountKey(u UserConfig) string {
+	if u.AccountID != "" {
+		return u.AccountID
+	}
+	return "legacy:" + strings.ToLower(u.Username)
+}
+
+func (a *adminServer) effectiveTOTPLocked(u UserConfig, ukey string) (bool, string) {
+	if a.totpEnrolledState != nil {
+		if rec, ok := a.totpEnrolledState[ukey]; ok {
+			return rec.Enabled, rec.Secret
+		}
+	}
+	return u.TOTPEnabled, u.TOTPSecret
+}
+
+func (a *adminServer) loadTOTPRecoveryState() error {
+	if a.totpRecoveryFile == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(a.totpRecoveryFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var st totpPersistedState
+	if err := json.Unmarshal(raw, &st); err == nil && st.Version >= 2 {
+		a.srv.applyMu.Lock()
+		a.totpRecoveryState = st.RecoveryHashes
+		a.lastTOTPStep = st.LastStep
+		a.totpEnrolledState = st.Enrolled
+		a.srv.applyMu.Unlock()
+		return nil
+	}
+	var legacy map[string][]string
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		return err
+	}
+	a.srv.applyMu.Lock()
+	a.totpRecoveryState = legacy
+	a.srv.applyMu.Unlock()
+	return nil
+}
+
+func (a *adminServer) saveTOTPRecoveryStateLocked() error {
+	if a.totpRecoveryFile == "" {
+		return nil
+	}
+	st := totpPersistedState{
+		Version:        2,
+		RecoveryHashes: a.totpRecoveryState,
+		LastStep:       a.lastTOTPStep,
+		Enrolled:       a.totpEnrolledState,
+	}
+	b, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(a.totpRecoveryFile), 0700); err != nil {
+		return err
+	}
+	tmp := a.totpRecoveryFile + ".tmp"
+	if err := os.WriteFile(tmp, b, 0600); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, 0600)
+	return os.Rename(tmp, a.totpRecoveryFile)
+}
+
+func (a *adminServer) canManageAccountTOTP(r *http.Request, target UserConfig) bool {
+	id := who(r)
+	// Self-service always allowed for the authenticated local account owner.
+	if id.accountID != "" && id.accountID == target.AccountID {
+		return true
+	}
+	if id.user != "" && strings.EqualFold(id.user, target.Username) && target.AccountID == "" {
+		return true
+	}
+	// Break-glass bearer token (explicit emergency admin) may reset another account.
+	if id.method == "break_glass" {
+		return true
+	}
+	return false
+}
+
+// handleUserTOTPRecoveryReset replaces a local account's one-time TOTP recovery
+// codes and returns the new plaintext codes once (only SHA-256 hashes are kept).
+// Restricted to the account owner (self-service) or explicit break-glass token.
+func (a *adminServer) handleUserTOTPRecoveryReset(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	req.Username = strings.TrimSpace(req.Username)
+	if req.Username == "" {
+		http.Error(w, "username required", http.StatusBadRequest)
+		return
+	}
+	plain, hashes, err := generateTOTPRecoveryCodes(8)
+	if err != nil {
+		http.Error(w, "recovery code generation failed", http.StatusInternalServerError)
+		return
+	}
+	a.srv.applyMu.Lock()
+	live := a.srv.rt.Load()
+	if live == nil {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	found := false
+	var target UserConfig
+	for i := range live.cfg.Users {
+		if strings.EqualFold(live.cfg.Users[i].Username, req.Username) {
+			target = live.cfg.Users[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if !a.canManageAccountTOTP(r, target) {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "only the account owner or break-glass admin may reset TOTP recovery codes", http.StatusForbidden)
+		return
+	}
+	ukey := totpAccountKey(target)
+	effEnabled, _ := a.effectiveTOTPLocked(target, ukey)
+	if !effEnabled {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "TOTP is not enabled for this account", http.StatusBadRequest)
+		return
+	}
+	if a.totpRecoveryState == nil {
+		a.totpRecoveryState = map[string][]string{}
+	}
+	a.totpRecoveryState[ukey] = hashes
+	if err := a.saveTOTPRecoveryStateLocked(); err != nil {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "failed to persist recovery codes", http.StatusInternalServerError)
+		return
+	}
+	a.srv.applyMu.Unlock()
+	a.audit.add(who(r).user, "user.totp.recovery_reset", fmt.Sprintf("target=%s account_id=%s count=%d", target.Username, target.AccountID, len(plain)))
+	writeJSON(w, map[string]any{"username": target.Username, "recovery_codes": plain, "remaining": len(plain)})
+}
+
+// handleUserTOTPEnroll allows a local user (or break-glass admin) to opt in to
+// RFC 6238 TOTP MFA. Uses encryptTOTPSecret automatically when
+// WAF_TOTP_ENCRYPTION_KEY is configured.
+func (a *adminServer) handleUserTOTPEnroll(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Username) == "" {
+		req.Username = who(r).user
+	}
+	var secRaw [20]byte
+	if _, err := rand.Read(secRaw[:]); err != nil {
+		http.Error(w, "totp secret generation failed", http.StatusInternalServerError)
+		return
+	}
+	plainSec := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secRaw[:])
+	storedSec := plainSec
+	encrypted := false
+	if enc, eerr := encryptTOTPSecret(plainSec); eerr == nil {
+		storedSec = enc
+		encrypted = true
+	}
+	plainCodes, hashes, err := generateTOTPRecoveryCodes(8)
+	if err != nil {
+		http.Error(w, "recovery code generation failed", http.StatusInternalServerError)
+		return
+	}
+	a.srv.applyMu.Lock()
+	live := a.srv.rt.Load()
+	if live == nil {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	found := false
+	var target UserConfig
+	for i := range live.cfg.Users {
+		if strings.EqualFold(live.cfg.Users[i].Username, req.Username) {
+			target = live.cfg.Users[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if !a.canManageAccountTOTP(r, target) {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "only the account owner or break-glass admin may enroll TOTP", http.StatusForbidden)
+		return
+	}
+	ukey := totpAccountKey(target)
+	if a.totpEnrolledState == nil {
+		a.totpEnrolledState = map[string]totpEnrollRecord{}
+	}
+	if a.totpRecoveryState == nil {
+		a.totpRecoveryState = map[string][]string{}
+	}
+	a.totpEnrolledState[ukey] = totpEnrollRecord{Enabled: true, Secret: storedSec}
+	a.totpRecoveryState[ukey] = hashes
+	if err := a.saveTOTPRecoveryStateLocked(); err != nil {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "failed to persist TOTP enrollment", http.StatusInternalServerError)
+		return
+	}
+	a.srv.applyMu.Unlock()
+	a.audit.add(who(r).user, "user.totp.enrolled", fmt.Sprintf("target=%s account_id=%s encrypted=%t", target.Username, target.AccountID, encrypted))
+	writeJSON(w, map[string]any{
+		"username": target.Username,
+		"secret":   plainSec,
+		"otpauth_url": func() string {
+			u, _ := totp.ProvisioningURI("waf-proxy", target.Username, plainSec, totp.Config{Digits: 6, Period: 30, Skew: 1})
+			return u
+		}(),
+		"recovery_codes": plainCodes,
+		"encrypted":      encrypted,
+	})
+}
+
+// handleUserTOTPDisable disables opt-in TOTP MFA for the account owner (or break-glass admin).
+func (a *adminServer) handleUserTOTPDisable(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		http.Error(w, "bad json", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Username) == "" {
+		req.Username = who(r).user
+	}
+	a.srv.applyMu.Lock()
+	live := a.srv.rt.Load()
+	if live == nil {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "runtime unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	found := false
+	var target UserConfig
+	for i := range live.cfg.Users {
+		if strings.EqualFold(live.cfg.Users[i].Username, req.Username) {
+			target = live.cfg.Users[i]
+			found = true
+			break
+		}
+	}
+	if !found {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "user not found", http.StatusNotFound)
+		return
+	}
+	if !a.canManageAccountTOTP(r, target) {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "only the account owner or break-glass admin may disable TOTP", http.StatusForbidden)
+		return
+	}
+	ukey := totpAccountKey(target)
+	if a.totpEnrolledState == nil {
+		a.totpEnrolledState = map[string]totpEnrollRecord{}
+	}
+	a.totpEnrolledState[ukey] = totpEnrollRecord{Enabled: false}
+	delete(a.totpRecoveryState, ukey)
+	delete(a.lastTOTPStep, ukey)
+	if err := a.saveTOTPRecoveryStateLocked(); err != nil {
+		a.srv.applyMu.Unlock()
+		http.Error(w, "failed to persist TOTP disable", http.StatusInternalServerError)
+		return
+	}
+	a.srv.applyMu.Unlock()
+	a.audit.add(who(r).user, "user.totp.disabled", fmt.Sprintf("target=%s account_id=%s", target.Username, target.AccountID))
+	writeJSON(w, map[string]any{"username": target.Username, "totp_enabled": false})
 }
 
 func (a *adminServer) handleAudit(w http.ResponseWriter, r *http.Request) {
@@ -1559,6 +1954,26 @@ func (a *adminServer) handleFS(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func preserveCaptchaSecrets(cur Config, next *Config) {
+	prev := map[string]string{}
+	for _, sc := range cur.Sites {
+		if sc.LoginCaptcha != nil && sc.LoginCaptcha.SecretKey != "" {
+			prev[sc.Name] = sc.LoginCaptcha.SecretKey
+		}
+	}
+	for i := range next.Sites {
+		lc := next.Sites[i].LoginCaptcha
+		if lc == nil || lc.SecretKey != "" {
+			continue
+		}
+		if old, ok := prev[next.Sites[i].Name]; ok {
+			cp := *lc
+			cp.SecretKey = old
+			next.Sites[i].LoginCaptcha = &cp
+		}
+	}
+}
+
 func (a *adminServer) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	rt := a.srv.rt.Load()
 	if rt == nil {
@@ -1585,10 +2000,17 @@ func (a *adminServer) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	c.Sites = append([]SiteConfig(nil), c.Sites...)
 	for i := range c.Sites {
 		c.Sites[i].RuleVersion = nil
+		if c.Sites[i].LoginCaptcha != nil {
+			lc := *c.Sites[i].LoginCaptcha
+			lc.SecretKey = ""
+			c.Sites[i].LoginCaptcha = &lc
+		}
 	}
 	users := make([]UserConfig, len(c.Users)) // copy with hashes blanked
 	for i, u := range c.Users {
 		u.PasswordHash = ""
+		u.TOTPSecret = ""
+		u.TOTPRecoveryHashes = nil
 		users[i] = u
 	}
 	c.Users = users
@@ -1836,6 +2258,7 @@ func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			c.HA.PeerToken = cur.HA.PeerToken
 		}
 		preserveHSMSecretRefs(cur, &c)
+		preserveCaptchaSecrets(cur, &c)
 		// Users are managed only through the dedicated user endpoints; a general
 		// config save can never replace password hashes with redacted UI data.
 		c.Users = append([]UserConfig(nil), cur.Users...)

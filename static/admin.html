@@ -264,6 +264,8 @@
     <h1>waf-proxy <span>/ console</span></h1>
     <div class="field"><label for="g_user">Username</label><input type="text" id="g_user" autocomplete="username" spellcheck="false"></div>
     <div class="field"><label for="g_pass">Password</label><input type="password" id="g_pass" autocomplete="current-password"></div>
+    <div class="field"><label for="g_totp">TOTP code (optional)</label><input type="text" id="g_totp" inputmode="numeric" autocomplete="one-time-code" placeholder="6-digit code if MFA enabled"></div>
+    <div class="field"><label for="g_recovery">Recovery code (optional)</label><input type="text" id="g_recovery" autocomplete="off" placeholder="XXXX-XXXX-XX if TOTP lost"></div>
     <div class="gor"><span>or</span></div>
     <div class="field"><label for="g_token">Admin token</label><input type="password" id="g_token" autocomplete="off" placeholder="emergency administrator token"></div>
     <button class="btn primary" id="g_go" type="submit" style="width:100%;margin-top:6px">Sign in</button>
@@ -710,6 +712,26 @@
         <pre style="white-space:pre-wrap">"cookie_contract": {"mode":"DETECT","target_origin":"https://app.example.test","cookies":[{"name":"app_session","path":"/","ownership":"SERVER","purpose":"SESSION","value_policy":"OPAQUE","secure":true,"http_only":true,"same_site":"LAX","lifetime":"SESSION"}]}</pre>
         <p>WebSocket E14.1 protocol foundation (untested): omit <code>websocket_protocol</code> to refuse upgrades; exact reviewed direct TLS HTTP/1.1 GET paths and same Origin only. No negotiated extensions, subprotocols, CONNECT, raw tunnel, HA or E11/E12.2/E13.2 enforcement co-binding. Validates both directions and reassembles bounded messages; optional E14.2 full-message contract below; without it protocol-only, not payload-inspected. No full-protection claim. Default lifetime 60 seconds. With reviewed bidirectional inspection, optional max_session_seconds (60–600) permits longer sessions without increasing existing total byte/frame limits; unfinished frame/message assembly remains bounded at 60 seconds. Optional decline_browser_compression accepts only the exact common browser offer and removes it before proxying; compression remains disabled.</p>
         <pre style="white-space:pre-wrap">"websocket_protocol": {"target_origin":"https://app.example.test","paths":["/socket"]}</pre>
+        <details style="margin-top:10px">
+          <summary>E08.2 CAPTCHA (DDoS / login retry) &amp; E14.2 WebSocket config builder</summary>
+          <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+            <div class="field"><label for="cfg_cap_enabled"><input type="checkbox" id="cfg_cap_enabled"> Enable <code>login_captcha</code></label></div>
+            <div class="field"><label for="cfg_cap_provider">Provider</label><select id="cfg_cap_provider"><option value="self">self (built-in PoW)</option><option value="google">google (reCAPTCHA v2/v3)</option></select></div>
+            <div class="field"><label for="cfg_cap_paths">Paths (comma-sep, empty = all)</label><input id="cfg_cap_paths" placeholder="/login,/api/auth"></div>
+            <div class="field"><label for="cfg_cap_trigger">Trigger after N req (0 = always)</label><input id="cfg_cap_trigger" type="number" min="0" max="100000" value="5"></div>
+            <div class="field"><label for="cfg_cap_window">Window (sec)</label><input id="cfg_cap_window" type="number" min="1" max="3600" value="60"></div>
+            <div class="field"><label for="cfg_cap_pass_ttl">Pass cookie TTL (sec)</label><input id="cfg_cap_pass_ttl" type="number" min="60" max="86400" value="900"></div>
+            <div class="field"><label for="cfg_cap_sitekey">Google site_key</label><input id="cfg_cap_sitekey" placeholder="required for google"></div>
+            <div class="field"><label for="cfg_cap_secret">Secret key (blanked on API read)</label><input id="cfg_cap_secret" type="password" placeholder="min 16 chars for self"></div>
+          </div>
+          <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+            <div class="field"><label for="cfg_ws_depth">WS JSON max_depth (0 = flat, 1–8)</label><input id="cfg_ws_depth" type="number" min="0" max="8" value="0"></div>
+            <div class="field"><label for="cfg_ws_agg_msg">WS aggregate_messages_per_second</label><input id="cfg_ws_agg_msg" type="number" min="0" max="65536" value="0"></div>
+            <div class="field"><label for="cfg_ws_agg_bytes">WS aggregate_bytes_per_second</label><input id="cfg_ws_agg_bytes" type="number" min="0" value="0"></div>
+            <div class="actions"><button type="button" class="btn sm" id="cfg_cap_preview_btn">Generate JSON snippet</button></div>
+          </div>
+          <pre id="cfg_cap_preview" style="white-space:pre-wrap;margin-top:6px"></pre>
+        </details>
         <p>E14.2 (untested): optional <code>inspection</code> inside websocket_protocol requires one contract per configured path and both directions. E14.3 (untested): each endpoint may set mode LEARN, DETECT or ENFORCE (omitted = ENFORCE). LEARN/DETECT observe content mismatches without blocking those mismatches; protocol, DENY and resource budgets always refuse. No automatic policy learning or HTTP Coraza payload equivalence. Durable metadata-only admission audit required; session end audit attempted. Normal peer Close starts a fixed 5-second grace for the reciprocal Close (within the original lifetime); both relay methods are fenced and joined before handler end audit. Both local writes do not prove peer receipt. Protocol/policy refusal, operator stop and reload/shutdown remain hard stops; HA and unknown subprotocol remain refused. Named global MFA Reviewer session inventory: GET /api/security/websocket-governance (bounded metadata, runtime-local; old sessions close on policy apply). Compression REFUSE (zero decompression budget), text exact allowlist, binary prefix/size only, JSON flat scalar fields; not general attack detection.</p>
         <pre style="white-space:pre-wrap">"inspection": {"compression":"REFUSE","endpoints":[{"path":"/socket","mode":"ENFORCE","client_to_backend":{"kind":"JSON","max_bytes":1024,"messages_per_second":4,"bytes_per_second":4096,"json_fields":[{"name":"action","type":"STRING","required":true,"max_string_bytes":32}]},"backend_to_client":{"kind":"TEXT","max_bytes":32,"messages_per_second":4,"bytes_per_second":128,"text_allowlist":["ok"]}}]}</pre>
         <p>Use LOGIN with PRE_SESSION, SSO_CALLBACK for explicit GET/POST callbacks, API or CROSS_SITE_INTEGRATION for exact separate routes. FORM and APPLICATION_MANAGED token carriers are not inspected. Listed origins are observation categories only, never exemptions.</p>
@@ -3870,7 +3892,7 @@
     if(!id||!issuer||!jwks){ toast("issuer ID, issuer, and JWKS URL are required","warn"); return; }
     const split=v=>v.split(",").map(x=>x.trim()).filter(Boolean);
     const reason=await askText("Reason for reviewed issuer staging or retirement:");if(!reason||!reason.trim())return;
-    try{ const body={issuer:{id,name:$("api_idp_name").value.trim(),issuer,jwks_url:jwks,audiences:split($("api_idp_aud").value),allowed_algs:split($("api_idp_algs").value),tenant_claim:$("api_idp_tenant").value.trim(),subject_claim:$("api_idp_subject").value.trim(),client_id_claim:$("api_idp_client").value.trim(),clock_skew_sec:Number($("api_idp_skew").value),cache_ttl_sec:Number($("api_idp_ttl").value),roles_claim:$("api_idp_roles").value.trim(),scopes_claim:$("api_idp_scopes").value.trim(),enabled:$("api_idp_enabled").checked,local_jwks:$("api_idp_local_jwks").checked},reason:reason.trim(),replace_local:$("api_idp_replace_local").checked},url="/api/security/identity/issuers",p=await api(url,{method:"POST",body:JSON.stringify({...body,preview:true})});if(body.replace_local&&!p.snapshot_ready){alert("Provision the independently trusted local snapshot using the existing host procedure for binding SHA-256: "+p.issuer_binding_sha256+". No configuration was committed. Then preview again.");return;}if(!confirm("Confirm reviewed issuer metadata. Enabled: "+p.enabled+". External trust not qualified. Issuer binding SHA-256: "+p.issuer_binding_sha256+". Snapshot SHA-256: "+(p.snapshot_sha256||"not applicable")+". Input SHA-256: "+p.input_sha256))return;await api(url,{method:"POST",body:JSON.stringify({...body,base_sha256:p.base_sha256,input_sha256:p.input_sha256,...(body.replace_local?{snapshot_sha256:p.snapshot_sha256}:{})})});$("api_idp_replace_local").checked=false;toast(body.replace_local?"Local issuer updated; explicit cache refresh required":"Issuer metadata committed; external trust not qualified");loadAPISecurity(); }
+    try{ const body={issuer:{id,name:$("api_idp_name").value.trim(),issuer,jwks_url:jwks,audiences:split($("api_idp_aud").value),allowed_algs:split($("api_idp_algs").value),tenant_claim:$("api_idp_tenant").value.trim(),subject_claim:$("api_idp_subject").value.trim(),client_id_claim:$("api_idp_client").value.trim(),clock_skew_sec:Number($("api_idp_skew").value),cache_ttl_sec:Number($("api_idp_ttl").value),roles_claim:$("api_idp_roles").value.trim(),scopes_claim:$("api_idp_scopes").value.trim(),enabled:$("api_idp_enabled").checked,local_jwks:$("api_idp_local_jwks").checked},reason:reason.trim(),replace_local:$("api_idp_replace_local").checked},url="/api/security/identity/issuers",p=await api(url,{method:"POST",body:JSON.stringify({...body,preview:true})});if(body.replace_local&&!p.snapshot_ready){toast("Provision the independently trusted local snapshot using the existing host procedure for binding SHA-256: "+p.issuer_binding_sha256+". No configuration was committed. Then preview again.","warn");return;}if(!confirm("Confirm reviewed issuer metadata. Enabled: "+p.enabled+". External trust not qualified. Issuer binding SHA-256: "+p.issuer_binding_sha256+". Snapshot SHA-256: "+(p.snapshot_sha256||"not applicable")+". Input SHA-256: "+p.input_sha256))return;await api(url,{method:"POST",body:JSON.stringify({...body,base_sha256:p.base_sha256,input_sha256:p.input_sha256,...(body.replace_local?{snapshot_sha256:p.snapshot_sha256}:{})})});$("api_idp_replace_local").checked=false;toast(body.replace_local?"Local issuer updated; explicit cache refresh required":"Issuer metadata committed; external trust not qualified");loadAPISecurity(); }
     catch(e){ toast(e.message,"err"); }
   };
   $("api_refresh").onclick=()=>loadAPISecurity();
@@ -4832,7 +4854,12 @@
     const u=$("g_user").value.trim(), p=$("g_pass").value, tok=$("g_token").value.trim();
     try{
       if(u && p){
-        const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({username:u,password:p})});
+        const payload={username:u,password:p};
+        const totp=($("g_totp")?.value||"").trim();
+        const rec=($("g_recovery")?.value||"").trim();
+        if(totp) payload.totp_code=totp;
+        if(rec) payload.recovery_code=rec;
+        const r=await fetch("/api/login",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
         if(!r.ok) throw new Error((await r.text()).trim()||"invalid credentials");
         const data=await r.json();
         sessionStorage.setItem("waf_token", data.token);
@@ -4843,11 +4870,32 @@
       } else {
         throw new Error("enter username + password, or an admin token");
       }
-      $("g_user").value=""; $("g_pass").value=""; $("g_token").value="";
+      $("g_user").value=""; $("g_pass").value=""; $("g_token").value=""; if($("g_totp"))$("g_totp").value=""; if($("g_recovery"))$("g_recovery").value="";
       location.reload(); // clear prior account DOM/cache/timers before a new console starts
     }catch(err){ $("g_err").textContent=err.message; }
   }
   $("gateform").addEventListener("submit", gateSignIn);
+  const capBtn=$("cfg_cap_preview_btn");
+  if(capBtn) capBtn.onclick=()=>{
+    const out={};
+    if($("cfg_cap_enabled").checked){
+      const prov=$("cfg_cap_provider").value;
+      const paths=($("cfg_cap_paths").value||"").split(",").map(s=>s.trim()).filter(Boolean);
+      const lc={enabled:true,provider:prov,trigger_after_requests:Number($("cfg_cap_trigger").value)||0,trigger_window_seconds:Number($("cfg_cap_window").value)||60,pass_cookie_ttl_seconds:Number($("cfg_cap_pass_ttl").value)||900};
+      if(paths.length) lc.paths=paths;
+      if(prov==="google" && $("cfg_cap_sitekey").value.trim()) lc.site_key=$("cfg_cap_sitekey").value.trim();
+      if($("cfg_cap_secret").value) lc.secret_key=$("cfg_cap_secret").value;
+      out.login_captcha=lc;
+    }
+    const wsDepth=Number($("cfg_ws_depth").value)||0;
+    const wsMsg=Number($("cfg_ws_agg_msg").value)||0;
+    const wsBytes=Number($("cfg_ws_agg_bytes").value)||0;
+    if(wsDepth>0 || wsMsg>0 || wsBytes>0){
+      out.websocket_inspection_limits={max_depth:wsDepth,aggregate_messages_per_second:wsMsg,aggregate_bytes_per_second:wsBytes};
+    }
+    $("cfg_cap_preview").textContent=JSON.stringify(out,null,2);
+  };
+
   $("signout").onclick=async()=>{
     if((hasUnsavedEdits()||pageDirty())&&await chooseAction("Sign out with unsaved changes?",'<p>Unsaved edits in this browser will be lost.</p>',[['leave','Discard edits and sign out'],['cancel','Keep editing']])!=="leave")return;
     rgClear("Sign-out requested; refresh if sign-out fails.");
@@ -4955,6 +5003,7 @@
           <button class="btn sm usave">Save</button>
           <button class="btn sm utoggle">${u.disabled?"Enable":"Disable"}</button>
           <button class="btn sm upw">Reset pw</button>
+          <button class="btn sm urecovery" data-totp="${u.totp_enabled?"1":"0"}" title="${u.totp_enabled?"Remaining recovery codes: "+(Number(u.totp_recovery_remaining)||0):"TOTP not enabled"}">${u.totp_enabled?`Reset TOTP codes (${Number(u.totp_recovery_remaining)||0})`:"TOTP off"}</button>
           <button class="btn sm danger udel">✕</button></td></tr>`).join("");
       $("userlist").querySelectorAll("tr").forEach(tr=>{
         const u=tr.dataset.u, account_id=tr.dataset.aid;
@@ -4962,6 +5011,20 @@
         tr.querySelector(".usave").onclick=async()=>{ try{ await accountOperation("update",{username:u,account_id,role:tr.querySelector(".urole").value}); toast("updated "+u); loadUsers(); loadAudit(); }catch(e){ toast(e.message,"err"); } };
         tr.querySelector(".utoggle").onclick=async()=>{ const dis=tr.querySelector(".utoggle").textContent==="Disable"; try{ await accountOperation("update",{username:u,account_id,disabled:dis}); toast((dis?"disabled ":"enabled ")+u); loadUsers(); loadAudit(); }catch(e){ toast(e.message,"err"); } };
         tr.querySelector(".upw").onclick=async()=>{ const input=await askForm("Reset password for "+u,[{key:"password",label:"New password",type:"password",required:true,validate:v=>v.length>=8?"":"Use at least 8 characters."}],{},"Reset password");if(!input)return;const p=input.password; try{ await accountOperation("password",{username:u,account_id,password:p}); toast("password reset for "+u); loadAudit(); }catch(e){ toast(e.message,"err"); } };
+        const recBtn=tr.querySelector(".urecovery");
+        if(recBtn){
+          recBtn.disabled=recBtn.dataset.totp!=="1"||curUser?.can_manage_users!==true;
+          recBtn.onclick=async()=>{
+            if(recBtn.dataset.totp!=="1")return;
+            if(await chooseAction("Reset TOTP recovery codes for "+u+"?","<p>Existing unused recovery codes will be invalidated immediately.</p>",[["reset","Generate 8 new codes"],["cancel","Cancel"]])!=="reset")return;
+            try{
+              const res=await api("/api/users/totp/reset-recovery",{method:"POST",body:JSON.stringify({username:u})});
+              const list=(res.recovery_codes||[]).map(c=>esc(c)).join("\n");
+              await chooseAction("New TOTP recovery codes for "+u,'<p>Save these codes now. They are shown only once.</p><pre style="white-space:pre-wrap;user-select:all">'+list+'</pre>',[["done","Done"]]);
+              loadUsers();loadAudit();
+            }catch(e){toast(e.message,"err");}
+          };
+        }
         tr.querySelector(".udel").onclick=async()=>{ if(!confirm("Delete user "+u+"?")) return; try{ await accountOperation("delete",{username:u,account_id}); toast("deleted "+u); loadUsers(); loadAudit(); }catch(e){ toast(e.message,"err"); } };
       });
     }catch(e){}
@@ -5067,9 +5130,8 @@
     if(!f){ toast("choose a .wafupdate file","err"); return; }
     try{
       const buf=await f.arrayBuffer();
-      const r=await fetch("/api/update/stage",{method:"POST",headers:{Authorization:"Bearer "+getToken()},body:buf});
-      const data=await r.json();
-      if(!r.ok) throw new Error(data.error||"verification failed");
+      const data=await api("/api/update/stage",{method:"POST",headers:{"Content-Type":"application/octet-stream"},body:buf},true);
+      if(data&&data.error) throw new Error(data.error);
       toast("Package verified and ready: v"+data.version);
       renderStaged({version:data.version,notes:data.notes}, data);
       $("upd_restart").style.display="none";

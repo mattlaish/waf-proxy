@@ -193,6 +193,7 @@ type SiteConfig struct {
 	CookieContract     *cookieContractConfig    `json:"cookie_contract,omitempty"`
 	WebSocketProtocol  *websocketProtocolConfig `json:"websocket_protocol,omitempty"`
 	UploadPolicy       *uploadSitePolicy        `json:"upload_policy,omitempty"`
+	LoginCaptcha       *loginCaptchaConfig      `json:"login_captcha,omitempty"`
 }
 
 type Config struct {
@@ -428,6 +429,9 @@ func (c Config) validateDraft() error {
 	if err := validateThreatPolicies(c); err != nil {
 		return err
 	}
+	if err := validateSiteCaptchas(c); err != nil {
+		return err
+	}
 	if err := validateSignalObservations(c); err != nil {
 		return err
 	}
@@ -557,6 +561,9 @@ func (c Config) validate() error {
 		return err
 	}
 	if err := validateThreatPolicies(c); err != nil {
+		return err
+	}
+	if err := validateSiteCaptchas(c); err != nil {
 		return err
 	}
 	if err := validateSignalObservations(c); err != nil {
@@ -1881,6 +1888,15 @@ func (s *server) buildRuntimeWithRulePins(cfg Config, pins map[string]ruleSnapsh
 			}
 			handler = csrf.wrap(handler)
 		}
+		if sc.LoginCaptcha != nil && sc.LoginCaptcha.Enabled {
+			cv, err := newCaptchaVerifier(*sc.LoginCaptcha)
+			if err != nil {
+				rt.close()
+				return nil, fmt.Errorf("site %q login captcha: %w", sc.Name, err)
+			}
+			cv.audit = &s.wsAudit
+			handler = cv.wrap(sc.Name, handler)
+		}
 		sr := &siteRuntime{
 			handler: clientIPs.wrap(wsIngress(sc.WebSocketProtocol, handler)),
 			cfg:     sc,
@@ -3141,6 +3157,11 @@ func main() {
 		log.Error("could not load saved GraphQL security state")
 		os.Exit(1)
 	}
+	if rep, err := verifyAPIStateManifest(*configPath); err != nil {
+		log.Warn("could not verify API state manifest", "err", err)
+	} else if rep.Present && !rep.Consistent {
+		log.Warn("API state manifest mismatch detected", "missing", rep.Missing, "mismatched", rep.Mismatched, "added", rep.Added)
+	}
 	if err := s.apply(cfg); err != nil {
 		log.Error("initial build failed", "err", err)
 		os.Exit(1)
@@ -3358,10 +3379,10 @@ func main() {
 	}
 	close(sitemapStop)  // final site-map flush includes drained observations
 	close(apiStateStop) // final API intelligence flush includes drained observations
-	sitemapWG.Wait()
-	apiStateWG.Wait()
-	recordShutdownResult("site map final snapshot", <-sitemapFinal)
-	recordShutdownResult("API state final snapshots", <-apiStateFinal)
+	// Bound final snapshot waits with shutCtx so a stalled filesystem cannot
+	// block shutdown indefinitely; a timeout leaves shutdownIncomplete=true.
+	recordShutdownResult("site map final snapshot", awaitFinalSnapshot(shutCtx, sitemapFinal))
+	recordShutdownResult("API state final snapshots", awaitFinalSnapshot(shutCtx, apiStateFinal))
 	// Persist accepted ingress without making additional delivery attempts on shutdown.
 	recordShutdownResult("active incident final custody", notifier.finishIncidentRecovery(shutCtx))
 	drained := true
