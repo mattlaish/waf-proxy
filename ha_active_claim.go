@@ -118,14 +118,24 @@ func haClaimActive(configPath string) (uint64, error) {
 	}
 	next++
 	claim := haActiveClaim{Version: 1, NodeID: cfg.HA.NodeID, Epoch: next, Issued: time.Now().Unix()}
-	if err := writeHAJSON(haClaimPath(configPath), claim); err != nil {
+	claimPath := haClaimPath(configPath)
+	tmpPath := claimPath + ".tmp"
+	if err := writeHAJSON(tmpPath, claim); err != nil {
+		_ = os.Remove(tmpPath)
 		return 0, err
 	}
-	// Readable by the service user that owns the configuration.
+	// Set ownership before publishing so a chown failure never leaves an updated claim behind.
 	if fi, err := os.Stat(configPath); err == nil {
 		if uid, gid, ok := fileOwner(fi); ok {
-			_ = os.Chown(haClaimPath(configPath), uid, gid)
+			if err := os.Chown(tmpPath, uid, gid); err != nil {
+				_ = os.Remove(tmpPath)
+				return 0, fmt.Errorf("chown HA claim: %w", err)
+			}
 		}
+	}
+	if err := os.Rename(tmpPath, claimPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return 0, err
 	}
 	return next, nil
 }
@@ -140,6 +150,9 @@ func (s *server) haLocalEpoch() uint64 {
 	defer haEpochMu.Unlock()
 	st, err := loadHAEpochState(s.configPath, rt.cfg.HA.NodeID)
 	if err != nil {
+		if s.log != nil {
+			s.log.Error("HA epoch state unreadable; advertising 0", "err", err)
+		}
 		return 0
 	}
 	return st.Own
@@ -165,8 +178,18 @@ func (s *server) haReconcileRole(peerEpoch uint64) (fresh bool, err error) {
 	}
 	changed := false
 	var claim haActiveClaim
-	if ok, e := readHAJSON(haClaimPath(s.configPath), &claim); e == nil && ok && claim.Version == 1 && claim.NodeID == c.NodeID && claim.Epoch > st.Own {
-		st.Own, changed = claim.Epoch, true
+	if ok, e := readHAJSON(haClaimPath(s.configPath), &claim); e != nil {
+		if s.log != nil {
+			s.log.Error("HA active claim unreadable", "err", e)
+		}
+	} else if ok {
+		if claim.Version != 1 || claim.NodeID != c.NodeID {
+			if s.log != nil {
+				s.log.Warn("HA active claim ignored due to version or node mismatch", "version", claim.Version, "claim_node", claim.NodeID)
+			}
+		} else if claim.Epoch > st.Own {
+			st.Own, changed = claim.Epoch, true
+		}
 	}
 	if peerEpoch != 0 && peerEpoch < st.PeerSeen {
 		haEpochMu.Unlock()

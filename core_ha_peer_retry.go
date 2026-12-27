@@ -25,7 +25,9 @@ func (a *adminServer) dispatchHAPeerWithRetry(id string) {
 		if !a.haPeerSenderPending(id) {
 			return
 		}
-		time.Sleep(d)
+		if !a.sleepHAPeerRetry(d) {
+			return
+		}
 		if a.srv == nil || a.srv.draining.Load() || a.haPeerRetryConfig() != start || !a.haPeerSenderPending(id) {
 			return
 		}
@@ -67,4 +69,28 @@ func (a *adminServer) haPeerSenderPending(id string) bool {
 	}
 	rec, ok := records[id]
 	return ok && rec.Terminal == nil && rec.Reservation.Direction == "sender"
+}
+
+// sleepHAPeerRetry waits for d while checking draining periodically so a
+// shutdown stops pending retries promptly instead of sleeping the full delay.
+func (a *adminServer) sleepHAPeerRetry(d time.Duration) bool {
+	if d <= 0 {
+		return a != nil && a.srv != nil && !a.srv.draining.Load()
+	}
+	const step = 100 * time.Millisecond
+	deadline := time.Now().Add(d)
+	for {
+		if a == nil || a.srv == nil || a.srv.draining.Load() {
+			return false
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return true
+		}
+		if rem > step {
+			rem = step
+		}
+		t := time.NewTimer(rem)
+		<-t.C
+	}
 }

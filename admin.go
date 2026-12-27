@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"sort"
 	"strconv"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"waf-proxy/internal/tlsfront"
+	"waf-proxy/internal/totp"
 
 	_ "embed"
 )
@@ -185,6 +187,11 @@ type adminServer struct {
 	scopeRequired        bool
 	scopePolicy          *adminScopePolicy
 	loginLimiter         *loginAttemptLimiter
+	lastTOTPStep         map[string]int64                 // guarded by srv.applyMu; keyed by account_id (persisted)
+	totpRecoveryState    map[string][]string              // guarded by srv.applyMu; keyed by account_id (persisted)
+	totpEnrolledState    map[string]totpEnrollRecord      // guarded by srv.applyMu; runtime opt-in TOTP enrollment
+	totpPending          map[string]totpPendingEnrollment // guarded by srv.applyMu; unconfirmed enrollments (memory only)
+	totpRecoveryFile     string                           // optional sidecar JSON file next to configPath (0600)
 	audit                *auditLog
 	review               policyReview // guarded by srv.applyMu
 	accountReviewVersion string
@@ -237,6 +244,12 @@ func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adm
 	if g := s.uploadGate; g != nil && g.failure != nil {
 		g.failure.audit.CompareAndSwap(nil, as.audit)
 		g.startQuarantineTimers()
+	}
+	if s.configPath != "" {
+		as.totpRecoveryFile = filepath.Join(filepath.Dir(s.configPath), "totp-recovery-state.json")
+		if err := as.loadTOTPRecoveryState(); err != nil {
+			log.Warn("totp recovery state load failed", "path", as.totpRecoveryFile, "err", err)
+		}
 	}
 	s.wsAudit.CompareAndSwap(nil, as.audit)
 	return as
@@ -475,6 +488,10 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("POST /api/users/update", a.authRole(roleAdmin, a.handleUserUpdate))
 	mux.HandleFunc("POST /api/users/password", a.auth(a.handleUserPassword)) // self or admin (checked inside)
 	mux.HandleFunc("POST /api/users/delete", a.authRole(roleAdmin, a.handleUserDelete))
+	mux.HandleFunc("POST /api/users/totp/reset-recovery", a.auth(a.handleUserTOTPRecoveryReset))
+	mux.HandleFunc("POST /api/users/totp/enroll", a.auth(a.handleUserTOTPEnroll))
+	mux.HandleFunc("POST /api/users/totp/confirm", a.auth(a.handleUserTOTPConfirm))
+	mux.HandleFunc("POST /api/users/totp/disable", a.auth(a.handleUserTOTPDisable))
 	mux.HandleFunc("GET /api/users/decision", a.auth(a.handlePendingAccountReview))
 	mux.HandleFunc("POST /api/users/decision", a.auth(a.handlePolicyReviewDecision))
 	mux.HandleFunc("GET /api/audit", a.auth(a.handleAudit))
@@ -751,8 +768,10 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+		Username     string `json:"username"`
+		Password     string `json:"password"`
+		TOTPCode     string `json:"totp_code,omitempty"`
+		RecoveryCode string `json:"recovery_code,omitempty"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil {
 		http.Error(w, "bad json", http.StatusBadRequest)
@@ -786,7 +805,7 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 			same := false
 			if live != nil {
 				for _, cur := range live.cfg.Users {
-					if cur == u {
+					if reflect.DeepEqual(cur, u) {
 						same = true
 						break
 					}
@@ -796,6 +815,64 @@ func (a *adminServer) handleLogin(w http.ResponseWriter, r *http.Request) {
 				a.srv.applyMu.Unlock()
 				http.Error(w, "account state changed; login again", 409)
 				return
+			}
+			ukey := totpAccountKey(u)
+			effEnabled, effSecret := a.effectiveTOTPLocked(u, ukey)
+			if effEnabled && effSecret != "" {
+				usedRecovery := false
+				if strings.TrimSpace(req.RecoveryCode) != "" {
+					curHashes := u.TOTPRecoveryHashes
+					if a.totpRecoveryState != nil {
+						if override, exists := a.totpRecoveryState[ukey]; exists {
+							curHashes = override
+						}
+					}
+					if rem, ok := consumeTOTPRecoveryCode(curHashes, req.RecoveryCode); ok {
+						usedRecovery = true
+						if a.totpRecoveryState == nil {
+							a.totpRecoveryState = map[string][]string{}
+						}
+						a.totpRecoveryState[ukey] = rem
+						if err := a.saveTOTPRecoveryStateLocked(); err != nil && a.log != nil {
+							a.log.Warn("totp recovery state persist failed", "err", err)
+						}
+						a.audit.add(u.Username, "login.totp.recovery_used", fmt.Sprintf("remaining=%d remote=%s", len(rem), adminRemoteHost(r)))
+					} else {
+						a.srv.applyMu.Unlock()
+						a.loginLimiter.failure(keys, now)
+						a.audit.add(u.Username, "login.totp.recovery_failed", "remote="+adminRemoteHost(r))
+						http.Error(w, "invalid credentials", http.StatusUnauthorized)
+						return
+					}
+				}
+				if !usedRecovery {
+					var lastStep int64
+					if a.lastTOTPStep != nil {
+						lastStep = a.lastTOTPStep[ukey]
+					}
+					totpSec, derr := decryptTOTPSecret(effSecret)
+					if derr != nil {
+						a.srv.applyMu.Unlock()
+						a.audit.add(u.Username, "login.totp.decrypt_failed", "remote="+adminRemoteHost(r))
+						http.Error(w, "invalid credentials", http.StatusUnauthorized)
+						return
+					}
+					ok, step, terr := totp.Verify(totpSec, req.TOTPCode, now, lastStep, totp.Config{Digits: 6, Period: 30, Skew: 1})
+					if terr != nil || !ok {
+						a.srv.applyMu.Unlock()
+						a.loginLimiter.failure(keys, now)
+						a.audit.add(u.Username, "login.totp.failed", "remote="+adminRemoteHost(r))
+						http.Error(w, "invalid credentials", http.StatusUnauthorized)
+						return
+					}
+					if a.lastTOTPStep == nil {
+						a.lastTOTPStep = map[string]int64{}
+					}
+					a.lastTOTPStep[ukey] = step
+					if err := a.saveTOTPRecoveryStateLocked(); err != nil && a.log != nil {
+						a.log.Warn("totp replay state persist failed", "err", err)
+					}
+				}
 			}
 			tok, err := a.sessions.createLocalWithError(u.Username, u.AccountID, u.Role)
 			a.srv.applyMu.Unlock()
@@ -874,9 +951,19 @@ func (a *adminServer) handleWhoami(w http.ResponseWriter, r *http.Request) {
 func (a *adminServer) handleUsers(w http.ResponseWriter, _ *http.Request) {
 	cfg := a.srv.rt.Load().cfg
 	out := make([]map[string]any, 0, len(cfg.Users))
+	a.srv.applyMu.Lock()
 	for _, u := range cfg.Users {
-		out = append(out, map[string]any{"username": u.Username, "account_id": u.AccountID, "role": u.Role, "disabled": u.Disabled})
+		ukey := totpAccountKey(u)
+		effEnabled, _ := a.effectiveTOTPLocked(u, ukey)
+		rem := len(u.TOTPRecoveryHashes)
+		if a.totpRecoveryState != nil {
+			if override, ok := a.totpRecoveryState[ukey]; ok {
+				rem = len(override)
+			}
+		}
+		out = append(out, map[string]any{"username": u.Username, "account_id": u.AccountID, "role": u.Role, "disabled": u.Disabled, "totp_enabled": effEnabled, "totp_recovery_remaining": rem})
 	}
+	a.srv.applyMu.Unlock()
 	writeJSON(w, out)
 }
 
@@ -1559,6 +1646,26 @@ func (a *adminServer) handleFS(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func preserveCaptchaSecrets(cur Config, next *Config) {
+	prev := map[string]string{}
+	for _, sc := range cur.Sites {
+		if sc.LoginCaptcha != nil && sc.LoginCaptcha.SecretKey != "" {
+			prev[sc.Name] = sc.LoginCaptcha.SecretKey
+		}
+	}
+	for i := range next.Sites {
+		lc := next.Sites[i].LoginCaptcha
+		if lc == nil || lc.SecretKey != "" {
+			continue
+		}
+		if old, ok := prev[next.Sites[i].Name]; ok {
+			cp := *lc
+			cp.SecretKey = old
+			next.Sites[i].LoginCaptcha = &cp
+		}
+	}
+}
+
 func (a *adminServer) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	rt := a.srv.rt.Load()
 	if rt == nil {
@@ -1585,10 +1692,17 @@ func (a *adminServer) handleGetConfig(w http.ResponseWriter, r *http.Request) {
 	c.Sites = append([]SiteConfig(nil), c.Sites...)
 	for i := range c.Sites {
 		c.Sites[i].RuleVersion = nil
+		if c.Sites[i].LoginCaptcha != nil {
+			lc := *c.Sites[i].LoginCaptcha
+			lc.SecretKey = ""
+			c.Sites[i].LoginCaptcha = &lc
+		}
 	}
 	users := make([]UserConfig, len(c.Users)) // copy with hashes blanked
 	for i, u := range c.Users {
 		u.PasswordHash = ""
+		u.TOTPSecret = ""
+		u.TOTPRecoveryHashes = nil
 		users[i] = u
 	}
 	c.Users = users
@@ -1836,6 +1950,7 @@ func (a *adminServer) handlePutConfig(w http.ResponseWriter, r *http.Request) {
 			c.HA.PeerToken = cur.HA.PeerToken
 		}
 		preserveHSMSecretRefs(cur, &c)
+		preserveCaptchaSecrets(cur, &c)
 		// Users are managed only through the dedicated user endpoints; a general
 		// config save can never replace password hashes with redacted UI data.
 		c.Users = append([]UserConfig(nil), cur.Users...)

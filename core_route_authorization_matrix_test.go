@@ -34,8 +34,12 @@ var publicRoutes = map[string]bool{
 
 // State-changing routes a viewer may legitimately use on their own account.
 var selfServiceMutations = map[string]bool{
-	"POST /api/logout":         true,
-	"POST /api/users/password": true, // own password only; checked in the handler
+	"POST /api/logout":                    true,
+	"POST /api/users/password":            true, // own password only; checked in the handler
+	"POST /api/users/totp/enroll":         true, // own account only; checked in the handler
+	"POST /api/users/totp/confirm":        true, // own account only; checked in the handler
+	"POST /api/users/totp/disable":        true, // own account only; checked in the handler
+	"POST /api/users/totp/reset-recovery": true, // own account only; checked in the handler
 }
 
 type routeRow struct {

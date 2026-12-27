@@ -206,8 +206,16 @@ func TestE062R17LegacyMigrationAndBinding(t *testing.T) {
 func TestE062R17LiveAnchorMutationRefused(t *testing.T) {
 	h, _, p, dir := r17Fixture(t)
 	path := filepath.Join(dir, receiptCustodyFile)
+	old, e := os.Stat(path)
+	if e != nil {
+		t.Fatal(e)
+	}
 	raw := r9Read(t, path)
 	if e := os.WriteFile(path, raw, 0600); e != nil {
+		t.Fatal(e)
+	}
+	// Ensure mtime advances deterministically on coarse-granularity filesystems.
+	if e := os.Chtimes(path, old.ModTime(), old.ModTime().Add(time.Second)); e != nil {
 		t.Fatal(e)
 	}
 	if _, _, e := h.findReceipt(p.Bundle); e == nil {

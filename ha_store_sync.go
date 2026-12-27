@@ -977,14 +977,16 @@ func haPeerGetStore(ctx context.Context, client *http.Client, c HAConfig, name s
 	defer resp.Body.Close()
 	if s != nil {
 		if pe, ok := parseHAEpoch(resp.Header.Get(haEpochHeader)); ok && pe > 0 {
-			_, _ = s.haReconcileRole(pe)
+			if _, err := s.haReconcileRole(pe); err != nil && s.log != nil {
+				s.log.Error("HA epoch reconcile failed", "err", err)
+			}
 		}
 	}
 	if resp.StatusCode != http.StatusOK {
 		return out, errors.New("peer store intent unavailable")
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, haStoreIntentMax+4096))
-	if err != nil || len(raw) > haStoreIntentMax || json.Unmarshal(raw, &out) != nil || !scopeDigest(out.SHA256) || out.Name != name {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, haStoreIntentMax+4096+1))
+	if err != nil || len(raw) > haStoreIntentMax+4096 || json.Unmarshal(raw, &out) != nil || len(out.Intent) > haStoreIntentMax || !scopeDigest(out.SHA256) || out.Name != name {
 		return haStoreIntentReply{}, errors.New("invalid peer store intent")
 	}
 	return out, nil

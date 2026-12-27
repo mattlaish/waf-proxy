@@ -14,12 +14,15 @@ package main
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -72,11 +75,14 @@ func canReview(role string) bool {
 // ── user model ──────────────────────────────────────────────────────────
 
 type UserConfig struct {
-	AccountID    string `json:"account_id,omitempty"` // stable non-reused local account identity
-	Username     string `json:"username"`
-	PasswordHash string `json:"password_hash"` // pbkdf2$sha256$iter$salt$hash ; masked on read
-	Role         string `json:"role"`
-	Disabled     bool   `json:"disabled,omitempty"`
+	AccountID          string   `json:"account_id,omitempty"` // stable non-reused local account identity
+	Username           string   `json:"username"`
+	PasswordHash       string   `json:"password_hash"` // pbkdf2$sha256$iter$salt$hash ; masked on read
+	Role               string   `json:"role"`
+	Disabled           bool     `json:"disabled,omitempty"`
+	TOTPEnabled        bool     `json:"totp_enabled,omitempty"`         // optional (opt-in) local RFC 6238 MFA
+	TOTPSecret         string   `json:"totp_secret,omitempty"`          // base32 secret; blanked on read
+	TOTPRecoveryHashes []string `json:"totp_recovery_hashes,omitempty"` // SHA-256 hex hashes of one-time recovery codes; blanked on read
 }
 
 // A local account ID is a fixed, lowercase 128-bit random identity. Legacy
@@ -725,4 +731,139 @@ func (a *auditLog) list(limit int) []auditEntry {
 		out[i] = a.recs[n-1-i]
 	}
 	return out
+}
+
+// ── TOTP one-time recovery codes ────────────────────────────────────────
+
+func normalizeRecoveryCode(code string) string {
+	s := strings.ToUpper(strings.TrimSpace(code))
+	s = strings.ReplaceAll(s, "-", "")
+	s = strings.ReplaceAll(s, " ", "")
+	return s
+}
+
+func hashRecoveryCode(code string) string {
+	sum := sha256.Sum256([]byte("waf-totp-recovery-v1|" + normalizeRecoveryCode(code)))
+	return hex.EncodeToString(sum[:])
+}
+
+func generateTOTPRecoveryCodes(count int) ([]string, []string, error) {
+	if count <= 0 || count > 20 {
+		count = 8
+	}
+	plain := make([]string, 0, count)
+	hashes := make([]string, 0, count)
+	for i := 0; i < count; i++ {
+		var raw [5]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, nil, err
+		}
+		h := strings.ToUpper(hex.EncodeToString(raw[:])) // 10 hex chars
+		formatted := h[:4] + "-" + h[4:8] + "-" + h[8:]
+		plain = append(plain, formatted)
+		hashes = append(hashes, hashRecoveryCode(formatted))
+	}
+	return plain, hashes, nil
+}
+
+func consumeTOTPRecoveryCode(hashes []string, code string) ([]string, bool) {
+	norm := normalizeRecoveryCode(code)
+	if norm == "" || len(hashes) == 0 {
+		return hashes, false
+	}
+	want := hashRecoveryCode(norm)
+	match := -1
+	for i, h := range hashes {
+		if subtle.ConstantTimeCompare([]byte(strings.ToLower(h)), []byte(want)) == 1 && match == -1 {
+			match = i
+		}
+	}
+	if match == -1 {
+		return hashes, false
+	}
+	remaining := make([]string, 0, len(hashes)-1)
+	remaining = append(remaining, hashes[:match]...)
+	remaining = append(remaining, hashes[match+1:]...)
+	return remaining, true
+}
+
+// ── Optional AES-256-GCM at-rest encryption for TOTPSecret ──────────────
+
+const (
+	totpEncryptionKeyEnv = "WAF_TOTP_ENCRYPTION_KEY"
+	totpEncryptionPrefix = "enc:v1:"
+)
+
+func loadTOTPEncryptionKey() ([]byte, error) {
+	raw := strings.TrimSpace(os.Getenv(totpEncryptionKeyEnv))
+	if raw == "" {
+		return nil, errors.New(totpEncryptionKeyEnv + " is not set")
+	}
+	if b, err := hex.DecodeString(raw); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(raw); err == nil && len(b) == 32 {
+		return b, nil
+	}
+	return nil, errors.New(totpEncryptionKeyEnv + " must be a 32-byte key in hex or base64")
+}
+
+// encryptTOTPSecret seals a base32 TOTP secret using AES-256-GCM with the key
+// from WAF_TOTP_ENCRYPTION_KEY. Returned strings carry the "enc:v1:" prefix.
+func encryptTOTPSecret(plain string) (string, error) {
+	plain = strings.TrimSpace(plain)
+	if plain == "" {
+		return "", errors.New("empty TOTP secret")
+	}
+	key, err := loadTOTPEncryptionKey()
+	if err != nil {
+		return "", err
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, []byte(plain), []byte(totpEncryptionPrefix))
+	return totpEncryptionPrefix + base64.StdEncoding.EncodeToString(sealed), nil
+}
+
+// decryptTOTPSecret opens an "enc:v1:" TOTP secret using WAF_TOTP_ENCRYPTION_KEY.
+// Plaintext secrets without the prefix are returned as-is for backward compatibility.
+func decryptTOTPSecret(stored string) (string, error) {
+	if !strings.HasPrefix(stored, totpEncryptionPrefix) {
+		return stored, nil
+	}
+	key, err := loadTOTPEncryptionKey()
+	if err != nil {
+		return "", err
+	}
+	blob, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(stored, totpEncryptionPrefix))
+	if err != nil {
+		return "", errors.New("invalid encrypted TOTP secret encoding")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		return "", err
+	}
+	ns := gcm.NonceSize()
+	if len(blob) < ns {
+		return "", errors.New("truncated encrypted TOTP secret")
+	}
+	plain, err := gcm.Open(nil, blob[:ns], blob[ns:], []byte(totpEncryptionPrefix))
+	if err != nil {
+		return "", errors.New("failed to decrypt TOTP secret")
+	}
+	return string(plain), nil
 }

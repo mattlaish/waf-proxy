@@ -40,6 +40,7 @@ func packageAPIStateTypes() map[string]struct {
 		"api-bola-candidates.json":      {&bolaCandidateStateFile{}, bolaCandidateStateVersion, ""},
 		"api-bola-policy.json":          {&bolaPolicyStateFile{}, bolaPolicyHistoryPendingVersion, ""},
 		"api-graphql.json":              {&graphqlStateFile{}, graphqlStateVersion, ""},
+		"api-state-manifest.json":       {&apiStateManifest{}, apiStateManifestVersion, ""},
 	}
 }
 

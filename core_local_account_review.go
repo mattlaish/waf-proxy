@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -89,7 +90,7 @@ func (v *reviewAccountChange) matches(before, after []UserConfig) bool {
 		return false
 	}
 	for i := range old {
-		if old[i] != new[i] {
+		if !reflect.DeepEqual(old[i], new[i]) {
 			return false
 		}
 	}
@@ -318,6 +319,7 @@ func (a *adminServer) prepareAccountReview(w http.ResponseWriter, r *http.Reques
 	// Do not return the entire policy projection to a self-password viewer.
 	writeJSON(w, map[string]any{"version": p.Version, "target_sha256": p.Target, "state": p.State, "account_change": v, "expires_at": p.Expires})
 }
+
 // Inspect only the current, same-session pending account proposal. This is
 // an in-memory observation, not proof of journal durability or apply outcome.
 // The existing decision handler remains the sole authority to withdraw/apply.
