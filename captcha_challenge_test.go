@@ -258,7 +258,9 @@ func TestCaptchaWAFMiddlewareSelfAndTrigger(t *testing.T) {
 
 	// Same pass cookie from another IP does not bypass challenge after trigger.
 	v.mu.Lock()
-	v.clients["198.51.100.99"] = captchaClientWindow{count: 5, reset: fixedNow.Add(time.Minute)}
+	for i := 0; i < 5; i++ {
+		v.clients.add("198.51.100.99", fixedNow, time.Minute)
+	}
 	v.mu.Unlock()
 	r = httptest.NewRequest(http.MethodPost, "/login", nil)
 	r.RemoteAddr = "198.51.100.99:40000"

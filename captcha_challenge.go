@@ -35,8 +35,11 @@ const (
 	captchaDefaultEndpoint   = "/.well-known/waf-captcha-verify"
 	captchaPassCookieName    = "__waf_captcha_pass"
 	captchaMaxNonces         = 65536
-	captchaMaxNoncesPerIP    = 64
-	captchaMaxVerifyPerIPMin = 10
+	captchaMaxNoncesPerIP    = 64  // per client (IPv4 address or IPv6 /64)
+	captchaMaxNoncesPerRange = 256 // shared by an IPv4 /24
+	captchaMaxVerifyPerIPMin = 10  // per client
+	captchaMaxVerifyPerRange = 60  // per IPv4 /24 per minute
+	captchaRangeTriggerScale = 8   // an IPv4 /24 is challenged after 8x the per-client trigger
 	captchaMaxGooglePerSec   = 50
 	captchaAuditCooldown     = 60 * time.Second
 	captchaMaxClients        = 8192
@@ -163,22 +166,20 @@ type captchaVerifier struct {
 	now       func() time.Time
 	audit     *atomic.Pointer[auditLog]
 
-	mu        sync.Mutex
-	used      map[string]captchaUsedNonce    // nonce -> expiry + clientIP (replay guard for "self")
-	usedPerIP map[string]int                 // clientIP -> active nonce count (prevents single-IP lockout)
-	clients   map[string]captchaClientWindow // client IP -> bounded request counter
-	verifyIP  map[string]captchaClientWindow // client IP -> bounded POST verify rate limit
-	googleWin captchaClientWindow            // global outbound Google siteverify cap/sec
-	lastAudit map[string]time.Time           // coalesces admin audit writes (max 1/action/60s)
+	// Limits key clients by captchaClientKey (IPv6 /64, IPv4 address) with an
+	// extra IPv4 /24 layer; full tables evict their oldest entries.
+	mu          sync.Mutex
+	used        *captchaNonceCache  // replay guard for "self"
+	clients     *captchaWindowTable // client -> trigger request counter
+	ranges      *captchaWindowTable // IPv4 /24 -> trigger request counter
+	verifyIP    *captchaWindowTable // client -> POST verify rate limit
+	verifyRange *captchaWindowTable // IPv4 /24 -> POST verify rate limit
+	googleWin   captchaClientWindow // global outbound Google siteverify cap/sec
+	lastAudit   map[string]time.Time
 
 	challenged atomic.Uint64
 	verified   atomic.Uint64
 	failed     atomic.Uint64
-}
-
-type captchaUsedNonce struct {
-	expiry int64
-	ip     string
 }
 
 func newCaptchaVerifier(cfg loginCaptchaConfig) (*captchaVerifier, error) {
@@ -206,15 +207,16 @@ func newCaptchaVerifier(cfg loginCaptchaConfig) (*captchaVerifier, error) {
 		cfg.ChallengeEndpoint = captchaDefaultEndpoint
 	}
 	return &captchaVerifier{
-		cfg:       cfg,
-		verifyURL: googleRecaptchaVerifyURL,
-		client:    &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
-		now:       time.Now,
-		used:      map[string]captchaUsedNonce{},
-		usedPerIP: map[string]int{},
-		clients:   map[string]captchaClientWindow{},
-		verifyIP:  map[string]captchaClientWindow{},
-		lastAudit: map[string]time.Time{},
+		cfg:         cfg,
+		verifyURL:   googleRecaptchaVerifyURL,
+		client:      &http.Client{Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second},
+		now:         time.Now,
+		used:        newCaptchaNonceCache(captchaMaxNonces),
+		clients:     newCaptchaWindowTable(captchaMaxClients),
+		ranges:      newCaptchaWindowTable(captchaMaxClients),
+		verifyIP:    newCaptchaWindowTable(captchaMaxClients),
+		verifyRange: newCaptchaWindowTable(captchaMaxClients),
+		lastAudit:   map[string]time.Time{},
 	}, nil
 }
 
@@ -248,27 +250,15 @@ func (v *captchaVerifier) recordAudit(action, detail string) {
 }
 
 func (v *captchaVerifier) allowVerify(clientIP string, now time.Time) bool {
+	key, rng := captchaClientKey(clientIP), captchaRangeKey(clientIP)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if len(v.verifyIP) >= captchaMaxClients {
-		for k, w := range v.verifyIP {
-			if !now.Before(w.reset) {
-				delete(v.verifyIP, k)
-			}
-		}
-	}
-	w, ok := v.verifyIP[clientIP]
-	if !ok || !now.Before(w.reset) {
-		if !ok && len(v.verifyIP) >= captchaMaxClients {
-			return false
-		}
-		w = captchaClientWindow{count: 0, reset: now.Add(time.Minute)}
-	}
-	if w.count >= captchaMaxVerifyPerIPMin {
+	if v.verifyIP.count(key, now) >= captchaMaxVerifyPerIPMin {
 		return false
 	}
-	w.count++
-	v.verifyIP[clientIP] = w
+	if rng != "" && v.verifyRange.count(rng, now) >= captchaMaxVerifyPerRange {
+		return false
+	}
 	if v.cfg.Provider == captchaProviderGoogle {
 		if !now.Before(v.googleWin.reset) {
 			v.googleWin = captchaClientWindow{count: 0, reset: now.Add(time.Second)}
@@ -277,6 +267,10 @@ func (v *captchaVerifier) allowVerify(clientIP string, now time.Time) bool {
 			return false
 		}
 		v.googleWin.count++
+	}
+	v.verifyIP.add(key, now, time.Minute)
+	if rng != "" {
+		v.verifyRange.add(rng, now, time.Minute)
 	}
 	return true
 }
@@ -291,7 +285,9 @@ func (v *captchaVerifier) signSelf(nonce string, issuedAt int64, difficulty int)
 
 func (v *captchaVerifier) signPass(clientIP string, expires int64) string {
 	mac := hmac.New(sha256.New, []byte(v.cfg.SecretKey))
-	mac.Write([]byte("waf-captcha-pass-v1|" + v.site + "|" + clientIP + "|" + strconv.FormatInt(expires, 10)))
+	// Bound to the client key so IPv6 privacy-address rotation inside one /64
+	// keeps a valid pass.
+	mac.Write([]byte("waf-captcha-pass-v2|" + v.site + "|" + captchaClientKey(clientIP) + "|" + strconv.FormatInt(expires, 10)))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
@@ -395,31 +391,23 @@ func (v *captchaVerifier) verifySelf(resp captchaResponse, remoteIP string, now 
 	if !hasLeadingZeroBits(sum, resp.Difficulty) {
 		return captchaResult{OK: false, Provider: captchaProviderSelf, Reason: "invalid_pow"}
 	}
+	key, rng := "", ""
+	if remoteIP != "" {
+		key, rng = captchaClientKey(remoteIP), captchaRangeKey(remoteIP)
+	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	for k, entry := range v.used {
-		if ts > entry.expiry {
-			delete(v.used, k)
-			if v.usedPerIP[entry.ip] <= 1 {
-				delete(v.usedPerIP, entry.ip)
-			} else {
-				v.usedPerIP[entry.ip]--
-			}
-		}
-	}
-	if _, seen := v.used[resp.Nonce]; seen {
+	v.used.prune(ts)
+	if v.used.seen(resp.Nonce) {
 		return captchaResult{OK: false, Provider: captchaProviderSelf, Reason: "replayed_challenge"}
 	}
-	if remoteIP != "" && v.usedPerIP[remoteIP] >= captchaMaxNoncesPerIP {
+	if key != "" && v.used.perKey[key] >= captchaMaxNoncesPerIP {
 		return captchaResult{OK: false, Provider: captchaProviderSelf, Reason: "rate_limited"}
 	}
-	if len(v.used) >= captchaMaxNonces {
-		return captchaResult{OK: false, Provider: captchaProviderSelf, Reason: "replay_cache_full"}
+	if rng != "" && v.used.perRange[rng] >= captchaMaxNoncesPerRange {
+		return captchaResult{OK: false, Provider: captchaProviderSelf, Reason: "rate_limited"}
 	}
-	v.used[resp.Nonce] = captchaUsedNonce{expiry: resp.IssuedAt + int64(v.cfg.TTLSeconds), ip: remoteIP}
-	if remoteIP != "" {
-		v.usedPerIP[remoteIP]++
-	}
+	v.used.add(resp.Nonce, captchaUsedNonce{expiry: resp.IssuedAt + int64(v.cfg.TTLSeconds), key: key, rng: rng})
 	return captchaResult{OK: true, Provider: captchaProviderSelf}
 }
 
@@ -484,25 +472,14 @@ func (v *captchaVerifier) shouldChallenge(clientIP string, now time.Time) bool {
 		return true
 	}
 	win := time.Duration(v.cfg.TriggerWindowSeconds) * time.Second
+	key, rng := captchaClientKey(clientIP), captchaRangeKey(clientIP)
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if len(v.clients) >= captchaMaxClients {
-		for k, w := range v.clients {
-			if !now.Before(w.reset) {
-				delete(v.clients, k)
-			}
-		}
+	over := v.clients.add(key, now, win) > v.cfg.TriggerAfterRequests
+	if rng != "" && v.ranges.add(rng, now, win) > v.cfg.TriggerAfterRequests*captchaRangeTriggerScale {
+		over = true
 	}
-	w, ok := v.clients[clientIP]
-	if !ok || !now.Before(w.reset) {
-		if !ok && len(v.clients) >= captchaMaxClients {
-			return true
-		}
-		w = captchaClientWindow{count: 0, reset: now.Add(win)}
-	}
-	w.count++
-	v.clients[clientIP] = w
-	return w.count > v.cfg.TriggerAfterRequests
+	return over
 }
 
 func captchaClientIP(r *http.Request) string {
