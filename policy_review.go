@@ -56,7 +56,7 @@ func policyReviewMutationAllowed(method, pattern string) bool {
 		return true
 	}
 	switch pattern {
-	case "POST /api/users/create", "POST /api/users/update", "POST /api/users/password", "POST /api/users/delete", "POST /api/users/totp/reset-recovery", "POST /api/users/totp/enroll", "POST /api/users/totp/disable", "POST /api/users/decision", "POST /api/notifications/test", "POST /api/syslog/test", "POST /api/ha/sync", "POST /api/fleet/policy-prepare", "POST /api/security/websocket-governance/terminate", "POST /api/security/identity/issuers/{issuer_id}/refresh":
+	case "POST /api/users/create", "POST /api/users/update", "POST /api/users/password", "POST /api/users/delete", "POST /api/users/totp/reset-recovery", "POST /api/users/totp/enroll", "POST /api/users/totp/confirm", "POST /api/users/totp/disable", "POST /api/users/decision", "POST /api/notifications/test", "POST /api/syslog/test", "POST /api/ha/sync", "POST /api/fleet/policy-prepare", "POST /api/security/websocket-governance/terminate", "POST /api/security/identity/issuers/{issuer_id}/refresh":
 		return method == "POST"
 	case "POST /api/security/core-recovery/draft":
 		// Existing admin-only exact draft reconciliation; the handler rechecks

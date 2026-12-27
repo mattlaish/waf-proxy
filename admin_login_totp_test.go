@@ -134,7 +134,8 @@ func TestAdminLoginTOTPRecoveryCodes(t *testing.T) {
 
 	// Admin reset refuses user without TOTP.
 	resetReq := func(user string) *httptest.ResponseRecorder {
-		b, _ := json.Marshal(map[string]string{"username": user})
+		// Fresh proof: password plus an unused recovery code (plain[1]).
+		b, _ := json.Marshal(map[string]string{"username": user, "password": "correct-horse-battery-staple", "recovery_code": plain[1]})
 		r := httptest.NewRequest(http.MethodPost, "/api/users/totp/reset-recovery", bytes.NewReader(b))
 		aid := "acct_fedcba9876543210fedcba9876543210"
 		if user == "no_mfa" {
@@ -296,9 +297,10 @@ func TestTOTPEnrollDisableAndReplayPersistence(t *testing.T) {
 	}
 	a1 := makeAdmin()
 
-	// Self-service enroll for alice (encrypted with WAF_TOTP_ENCRYPTION_KEY).
-	er := httptest.NewRequest(http.MethodPost, "/api/users/totp/enroll", bytes.NewReader([]byte(`{"username":"alice"}`)))
-	er = er.WithContext(context.WithValue(er.Context(), identityKey, identity{user: "alice", accountID: "acct_11111111111111111111111111111111", role: roleAdmin, method: "password"}))
+	// Self-service enroll for alice: step 1 returns a pending secret only.
+	aliceID := identity{user: "alice", accountID: "acct_11111111111111111111111111111111", role: roleAdmin, method: "password"}
+	er := httptest.NewRequest(http.MethodPost, "/api/users/totp/enroll", bytes.NewReader([]byte(`{"username":"alice","password":"correct-horse-battery-staple"}`)))
+	er = er.WithContext(context.WithValue(er.Context(), identityKey, aliceID))
 	ew := httptest.NewRecorder()
 	a1.handleUserTOTPEnroll(ew, er)
 	if ew.Code != http.StatusOK {
@@ -306,11 +308,28 @@ func TestTOTPEnrollDisableAndReplayPersistence(t *testing.T) {
 	}
 	var enrolled struct {
 		Secret        string   `json:"secret"`
+		State         string   `json:"state"`
 		Encrypted     bool     `json:"encrypted"`
 		RecoveryCodes []string `json:"recovery_codes"`
 	}
-	if err := json.Unmarshal(ew.Body.Bytes(), &enrolled); err != nil || !enrolled.Encrypted || len(enrolled.RecoveryCodes) != 8 {
+	if err := json.Unmarshal(ew.Body.Bytes(), &enrolled); err != nil || enrolled.State != "pending_confirmation" || len(enrolled.RecoveryCodes) != 0 {
 		t.Fatalf("unexpected enroll response: %+v err=%v", enrolled, err)
+	}
+	// Step 2: confirm with a code from the new secret (an earlier step, so a
+	// later login code is not a replay of it).
+	confirmCode, _, err := totp.Generate(enrolled.Secret, time.Now().Add(-30*time.Second), totp.Config{Digits: 6, Period: 30, Skew: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cr := httptest.NewRequest(http.MethodPost, "/api/users/totp/confirm", bytes.NewReader([]byte(`{"username":"alice","code":"`+confirmCode+`"}`)))
+	cr = cr.WithContext(context.WithValue(cr.Context(), identityKey, aliceID))
+	cw := httptest.NewRecorder()
+	a1.handleUserTOTPConfirm(cw, cr)
+	if cw.Code != http.StatusOK {
+		t.Fatalf("confirm failed: code=%d body=%s", cw.Code, cw.Body.String())
+	}
+	if err := json.Unmarshal(cw.Body.Bytes(), &enrolled); err != nil || !enrolled.Encrypted || len(enrolled.RecoveryCodes) != 8 {
+		t.Fatalf("unexpected confirm response: %+v err=%v", enrolled, err)
 	}
 
 	// Bob (routine admin, not break_glass) MUST NOT reset alice's recovery codes.
@@ -346,7 +365,7 @@ func TestTOTPEnrollDisableAndReplayPersistence(t *testing.T) {
 	}
 
 	// Disable TOTP for alice.
-	dr := httptest.NewRequest(http.MethodPost, "/api/users/totp/disable", bytes.NewReader([]byte(`{"username":"alice"}`)))
+	dr := httptest.NewRequest(http.MethodPost, "/api/users/totp/disable", bytes.NewReader([]byte(`{"username":"alice","password":"correct-horse-battery-staple","recovery_code":"`+enrolled.RecoveryCodes[0]+`"}`)))
 	dr = dr.WithContext(context.WithValue(dr.Context(), identityKey, identity{user: "alice", accountID: "acct_11111111111111111111111111111111", role: roleAdmin, method: "password"}))
 	dw := httptest.NewRecorder()
 	a2.handleUserTOTPDisable(dw, dr)

@@ -1,0 +1,228 @@
+package main
+
+import (
+	"bytes"
+	"crypto/tls"
+	"encoding/base32"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"waf-proxy/internal/totp"
+)
+
+const totpTestPassword = "correct-horse-battery-staple"
+
+type totpTestEnv struct {
+	t       *testing.T
+	a       *adminServer
+	h       http.Handler
+	session string
+	secret  string
+}
+
+// newTOTPTestEnv serves the real admin router with one local viewer "alice"
+// whose TOTP state is given by cfgTOTP (config.json-mandated) or nothing.
+func newTOTPTestEnv(t *testing.T, cfgTOTP bool) *totpTestEnv {
+	t.Helper()
+	pw, err := hashPassword(totpTestPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte("0123456789abcdef"))
+	u := UserConfig{AccountID: "0123456789abcdef0123456789abcdef", Username: "alice", PasswordHash: pw, Role: roleViewer}
+	if cfgTOTP {
+		u.TOTPEnabled, u.TOTPSecret = true, secret
+	}
+	srv := &server{configPath: filepath.Join(dir, "config.json")}
+	srv.rt.Store(&runtimeState{cfg: Config{Users: []UserConfig{u}}})
+	a := &adminServer{srv: srv, token: "break-glass-token", sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog(),
+		log: slog.New(slog.NewTextHandler(io.Discard, nil)), totpRecoveryFile: filepath.Join(dir, "totp-recovery-state.json")}
+	tok, err := a.sessions.createLocalWithError("alice", u.AccountID, roleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &totpTestEnv{t: t, a: a, h: a.handler(), session: tok, secret: secret}
+}
+
+func (e *totpTestEnv) post(path, bearer string, body map[string]string) *httptest.ResponseRecorder {
+	e.t.Helper()
+	b, _ := json.Marshal(body)
+	r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(b))
+	r.TLS = &tls.ConnectionState{}
+	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("Content-Type", "application/json")
+	if bearer != "" {
+		r.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	w := httptest.NewRecorder()
+	e.h.ServeHTTP(w, r)
+	return w
+}
+
+func (e *totpTestEnv) login(code string) int {
+	body := map[string]string{"username": "alice", "password": totpTestPassword}
+	if code != "" {
+		body["totp_code"] = code
+	}
+	return e.post("/api/login", "", body).Code
+}
+
+func totpCodeAt(t *testing.T, secret string, at time.Time) string {
+	t.Helper()
+	c, _, err := totp.Generate(secret, at, totp.Config{Digits: 6, Period: 30, Skew: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// A stolen session token alone must not weaken or take over the second factor.
+func TestTOTPSessionTokenAloneCannotChangeFactor(t *testing.T) {
+	e := newTOTPTestEnv(t, false)
+	// Enroll and confirm with proper proof first.
+	w := e.post("/api/users/totp/enroll", e.session, map[string]string{"password": totpTestPassword})
+	if w.Code != 200 {
+		t.Fatalf("enroll: %d %s", w.Code, w.Body)
+	}
+	var pending struct{ Secret string }
+	_ = json.Unmarshal(w.Body.Bytes(), &pending)
+	if w := e.post("/api/users/totp/confirm", e.session, map[string]string{"code": totpCodeAt(t, pending.Secret, time.Now().Add(-30*time.Second))}); w.Code != 200 {
+		t.Fatalf("confirm: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{"/api/users/totp/disable", "/api/users/totp/enroll", "/api/users/totp/reset-recovery"} {
+		// No proof, and password without the current factor, are both refused.
+		for _, body := range []map[string]string{{}, {"password": totpTestPassword}, {"password": "wrong", "totp_code": totpCodeAt(t, pending.Secret, time.Now())}} {
+			if w := e.post(path, e.session, body); w.Code != http.StatusUnauthorized {
+				t.Fatalf("%s with %v must be 401, got %d %s", path, body, w.Code, w.Body)
+			}
+			lr := httptest.NewRequest("POST", "/", nil)
+			lr.RemoteAddr = "127.0.0.1:1"
+			e.a.loginLimiter.success(loginAttemptKeys(lr, "alice"))
+		}
+	}
+	if got := e.login(""); got != http.StatusUnauthorized {
+		t.Fatalf("TOTP must still be required after refused changes, password-only login got %d", got)
+	}
+	if got := e.login(totpCodeAt(t, pending.Secret, time.Now())); got != 200 {
+		t.Fatalf("login with code failed: %d", got)
+	}
+}
+
+// Enrollment does not change login until confirmed, and only the session that
+// started it can confirm it with a valid code.
+func TestTOTPEnrollmentRequiresConfirmation(t *testing.T) {
+	e := newTOTPTestEnv(t, false)
+	w := e.post("/api/users/totp/enroll", e.session, map[string]string{"password": totpTestPassword})
+	if w.Code != 200 {
+		t.Fatalf("enroll: %d %s", w.Code, w.Body)
+	}
+	var pending struct{ Secret, State string }
+	_ = json.Unmarshal(w.Body.Bytes(), &pending)
+	if pending.State != "pending_confirmation" {
+		t.Fatalf("state %q", pending.State)
+	}
+	if got := e.login(""); got != 200 {
+		t.Fatalf("pending enrollment must not change login, got %d", got)
+	}
+	if w := e.post("/api/users/totp/confirm", e.session, map[string]string{"code": "000000"}); w.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong confirm code must be 401, got %d", w.Code)
+	}
+	// The break-glass bearer did not start this enrollment and cannot confirm it.
+	if w := e.post("/api/users/totp/confirm", "break-glass-token", map[string]string{"username": "alice", "code": totpCodeAt(t, pending.Secret, time.Now())}); w.Code != http.StatusConflict {
+		t.Fatalf("confirm from another requester must be 409, got %d", w.Code)
+	}
+	// An expired pending enrollment cannot be confirmed.
+	e.a.srv.applyMu.Lock()
+	p := e.a.totpPending["0123456789abcdef0123456789abcdef"]
+	p.Expires = time.Now().Add(-time.Second)
+	e.a.totpPending["0123456789abcdef0123456789abcdef"] = p
+	e.a.srv.applyMu.Unlock()
+	if w := e.post("/api/users/totp/confirm", e.session, map[string]string{"code": totpCodeAt(t, pending.Secret, time.Now())}); w.Code != http.StatusConflict {
+		t.Fatalf("expired enrollment must be 409, got %d", w.Code)
+	}
+	if got := e.login(""); got != 200 {
+		t.Fatalf("unconfirmed enrollment must leave login unchanged, got %d", got)
+	}
+}
+
+// TOTP required by config.json cannot be turned off through the API by the
+// account owner; the break-glass bearer may, for lost-device recovery.
+func TestTOTPConfigRequiredDisableOnlyBreakGlass(t *testing.T) {
+	e := newTOTPTestEnv(t, true)
+	body := map[string]string{"password": totpTestPassword, "totp_code": totpCodeAt(t, e.secret, time.Now())}
+	if w := e.post("/api/users/totp/disable", e.session, body); w.Code != http.StatusConflict {
+		t.Fatalf("owner disabling config-required TOTP must be 409, got %d %s", w.Code, w.Body)
+	}
+	if got := e.login(""); got != http.StatusUnauthorized {
+		t.Fatalf("config-required TOTP must stay on, got %d", got)
+	}
+	if w := e.post("/api/users/totp/disable", "break-glass-token", map[string]string{"username": "alice"}); w.Code != 200 {
+		t.Fatalf("break-glass disable: %d %s", w.Code, w.Body)
+	}
+	if got := e.login(""); got != 200 {
+		t.Fatalf("after break-glass disable, password login got %d", got)
+	}
+}
+
+// Failed proofs count against the login limiter, so the endpoints are not an
+// unthrottled password or TOTP oracle.
+func TestTOTPReauthFailuresAreThrottled(t *testing.T) {
+	e := newTOTPTestEnv(t, false)
+	saw429 := false
+	for i := 0; i < 20; i++ {
+		w := e.post("/api/users/totp/enroll", e.session, map[string]string{"password": "wrong-password"})
+		if w.Code == http.StatusTooManyRequests {
+			saw429 = true
+			break
+		}
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: expected 401, got %d", i, w.Code)
+		}
+	}
+	if !saw429 {
+		t.Fatal("repeated failed proofs were never throttled")
+	}
+}
+
+// A final-v11 state file (bare map keyed by lowercase username) is re-keyed by
+// account identity so already-consumed recovery codes stay consumed.
+func TestTOTPLegacyRecoveryStateMigrates(t *testing.T) {
+	pw, _ := hashPassword(totpTestPassword)
+	secret := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString([]byte("0123456789abcdef"))
+	plain, hashes, err := generateTOTPRecoveryCodes(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	stateFile := filepath.Join(dir, "totp-recovery-state.json")
+	legacy, _ := json.Marshal(map[string][]string{"alice": hashes[1:], "ghost": hashes})
+	if err := os.WriteFile(stateFile, legacy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	srv := &server{}
+	aid := "0123456789abcdef0123456789abcdef"
+	srv.rt.Store(&runtimeState{cfg: Config{Users: []UserConfig{{AccountID: aid, Username: "Alice", PasswordHash: pw, Role: roleViewer, TOTPEnabled: true, TOTPSecret: secret, TOTPRecoveryHashes: hashes}}}})
+	a := &adminServer{srv: srv, sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog(), log: slog.New(slog.NewTextHandler(io.Discard, nil)), totpRecoveryFile: stateFile}
+	if err := a.loadTOTPRecoveryState(); err != nil {
+		t.Fatal(err)
+	}
+	if got := len(a.totpRecoveryState[aid]); got != 2 || len(a.totpRecoveryState) != 1 {
+		t.Fatalf("legacy state not re-keyed by account: %+v", a.totpRecoveryState)
+	}
+	b, _ := json.Marshal(map[string]string{"username": "Alice", "password": totpTestPassword, "recovery_code": plain[0]})
+	r := httptest.NewRequest(http.MethodPost, "/api/login", bytes.NewReader(b))
+	r.RemoteAddr = "127.0.0.1:1"
+	w := httptest.NewRecorder()
+	a.handleLogin(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("recovery code consumed under v11 must stay consumed, got %d", w.Code)
+	}
+}

@@ -1,5 +1,5 @@
-// Package totp provides a standalone RFC 6238 TOTP implementation (building
-// block for E05.1 local MFA). It does not wire local MFA into any login flow.
+// Package totp provides a standalone RFC 6238 TOTP implementation used by the
+// opt-in E05.1 local MFA in the admin login and TOTP account endpoints.
 package totp
 
 import (
