@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -240,14 +241,27 @@ func (a *adminServer) exportTOTPStateSnapshot() totpPersistedState {
 //     generation intersects so a code spent on either node stays spent.
 //   - Enrolled adopts records missing locally or with a newer UpdatedAt.
 //   - A newer generation without hashes propagates an explicit clear.
+//
+// Direction: the active node (role primary) accepts from the standby only the
+// changes that can never weaken login — a higher replay step and codes spent
+// within the same generation. Enrollment, rotation, reset and disable flow
+// from the active node to the standby, so a standby (or a session on it)
+// cannot switch off or replace a factor on the node serving logins.
+//
+// Encryption: an adopted secret sealed with a different WAF_TOTP_ENCRYPTION_KEY
+// is still adopted, so TOTP stays required (login on this node then fails
+// closed with decrypt_failed), and the mismatch is logged and audited. A
+// plaintext peer secret is sealed with the local key when one is configured.
 func (a *adminServer) mergeTOTPStateSnapshot(peer totpPersistedState) (bool, error) {
+	fromStandby := false
+	if rt := a.srv.rt.Load(); rt != nil && rt.cfg.HA.Role == "primary" {
+		fromStandby = true
+	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()
 	a.ensureTOTPMapsLocked()
-	if a.totpRecoveryGen == nil {
-		a.totpRecoveryGen = map[string]int64{}
-	}
 	changed := false
+	var undecryptable []string
 	for k, pStep := range peer.LastStep {
 		if cur, ok := a.lastTOTPStep[k]; !ok || pStep > cur {
 			a.lastTOTPStep[k] = pStep
@@ -255,14 +269,30 @@ func (a *adminServer) mergeTOTPStateSnapshot(peer totpPersistedState) (bool, err
 		}
 	}
 	for k, pRec := range peer.Enrolled {
-		if cur, ok := a.totpEnrolledState[k]; !ok || pRec.UpdatedAt > cur.UpdatedAt {
-			a.totpEnrolledState[k] = pRec
-			changed = true
+		if fromStandby {
+			break
 		}
+		if cur, ok := a.totpEnrolledState[k]; ok && pRec.UpdatedAt <= cur.UpdatedAt {
+			continue
+		}
+		if pRec.Enabled && pRec.Secret != "" {
+			if strings.HasPrefix(pRec.Secret, totpEncryptionPrefix) {
+				if _, err := decryptTOTPSecret(pRec.Secret); err != nil {
+					undecryptable = append(undecryptable, k)
+				}
+			} else if sealed, err := encryptTOTPSecret(pRec.Secret); err == nil {
+				pRec.Secret = sealed
+			}
+		}
+		a.totpEnrolledState[k] = pRec
+		changed = true
 	}
 	for k, pHashes := range peer.RecoveryHashes {
 		pGen, lGen := peer.RecoveryGen[k], a.totpRecoveryGen[k]
 		localHashes, exists := a.totpRecoveryState[k]
+		if fromStandby && (!exists || pGen != lGen) {
+			continue // only spent codes of the same generation flow upward
+		}
 		if !exists || pGen > lGen {
 			a.totpRecoveryState[k] = append([]string(nil), pHashes...)
 			if pGen > lGen {
@@ -290,6 +320,9 @@ func (a *adminServer) mergeTOTPStateSnapshot(peer totpPersistedState) (bool, err
 		}
 	}
 	for k, pGen := range peer.RecoveryGen {
+		if fromStandby {
+			break
+		}
 		if _, inHashes := peer.RecoveryHashes[k]; inHashes {
 			continue
 		}
@@ -297,6 +330,15 @@ func (a *adminServer) mergeTOTPStateSnapshot(peer totpPersistedState) (bool, err
 			a.totpRecoveryGen[k] = pGen
 			delete(a.totpRecoveryState, k)
 			changed = true
+		}
+	}
+	if len(undecryptable) > 0 {
+		sort.Strings(undecryptable)
+		if a.log != nil {
+			a.log.Error("HA TOTP secret cannot be decrypted with this node's WAF_TOTP_ENCRYPTION_KEY; TOTP stays required and login fails closed on this node until both nodes use the same key", "accounts", undecryptable)
+		}
+		if a.audit != nil {
+			a.audit.add("(ha)", "ha.totp.key_mismatch", "accounts="+strings.Join(undecryptable, ","))
 		}
 	}
 	if changed {

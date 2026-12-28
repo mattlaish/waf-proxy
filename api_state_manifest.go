@@ -15,6 +15,20 @@ import (
 
 var apiManifestMu sync.Mutex
 
+// apiManifestUnsettled marks configuration directories whose autosave cycle
+// has started but not yet finished cleanly (guarded by apiManifestMu). While a
+// directory is unsettled, single-file writes must not refresh the manifest:
+// doing so would make a half-written multi-file save look consistent and
+// defeat torn-snapshot detection. A clean cycle rewrites the manifest itself.
+var apiManifestUnsettled = map[string]bool{}
+
+// beginAPIStateSaveCycle marks dir unsettled until a clean manifest write.
+func beginAPIStateSaveCycle(configPath string) {
+	apiManifestMu.Lock()
+	apiManifestUnsettled[filepath.Clean(filepath.Dir(configPath))] = true
+	apiManifestMu.Unlock()
+}
+
 const (
 	apiStateManifestName    = "api-state-manifest.json"
 	apiStateManifestVersion = 1
@@ -107,10 +121,14 @@ func writeAPIStateManifestLocked(dir string) (apiStateManifest, error) {
 
 // refreshAPIStateManifestIfPresent updates an existing api-state-manifest.json
 // after a direct editor or HA sync write to a tracked api-*.json file, avoiding
-// spurious mismatch warnings at startup. It is a no-op when no manifest exists.
+// spurious mismatch warnings at startup. It is a no-op when no manifest exists
+// and while an autosave cycle for dir is unsettled (started or failed).
 func refreshAPIStateManifestIfPresent(dir string) error {
 	apiManifestMu.Lock()
 	defer apiManifestMu.Unlock()
+	if apiManifestUnsettled[filepath.Clean(dir)] {
+		return nil
+	}
 	if _, err := os.Stat(filepath.Join(dir, apiStateManifestName)); err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -121,10 +139,17 @@ func refreshAPIStateManifestIfPresent(dir string) error {
 	return err
 }
 
+// writeAPIStateManifest records the current tracked files after a clean save
+// cycle and settles the directory again.
 func writeAPIStateManifest(configPath string) (apiStateManifest, error) {
 	apiManifestMu.Lock()
 	defer apiManifestMu.Unlock()
-	return writeAPIStateManifestLocked(filepath.Dir(configPath))
+	dir := filepath.Dir(configPath)
+	m, err := writeAPIStateManifestLocked(dir)
+	if err == nil {
+		delete(apiManifestUnsettled, filepath.Clean(dir))
+	}
+	return m, err
 }
 
 // verifyAPIStateManifest checks on-disk tracked state files against

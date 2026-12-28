@@ -5018,8 +5018,11 @@
           recBtn.onclick=async()=>{
             if(recBtn.dataset.totp!=="1")return;
             if(await chooseAction("Reset TOTP recovery codes for "+u+"?","<p>Existing unused recovery codes will be invalidated immediately.</p>",[["reset","Generate 8 new codes"],["cancel","Cancel"]])!=="reset")return;
+            // Break-glass token sessions need no proof; an account owner must re-prove.
+            let proof={};
+            if(curUser?.auth_method!=="token"){ proof=await totpProof("Confirm it's you","Reset codes",true); if(!proof)return; }
             try{
-              const res=await api("/api/users/totp/reset-recovery",{method:"POST",body:JSON.stringify({username:u})});
+              const res=await api("/api/users/totp/reset-recovery",{method:"POST",body:JSON.stringify({username:u,...proof})});
               const list=(res.recovery_codes||[]).map(c=>esc(c)).join("\n");
               await chooseAction("New TOTP recovery codes for "+u,'<p>Save these codes now. They are shown only once.</p><pre style="white-space:pre-wrap;user-select:all">'+list+'</pre>',[["done","Done"]]);
               loadUsers();loadAudit();
@@ -5036,35 +5039,55 @@
     try{ await accountOperation("password",{username:curUser.user,account_id:curUser.account_id,password:p}); toast("password changed"); loadAudit(); }
     catch(e){ toast(e.message,"err"); }
   };
+  // TOTP changes need fresh proof: the account password plus, when TOTP is
+  // already on, a current code or an unused recovery code.
+  async function totpProof(title,submitLabel,codeRequired){
+    const v=await askForm(title,[
+      {key:"password",label:"Your password",type:"password",required:true},
+      {key:"code",label:"Current TOTP code or recovery code",required:!!codeRequired,help:codeRequired?"Required because TOTP is on for this account.":"Needed only if TOTP is already on."}
+    ],{},submitLabel);
+    if(!v)return null;
+    const proof={password:v.password},code=(v.code||"").trim();
+    if(code){ if(/^\d{6}$/.test(code))proof.totp_code=code; else proof.recovery_code=code; }
+    return proof;
+  }
+  function showRecoveryCodes(title,codes){
+    const list=(codes||[]).map(c=>esc(c)).join("\n");
+    return chooseAction(title,`<p>Save these codes now. They are shown only once.</p><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:all">${list}</pre>`,[["done","I have saved these"]]);
+  }
   $("selftotp_enroll").onclick=async()=>{
     if(!curUser||!curUser.user||curUser.auth_method!=="password"){ toast("token session cannot enroll TOTP","err"); return; }
-    const ok=await chooseAction("Enable / Rotate TOTP",`<p class="hint">This generates a new TOTP secret and 8 recovery codes for <b>${esc(curUser.user)}</b>. Save them immediately; they are shown only once.</p>`,[["apply","Generate secret"],["cancel","Cancel"]]);
-    if(ok!=="apply") return;
+    const proof=await totpProof("Enable or rotate TOTP for "+curUser.user,"Continue",false);
+    if(!proof)return;
     try{
-      const r=await api("/api/users/totp/enroll",{method:"POST",body:JSON.stringify({username:curUser.user})});
-      const codes=(r.recovery_codes||[]).map(c=>esc(c)).join("\n");
-      const encNote=r.encrypted?"Secret stored encrypted (WAF_TOTP_ENCRYPTION_KEY active).":"Secret stored unencrypted (set WAF_TOTP_ENCRYPTION_KEY for at-rest encryption).";
-      await chooseAction("TOTP enrolled — save now",`<div class="hint">${esc(encNote)}</div><div class="eyebrow" style="margin-top:10px">Secret (Base32)</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(r.secret||"")}</pre><div class="eyebrow" style="margin-top:10px">otpauth URI</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(r.otpauth_url||"")}</pre><div class="eyebrow" style="margin-top:10px">Recovery codes (single-use)</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${codes}</pre>`,[["apply","I have saved these"]]);
+      const r=await api("/api/users/totp/enroll",{method:"POST",body:JSON.stringify({username:curUser.user,...proof})});
+      const go=await chooseAction("Add this secret to your authenticator",`<p class="hint">Nothing changes for sign-in until you confirm a code from it (within 10 minutes).</p><div class="eyebrow" style="margin-top:10px">Secret (Base32)</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:all">${esc(r.secret||"")}</pre><div class="eyebrow" style="margin-top:10px">otpauth URI</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere;user-select:all">${esc(r.otpauth_url||"")}</pre>`,[["next","I have added it"],["cancel","Cancel"]]);
+      if(go!=="next")return;
+      const v=await askForm("Confirm TOTP",[{key:"code",label:"6-digit code from your authenticator",required:true,validate:x=>/^\d{6}$/.test(x)?"":"Enter the 6-digit code."}],{},"Confirm");
+      if(!v)return;
+      const c=await api("/api/users/totp/confirm",{method:"POST",body:JSON.stringify({username:curUser.user,code:v.code})});
+      const encNote=c.encrypted?"Secret stored encrypted (WAF_TOTP_ENCRYPTION_KEY active).":"Secret stored unencrypted (set WAF_TOTP_ENCRYPTION_KEY for at-rest encryption).";
+      toast("TOTP enabled. "+encNote);
+      await showRecoveryCodes("TOTP enabled: recovery codes",c.recovery_codes);
       loadUsers(); loadAudit();
     }catch(e){ toast(e.message,"err"); }
   };
   $("selftotp_reset").onclick=async()=>{
     if(!curUser||!curUser.user||curUser.auth_method!=="password"){ toast("token session cannot reset recovery codes","err"); return; }
-    const ok=await chooseAction("Reset recovery codes",`<p class="hint">This invalidates all previous recovery codes for <b>${esc(curUser.user)}</b> and issues 8 new codes.</p>`,[["apply","Reset codes"],["cancel","Cancel"]]);
-    if(ok!=="apply") return;
+    const proof=await totpProof("Reset recovery codes for "+curUser.user,"Reset codes",true);
+    if(!proof)return;
     try{
-      const r=await api("/api/users/totp/reset-recovery",{method:"POST",body:JSON.stringify({username:curUser.user})});
-      const codes=(r.recovery_codes||[]).map(c=>esc(c)).join("\n");
-      await chooseAction("New recovery codes — save now",`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${codes}</pre>`,[["apply","I have saved these"]]);
+      const r=await api("/api/users/totp/reset-recovery",{method:"POST",body:JSON.stringify({username:curUser.user,...proof})});
+      await showRecoveryCodes("New recovery codes",r.recovery_codes);
       loadUsers(); loadAudit();
     }catch(e){ toast(e.message,"err"); }
   };
   $("selftotp_disable").onclick=async()=>{
     if(!curUser||!curUser.user||curUser.auth_method!=="password"){ toast("token session cannot disable TOTP","err"); return; }
-    const ok=await chooseAction("Disable TOTP",`<p class="hint">Disable TOTP two-factor authentication for <b>${esc(curUser.user)}</b> and clear all stored recovery codes?</p>`,[["apply","Disable TOTP"],["cancel","Cancel"]]);
-    if(ok!=="apply") return;
+    const proof=await totpProof("Disable TOTP for "+curUser.user,"Disable TOTP",true);
+    if(!proof)return;
     try{
-      await api("/api/users/totp/disable",{method:"POST",body:JSON.stringify({username:curUser.user})});
+      await api("/api/users/totp/disable",{method:"POST",body:JSON.stringify({username:curUser.user,...proof})});
       toast("TOTP disabled"); loadUsers(); loadAudit();
     }catch(e){ toast(e.message,"err"); }
   };

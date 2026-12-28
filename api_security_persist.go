@@ -472,6 +472,8 @@ func startAPISecurityAutosave(configPath string, every time.Duration, stop <-cha
 		t := time.NewTicker(every)
 		defer t.Stop()
 		save := func() error {
+			// Single-file manifest refreshes pause until this cycle ends cleanly.
+			beginAPIStateSaveCycle(configPath)
 			// Keep attempting every existing store even if an earlier store fails.
 			var errs []error
 			for _, item := range []struct {

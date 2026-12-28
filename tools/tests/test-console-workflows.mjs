@@ -127,7 +127,7 @@ test('delivery observations expose losses and never equate enabled with verified
 });
 
 
-async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies = [] } = {}) {
+async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies = [], authMethod = 'oidc_mfa' } = {}) {
   const active = { ...clone(sample), sites: [{
     name: 'shop', listen: ':8080', hostnames: ['shop.test'], pool: 'default-pool',
     policy: sample.policies[0].name, preserve_host: false, ai_mode: 'off',
@@ -154,7 +154,7 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
     if (path === '/theme.css') return send(theme, 200, 'text/css');
     if (holds[path]) await holds[path];
     if (failures[path]) return send({ error: 'fixture unavailable' }, failures[path]);
-    if (path === '/api/whoami') return send({ user: 'operator', role, auth_method:'oidc_mfa',scope:'global',scope_policy_required:true,can_edit_config: ['admin', 'operator'].includes(role), can_review: role !== 'viewer', can_manage_users: role === 'admin', policy_review_admitted: ['admin','operator'].includes(role), policy_review_actor: 'operator' });
+    if (path === '/api/whoami') return send({ user: 'operator', role, auth_method:authMethod,scope:'global',scope_policy_required:true,can_edit_config: ['admin', 'operator'].includes(role), can_review: role !== 'viewer', can_manage_users: role === 'admin', policy_review_admitted: ['admin','operator'].includes(role), policy_review_actor: 'operator' });
     if (path.startsWith('/api/config')) {
       if (method === 'DELETE') {
         if (role !== 'admin' && role !== 'operator') return send({ error: 'forbidden' }, 403);
@@ -217,6 +217,40 @@ const tab = (page, name) => page.locator('.tab[data-view="' + name + '"]').click
 const choice = (page, value) => page.locator('#ux_dialog [data-dialog-choice="' + value + '"]').click();
 const submit = page => page.locator('#ux_form button[type="submit"]').click();
 const writes = calls => calls.filter(c => !['GET', 'HEAD'].includes(c.method));
+
+test('TOTP enrollment sends fresh proof and activates only after a confirmed code', async () => {
+  const s = await session({ authMethod: 'password' }); const requests = [];
+  try {
+    await s.page.route('**/api/users/totp/enroll', route => { requests.push(['enroll', route.request().postDataJSON()]); return route.fulfill({ json: { username: 'operator', secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP', otpauth_url: 'otpauth://totp/waf-proxy:operator', state: 'pending_confirmation' } }); });
+    await s.page.route('**/api/users/totp/confirm', route => { requests.push(['confirm', route.request().postDataJSON()]); return route.fulfill({ json: { username: 'operator', totp_enabled: true, recovery_codes: ['AAAA-BBBB-CC'], encrypted: true } }); });
+    await s.page.route('**/api/users/totp/disable', route => { requests.push(['disable', route.request().postDataJSON()]); return route.fulfill({ json: { username: 'operator', totp_enabled: false } }); });
+    await tab(s.page, 'users');
+    await s.page.locator('#selftotp_enroll').click();
+    await s.page.locator('#ux_input_password').fill('correct-horse-battery-staple');
+    await submit(s.page);
+    await s.page.locator('#ux_dialog_body').filter({ hasText: 'JBSWY3DPEHPK3PXP' }).waitFor();
+    assert.deepEqual(requests, [['enroll', { username: 'operator', password: 'correct-horse-battery-staple' }]]);
+    await choice(s.page, 'next');
+    await s.page.locator('#ux_input_code').fill('12345');
+    await submit(s.page);
+    assert.equal(requests.length, 1, 'a malformed code is rejected before any request');
+    await s.page.locator('#ux_input_code').fill('123456');
+    await submit(s.page);
+    await s.page.locator('#ux_dialog_body').filter({ hasText: 'AAAA-BBBB-CC' }).waitFor();
+    assert.deepEqual(requests[1], ['confirm', { username: 'operator', code: '123456' }]);
+    await choice(s.page, 'done');
+    // Disabling requires the password and a current code; an empty code is refused in the form.
+    await s.page.locator('#selftotp_disable').click();
+    await s.page.locator('#ux_input_password').fill('correct-horse-battery-staple');
+    await submit(s.page);
+    assert.equal(requests.length, 2);
+    await s.page.locator('#ux_input_code').fill('654321');
+    await submit(s.page);
+    await s.page.locator('#ux_dialog').waitFor({ state: 'hidden' });
+    assert.deepEqual(requests[2], ['disable', { username: 'operator', password: 'correct-horse-battery-staple', totp_code: '654321' }]);
+    assert.deepEqual(s.errors, []);
+  } finally { await s.close(); }
+});
 
 test('browser startup, dashboard signals and responsive layout', async () => {
   const s = await session();
