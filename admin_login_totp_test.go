@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base32"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
@@ -371,5 +373,222 @@ func TestTOTPEnrollDisableAndReplayPersistence(t *testing.T) {
 	a2.handleUserTOTPDisable(dw, dr)
 	if dw.Code != http.StatusOK {
 		t.Fatalf("disable TOTP failed: %d", dw.Code)
+	}
+}
+
+type memTOTPStateStore struct {
+	state totpPersistedState
+	saved int
+}
+
+func (m *memTOTPStateStore) Load() (totpPersistedState, bool, error) {
+	if m.state.Version == 0 {
+		return totpPersistedState{}, false, nil
+	}
+	return m.state, true, nil
+}
+
+func (m *memTOTPStateStore) Save(st totpPersistedState) error {
+	m.state = st
+	m.saved++
+	return nil
+}
+
+func TestTOTPStateStoreAndHAMerge(t *testing.T) {
+	storeA := &memTOTPStateStore{}
+	a := &adminServer{
+		srv:       &server{},
+		totpStore: storeA,
+		totpRecoveryState: map[string][]string{
+			"acct-1": {"h1", "h2", "h3"},
+		},
+		lastTOTPStep: map[string]int64{
+			"acct-1": 100,
+		},
+		totpEnrolledState: map[string]totpEnrollRecord{
+			"acct-1": {Enabled: true, Secret: "sec-1"},
+		},
+	}
+
+	// Peer node spent recovery code "h2", advanced replay step to 105, and enrolled acct-2.
+	peer := totpPersistedState{
+		Version: 2,
+		RecoveryHashes: map[string][]string{
+			"acct-1": {"h1", "h3"},
+			"acct-2": {"x1"},
+		},
+		LastStep: map[string]int64{
+			"acct-1": 105,
+			"acct-2": 200,
+		},
+		Enrolled: map[string]totpEnrollRecord{
+			"acct-1": {Enabled: false, Secret: "should-not-overwrite"},
+			"acct-2": {Enabled: true, Secret: "sec-2"},
+		},
+	}
+
+	changed, err := a.mergeTOTPStateSnapshot(peer)
+	if err != nil {
+		t.Fatalf("mergeTOTPStateSnapshot: %v", err)
+	}
+	if !changed || storeA.saved != 1 {
+		t.Fatalf("expected changed=true and 1 save, got changed=%t saved=%d", changed, storeA.saved)
+	}
+
+	snap := a.exportTOTPStateSnapshot()
+	if snap.LastStep["acct-1"] != 105 || snap.LastStep["acct-2"] != 200 {
+		t.Fatalf("unexpected LastStep after merge: %+v", snap.LastStep)
+	}
+	if len(snap.RecoveryHashes["acct-1"]) != 2 || snap.RecoveryHashes["acct-1"][0] != "h1" || snap.RecoveryHashes["acct-1"][1] != "h3" {
+		t.Fatalf("expected intersection [h1 h3] for acct-1, got %v", snap.RecoveryHashes["acct-1"])
+	}
+	if len(snap.RecoveryHashes["acct-2"]) != 1 || snap.RecoveryHashes["acct-2"][0] != "x1" {
+		t.Fatalf("expected adopted acct-2 recovery hash, got %v", snap.RecoveryHashes["acct-2"])
+	}
+	if !snap.Enrolled["acct-1"].Enabled || snap.Enrolled["acct-1"].Secret != "sec-1" {
+		t.Fatalf("existing Enrolled record must not be overwritten, got %+v", snap.Enrolled["acct-1"])
+	}
+	if !snap.Enrolled["acct-2"].Enabled || snap.Enrolled["acct-2"].Secret != "sec-2" {
+		t.Fatalf("missing Enrolled record must be adopted, got %+v", snap.Enrolled["acct-2"])
+	}
+
+	// Merging the same peer snapshot again must be a no-op.
+	changed, err = a.mergeTOTPStateSnapshot(peer)
+	if err != nil || changed || storeA.saved != 1 {
+		t.Fatalf("expected idempotent second merge, got changed=%t saved=%d err=%v", changed, storeA.saved, err)
+	}
+}
+
+func TestHAPeerTOTPStateSyncConvergence(t *testing.T) {
+	token := "ha-peer-token-0123456789abcdef0123456789abcdef"
+	priStore := &memTOTPStateStore{}
+	priSrv := &server{}
+	pri := &adminServer{
+		srv:               priSrv,
+		totpStore:         priStore,
+		totpRecoveryState: map[string][]string{"acct-1": {"h1", "h2", "h3"}},
+		lastTOTPStep:      map[string]int64{"acct-1": 100},
+		totpEnrolledState: map[string]totpEnrollRecord{"acct-1": {Enabled: true, Secret: "sec-1"}},
+	}
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/ha/peer-totp-state" || r.Method != http.MethodPost {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		pri.handleHAPeerTOTPState(w, r)
+	}))
+	defer ts.Close()
+
+	certSum := sha256.Sum256(ts.Certificate().Raw)
+	certHex := hex.EncodeToString(certSum[:])
+	priCfg := HAConfig{
+		Enabled:          true,
+		SyncConfig:       true,
+		PeerTransactions: true,
+		Role:             "primary",
+		NodeID:           "00000000000000000000000000000001",
+		PeerNodeID:       "00000000000000000000000000000002",
+		PeerURL:          ts.URL,
+		PeerCertSHA256:   certHex,
+		PeerToken:        token,
+	}
+	priSrv.rt.Store(&runtimeState{cfg: Config{HA: priCfg}})
+
+	secStore := &memTOTPStateStore{}
+	secSrv := &server{}
+	sec := &adminServer{
+		srv:               secSrv,
+		totpStore:         secStore,
+		totpRecoveryState: map[string][]string{"acct-1": {"h1", "h3"}},
+		lastTOTPStep:      map[string]int64{"acct-1": 110},
+		totpEnrolledState: map[string]totpEnrollRecord{},
+	}
+	secCfg := priCfg
+	secCfg.Role = "secondary"
+	secCfg.NodeID = "00000000000000000000000000000002"
+	secCfg.PeerNodeID = "00000000000000000000000000000001"
+
+	changed, err := sec.haSyncTOTPState(context.Background(), ts.Client(), secCfg)
+	if err != nil {
+		t.Fatalf("haSyncTOTPState: %v", err)
+	}
+	if !changed {
+		t.Fatal("expected standby to report changed=true on first sync")
+	}
+
+	priSnap := pri.exportTOTPStateSnapshot()
+	secSnap := sec.exportTOTPStateSnapshot()
+	if priSnap.LastStep["acct-1"] != 110 || secSnap.LastStep["acct-1"] != 110 {
+		t.Fatalf("LastStep did not converge to 110: pri=%+v sec=%+v", priSnap.LastStep, secSnap.LastStep)
+	}
+	if len(priSnap.RecoveryHashes["acct-1"]) != 2 || len(secSnap.RecoveryHashes["acct-1"]) != 2 {
+		t.Fatalf("RecoveryHashes did not converge to intersection: pri=%v sec=%v", priSnap.RecoveryHashes, secSnap.RecoveryHashes)
+	}
+	if !secSnap.Enrolled["acct-1"].Enabled || secSnap.Enrolled["acct-1"].Secret != "sec-1" {
+		t.Fatalf("standby did not adopt primary enrollment: %+v", secSnap.Enrolled)
+	}
+
+	// Second sync must be idempotent (no further writes on either side).
+	changed, err = sec.haSyncTOTPState(context.Background(), ts.Client(), secCfg)
+	if err != nil || changed {
+		t.Fatalf("expected idempotent second sync, got changed=%t err=%v", changed, err)
+	}
+	if priStore.saved != 1 || secStore.saved != 1 {
+		t.Fatalf("expected exactly 1 save per node, got pri=%d sec=%d", priStore.saved, secStore.saved)
+	}
+}
+
+func TestTOTPStateMergeRotationAndDisable(t *testing.T) {
+	store := &memTOTPStateStore{}
+	a := &adminServer{
+		srv:               &server{},
+		totpStore:         store,
+		totpRecoveryState: map[string][]string{"acct-1": {"old1", "old2"}},
+		totpRecoveryGen:   map[string]int64{"acct-1": 10},
+		totpEnrolledState: map[string]totpEnrollRecord{
+			"acct-1": {Enabled: true, Secret: "old-sec", UpdatedAt: 10},
+		},
+	}
+
+	// Peer rotated secret and reset recovery codes to brand-new set (newer gen 20).
+	// Previously this intersected {old1,old2} ∩ {new1,new2} -> [] and ignored the new secret!
+	rotated := totpPersistedState{
+		Version:        2,
+		RecoveryHashes: map[string][]string{"acct-1": {"new1", "new2"}},
+		RecoveryGen:    map[string]int64{"acct-1": 20},
+		Enrolled:       map[string]totpEnrollRecord{"acct-1": {Enabled: true, Secret: "new-sec", UpdatedAt: 20}},
+	}
+	changed, err := a.mergeTOTPStateSnapshot(rotated)
+	if err != nil || !changed {
+		t.Fatalf("expected rotation merge to succeed and change, got changed=%t err=%v", changed, err)
+	}
+	snap := a.exportTOTPStateSnapshot()
+	if snap.Enrolled["acct-1"].Secret != "new-sec" || snap.Enrolled["acct-1"].UpdatedAt != 20 {
+		t.Fatalf("expected rotated secret to propagate, got %+v", snap.Enrolled["acct-1"])
+	}
+	if len(snap.RecoveryHashes["acct-1"]) != 2 || snap.RecoveryHashes["acct-1"][0] != "new1" || snap.RecoveryHashes["acct-1"][1] != "new2" {
+		t.Fatalf("expected new recovery codes to replace old set (not empty intersection), got %v", snap.RecoveryHashes["acct-1"])
+	}
+
+	// Peer disables TOTP (newer gen 30, RecoveryHashes entry deleted).
+	disabled := totpPersistedState{
+		Version:     2,
+		RecoveryGen: map[string]int64{"acct-1": 30},
+		Enrolled:    map[string]totpEnrollRecord{"acct-1": {Enabled: false, UpdatedAt: 30}},
+	}
+	changed, err = a.mergeTOTPStateSnapshot(disabled)
+	if err != nil || !changed {
+		t.Fatalf("expected disable merge to succeed and change, got changed=%t err=%v", changed, err)
+	}
+	snap = a.exportTOTPStateSnapshot()
+	if snap.Enrolled["acct-1"].Enabled {
+		t.Fatalf("expected TOTP disable to propagate, got %+v", snap.Enrolled["acct-1"])
+	}
+	if _, exists := snap.RecoveryHashes["acct-1"]; exists {
+		t.Fatalf("expected recovery hashes to be cleared on disable propagation, got %v", snap.RecoveryHashes["acct-1"])
 	}
 }

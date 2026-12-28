@@ -934,7 +934,95 @@ func (a *adminServer) haSyncStores(ctx context.Context) ([]string, error) {
 		}
 		changed = append(changed, st.name)
 	}
+	if totpChanged, err := a.haSyncTOTPState(ctx, client, c); err != nil {
+		if firstErr == nil {
+			firstErr = err
+		}
+	} else if totpChanged {
+		changed = append(changed, "totp_state")
+	}
 	return changed, firstErr
+}
+
+const haTOTPStateMaxBytes = 1 << 20 // 1 MiB safety bound
+
+// handleHAPeerTOTPState exchanges TOTP state snapshots with the standby node
+// over the authenticated HA peer lane. Merges are strictly monotonic so replay
+// guards and spent recovery codes never regress on failover.
+func (a *adminServer) handleHAPeerTOTPState(w http.ResponseWriter, r *http.Request) {
+	rt := a.srv.rt.Load()
+	if rt == nil || !haPeerLaneConfig(rt.cfg.HA) || rt.cfg.HA.Role != "primary" {
+		http.Error(w, "totp state sync unavailable", http.StatusConflict)
+		return
+	}
+	var peer totpPersistedState
+	if r.Body != nil {
+		raw, err := io.ReadAll(io.LimitReader(r.Body, haTOTPStateMaxBytes+1))
+		if err != nil || len(raw) > haTOTPStateMaxBytes {
+			http.Error(w, "totp state payload too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		if len(bytes.TrimSpace(raw)) > 0 {
+			if err := json.Unmarshal(raw, &peer); err != nil {
+				http.Error(w, "invalid totp state payload", http.StatusBadRequest)
+				return
+			}
+			if _, err := a.mergeTOTPStateSnapshot(peer); err != nil {
+				http.Error(w, "failed to persist merged totp state", http.StatusInternalServerError)
+				return
+			}
+		}
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set(haEpochHeader, strconv.FormatUint(a.srv.haLocalEpoch(), 10))
+	writeJSON(w, a.exportTOTPStateSnapshot())
+}
+
+// haSyncTOTPState runs on the standby inside haSyncStores: pushes local TOTP
+// state to the active node and monotonically merges the active node's snapshot.
+// HTTP 404 is treated as a no-op for rolling-upgrade compatibility.
+func (a *adminServer) haSyncTOTPState(ctx context.Context, client *http.Client, c HAConfig) (bool, error) {
+	local := a.exportTOTPStateSnapshot()
+	body, err := json.Marshal(local)
+	if err != nil {
+		return false, err
+	}
+	if len(body) > haTOTPStateMaxBytes {
+		return false, errors.New("local totp state exceeds sync size limit")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, trimSlash(c.PeerURL)+"/api/ha/peer-totp-state", bytes.NewReader(body))
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.PeerToken)
+	req.Header.Set("X-WAF-HA-Sync", "v2")
+	req.Header.Set(haEpochHeader, strconv.FormatUint(a.srv.haLocalEpoch(), 10))
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if pe, ok := parseHAEpoch(resp.Header.Get(haEpochHeader)); ok && pe > 0 {
+		if _, rerr := a.srv.haReconcileRole(pe); rerr != nil && a.srv.log != nil {
+			a.srv.log.Error("HA epoch reconcile failed", "err", rerr)
+		}
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return false, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, errors.New("peer totp state sync unavailable")
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, haTOTPStateMaxBytes+1))
+	if err != nil || len(raw) > haTOTPStateMaxBytes {
+		return false, errors.New("invalid peer totp state response")
+	}
+	var peer totpPersistedState
+	if err := json.Unmarshal(raw, &peer); err != nil {
+		return false, errors.New("invalid peer totp state json")
+	}
+	return a.mergeTOTPStateSnapshot(peer)
 }
 
 func (a *adminServer) haApplyStoreIntent(st haSyncedStore, localSHA string, reply haStoreIntentReply) error {

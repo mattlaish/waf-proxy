@@ -74,3 +74,43 @@ func TestAPIStateManifestRoundTripAndTornDetection(t *testing.T) {
 		t.Fatalf("unexpected added: %v", rep.Added)
 	}
 }
+
+func TestAtomicWriteRefreshesExistingAPIStateManifest(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(cfgPath, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	opsPath := filepath.Join(dir, "api-operations.json")
+	if err := os.WriteFile(opsPath, []byte(`{"version":1}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writeAPIStateManifest(cfgPath); err != nil {
+		t.Fatalf("writeAPIStateManifest: %v", err)
+	}
+
+	// Simulate a direct editor write via atomicWriteJSONMode to a tracked store.
+	if err := atomicWriteJSONMode(opsPath, map[string]any{"version": 1, "updated": true}, false); err != nil {
+		t.Fatalf("atomicWriteJSONMode: %v", err)
+	}
+	rep, err := verifyAPIStateManifest(cfgPath)
+	if err != nil {
+		t.Fatalf("verifyAPIStateManifest: %v", err)
+	}
+	if !rep.Present || !rep.Consistent {
+		t.Fatalf("expected consistent manifest after direct atomicWriteJSONMode write, got %+v", rep)
+	}
+
+	// Also verify adding a brand-new tracked file refreshes the manifest.
+	gqlPath := filepath.Join(dir, "api-graphql.json")
+	if err := atomicWriteJSONMode(gqlPath, map[string]any{"version": 1}, false); err != nil {
+		t.Fatalf("atomicWriteJSONMode graphql: %v", err)
+	}
+	rep, err = verifyAPIStateManifest(cfgPath)
+	if err != nil {
+		t.Fatalf("verifyAPIStateManifest after add: %v", err)
+	}
+	if !rep.Consistent || len(rep.Added) != 0 {
+		t.Fatalf("expected consistent manifest after adding tracked file, got %+v", rep)
+	}
+}

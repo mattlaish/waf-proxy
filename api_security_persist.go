@@ -197,6 +197,9 @@ func atomicWriteJSONMode(path string, value any, requireDurable bool, maxBytes .
 	if err := syncDeliveryDir(dirPath); err != nil && requireDurable {
 		return errStateDirectorySync
 	}
+	if isAPIStateManifestTracked(base) {
+		_ = refreshAPIStateManifestIfPresent(dirPath)
+	}
 	return nil
 }
 

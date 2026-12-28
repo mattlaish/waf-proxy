@@ -1316,7 +1316,7 @@
       <section>
         <div class="eyebrow">Current account</div>
         <div id="whoami" class="strip" style="margin-top:0"></div>
-        <div class="actions"><button class="btn sm" id="selfpw">Change my password</button></div>
+        <div class="actions"><button class="btn sm" id="selfpw">Change my password</button><button class="btn sm" id="selftotp_enroll">Enable / Rotate TOTP</button><button class="btn sm" id="selftotp_reset">Reset my recovery codes</button><button class="btn sm" id="selftotp_disable">Disable TOTP</button></div>
         <div id="account_pending_panel" hidden>
           <div class="eyebrow" style="margin-top:16px">Pending account change</div>
           <div class="hint">If a review response was lost, inspect your current session's pending proposal before retrying. Only withdrawal is offered here; this does not recover an uncertain apply or prove durable history.</div>
@@ -5013,7 +5013,8 @@
         tr.querySelector(".upw").onclick=async()=>{ const input=await askForm("Reset password for "+u,[{key:"password",label:"New password",type:"password",required:true,validate:v=>v.length>=8?"":"Use at least 8 characters."}],{},"Reset password");if(!input)return;const p=input.password; try{ await accountOperation("password",{username:u,account_id,password:p}); toast("password reset for "+u); loadAudit(); }catch(e){ toast(e.message,"err"); } };
         const recBtn=tr.querySelector(".urecovery");
         if(recBtn){
-          recBtn.disabled=recBtn.dataset.totp!=="1"||curUser?.can_manage_users!==true;
+          const canResetRow=(curUser?.account_id&&curUser.account_id===account_id)||curUser?.auth_method==="token";
+          recBtn.disabled=recBtn.dataset.totp!=="1"||!canResetRow;
           recBtn.onclick=async()=>{
             if(recBtn.dataset.totp!=="1")return;
             if(await chooseAction("Reset TOTP recovery codes for "+u+"?","<p>Existing unused recovery codes will be invalidated immediately.</p>",[["reset","Generate 8 new codes"],["cancel","Cancel"]])!=="reset")return;
@@ -5034,6 +5035,38 @@
     const input=await askForm("Change your password",[{key:"password",label:"New password",type:"password",required:true,validate:v=>v.length>=8?"":"Use at least 8 characters."}],{},"Change password");if(!input)return;const p=input.password;
     try{ await accountOperation("password",{username:curUser.user,account_id:curUser.account_id,password:p}); toast("password changed"); loadAudit(); }
     catch(e){ toast(e.message,"err"); }
+  };
+  $("selftotp_enroll").onclick=async()=>{
+    if(!curUser||!curUser.user||curUser.auth_method!=="password"){ toast("token session cannot enroll TOTP","err"); return; }
+    const ok=await chooseAction("Enable / Rotate TOTP",`<p class="hint">This generates a new TOTP secret and 8 recovery codes for <b>${esc(curUser.user)}</b>. Save them immediately; they are shown only once.</p>`,[["apply","Generate secret"],["cancel","Cancel"]]);
+    if(ok!=="apply") return;
+    try{
+      const r=await api("/api/users/totp/enroll",{method:"POST",body:JSON.stringify({username:curUser.user})});
+      const codes=(r.recovery_codes||[]).map(c=>esc(c)).join("\n");
+      const encNote=r.encrypted?"Secret stored encrypted (WAF_TOTP_ENCRYPTION_KEY active).":"Secret stored unencrypted (set WAF_TOTP_ENCRYPTION_KEY for at-rest encryption).";
+      await chooseAction("TOTP enrolled — save now",`<div class="hint">${esc(encNote)}</div><div class="eyebrow" style="margin-top:10px">Secret (Base32)</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(r.secret||"")}</pre><div class="eyebrow" style="margin-top:10px">otpauth URI</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(r.otpauth_url||"")}</pre><div class="eyebrow" style="margin-top:10px">Recovery codes (single-use)</div><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${codes}</pre>`,[["apply","I have saved these"]]);
+      loadUsers(); loadAudit();
+    }catch(e){ toast(e.message,"err"); }
+  };
+  $("selftotp_reset").onclick=async()=>{
+    if(!curUser||!curUser.user||curUser.auth_method!=="password"){ toast("token session cannot reset recovery codes","err"); return; }
+    const ok=await chooseAction("Reset recovery codes",`<p class="hint">This invalidates all previous recovery codes for <b>${esc(curUser.user)}</b> and issues 8 new codes.</p>`,[["apply","Reset codes"],["cancel","Cancel"]]);
+    if(ok!=="apply") return;
+    try{
+      const r=await api("/api/users/totp/reset-recovery",{method:"POST",body:JSON.stringify({username:curUser.user})});
+      const codes=(r.recovery_codes||[]).map(c=>esc(c)).join("\n");
+      await chooseAction("New recovery codes — save now",`<pre style="white-space:pre-wrap;overflow-wrap:anywhere">${codes}</pre>`,[["apply","I have saved these"]]);
+      loadUsers(); loadAudit();
+    }catch(e){ toast(e.message,"err"); }
+  };
+  $("selftotp_disable").onclick=async()=>{
+    if(!curUser||!curUser.user||curUser.auth_method!=="password"){ toast("token session cannot disable TOTP","err"); return; }
+    const ok=await chooseAction("Disable TOTP",`<p class="hint">Disable TOTP two-factor authentication for <b>${esc(curUser.user)}</b> and clear all stored recovery codes?</p>`,[["apply","Disable TOTP"],["cancel","Cancel"]]);
+    if(ok!=="apply") return;
+    try{
+      await api("/api/users/totp/disable",{method:"POST",body:JSON.stringify({username:curUser.user})});
+      toast("TOTP disabled"); loadUsers(); loadAudit();
+    }catch(e){ toast(e.message,"err"); }
   };
   $("nu_add").onclick=async()=>{
     if(curUser?.account_review_admitted!==true){toast("Named account review unavailable","err");return;}
