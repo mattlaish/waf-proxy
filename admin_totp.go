@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -33,8 +34,9 @@ const totpPendingTTL = 10 * time.Minute
 var totpLoginConfig = totp.Config{Digits: 6, Period: 30, Skew: 1}
 
 type totpEnrollRecord struct {
-	Enabled bool   `json:"enabled"`
-	Secret  string `json:"secret,omitempty"`
+	Enabled   bool   `json:"enabled"`
+	Secret    string `json:"secret,omitempty"`
+	UpdatedAt int64  `json:"updated_at,omitempty"`
 }
 
 // An unconfirmed enrollment. Memory only: a restart simply discards it.
@@ -47,6 +49,7 @@ type totpPendingEnrollment struct {
 type totpPersistedState struct {
 	Version        int                         `json:"version"`
 	RecoveryHashes map[string][]string         `json:"recovery_hashes,omitempty"`
+	RecoveryGen    map[string]int64            `json:"recovery_gen,omitempty"`
 	LastStep       map[string]int64            `json:"last_step,omitempty"`
 	Enrolled       map[string]totpEnrollRecord `json:"enrolled,omitempty"`
 }
@@ -76,70 +79,274 @@ func (a *adminServer) effectiveTOTPLocked(u UserConfig, ukey string) (bool, stri
 	return u.TOTPEnabled, u.TOTPSecret
 }
 
-func (a *adminServer) loadTOTPRecoveryState() error {
-	if a.totpRecoveryFile == "" {
-		return nil
+// nextTOTPGen returns a generation newer than cur (wall-clock nanoseconds,
+// forced monotonic per account).
+func nextTOTPGen(cur int64) int64 {
+	now := time.Now().UnixNano()
+	if now <= cur {
+		return cur + 1
 	}
-	raw, err := os.ReadFile(a.totpRecoveryFile)
+	return now
+}
+
+// totpStateStore abstracts persistence for TOTP enrollment, recovery-code
+// hashes, and replay protection steps so deployments can plug in a shared
+// backend instead of the default node-local JSON file.
+type totpStateStore interface {
+	Load() (totpPersistedState, bool, error)
+	Save(totpPersistedState) error
+}
+
+type fileTOTPStateStore struct {
+	path string
+}
+
+// Load returns the persisted state. A final-v11 file (a bare map keyed by
+// lowercase username) is returned with Version 1 for the caller to re-key.
+func (s *fileTOTPStateStore) Load() (totpPersistedState, bool, error) {
+	if s == nil || s.path == "" {
+		return totpPersistedState{}, false, nil
+	}
+	raw, err := os.ReadFile(s.path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return nil
+			return totpPersistedState{}, false, nil
 		}
-		return err
+		return totpPersistedState{}, false, err
 	}
 	var st totpPersistedState
 	if err := json.Unmarshal(raw, &st); err == nil && st.Version >= 2 {
-		a.srv.applyMu.Lock()
-		a.totpRecoveryState = st.RecoveryHashes
-		a.lastTOTPStep = st.LastStep
-		a.totpEnrolledState = st.Enrolled
-		a.srv.applyMu.Unlock()
-		return nil
+		return st, true, nil
 	}
-	// Version 1 (final-v11) files were a bare map keyed by lowercase username.
-	// Re-key them by account identity so consumed codes stay consumed; entries
-	// for usernames that no longer exist are dropped.
 	var legacy map[string][]string
 	if err := json.Unmarshal(raw, &legacy); err != nil {
-		return err
+		return totpPersistedState{}, false, err
 	}
-	migrated := map[string][]string{}
-	if rt := a.srv.rt.Load(); rt != nil {
-		for _, u := range rt.cfg.Users {
-			if hashes, ok := legacy[strings.ToLower(u.Username)]; ok {
-				migrated[totpAccountKey(u)] = hashes
-			}
-		}
-	}
-	a.srv.applyMu.Lock()
-	a.totpRecoveryState = migrated
-	a.srv.applyMu.Unlock()
-	return nil
+	return totpPersistedState{Version: 1, RecoveryHashes: legacy}, true, nil
 }
 
-func (a *adminServer) saveTOTPRecoveryStateLocked() error {
-	if a.totpRecoveryFile == "" {
+func (s *fileTOTPStateStore) Save(st totpPersistedState) error {
+	if s == nil || s.path == "" {
 		return nil
 	}
-	st := totpPersistedState{
-		Version:        2,
-		RecoveryHashes: a.totpRecoveryState,
-		LastStep:       a.lastTOTPStep,
-		Enrolled:       a.totpEnrolledState,
+	if st.Version < 2 {
+		st.Version = 2
 	}
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(a.totpRecoveryFile), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.path), 0700); err != nil {
 		return err
 	}
-	tmp := a.totpRecoveryFile + ".tmp"
+	tmp := s.path + ".tmp"
 	if err := os.WriteFile(tmp, b, 0600); err != nil {
 		return err
 	}
 	_ = os.Chmod(tmp, 0600)
-	return os.Rename(tmp, a.totpRecoveryFile)
+	return os.Rename(tmp, s.path)
+}
+
+func (a *adminServer) activeTOTPStore() totpStateStore {
+	if a.totpStore != nil {
+		return a.totpStore
+	}
+	if a.totpRecoveryFile != "" {
+		return &fileTOTPStateStore{path: a.totpRecoveryFile}
+	}
+	return nil
+}
+
+func (a *adminServer) loadTOTPRecoveryState() error {
+	store := a.activeTOTPStore()
+	if store == nil {
+		return nil
+	}
+	st, ok, err := store.Load()
+	if err != nil || !ok {
+		return err
+	}
+	if st.Version < 2 {
+		// final-v11 file: re-key by account identity so consumed codes stay
+		// consumed; entries for usernames that no longer exist are dropped.
+		migrated := map[string][]string{}
+		if rt := a.srv.rt.Load(); rt != nil {
+			for _, u := range rt.cfg.Users {
+				if hashes, found := st.RecoveryHashes[strings.ToLower(u.Username)]; found {
+					migrated[totpAccountKey(u)] = hashes
+				}
+			}
+		}
+		st = totpPersistedState{Version: 2, RecoveryHashes: migrated}
+	}
+	a.srv.applyMu.Lock()
+	a.totpRecoveryState = st.RecoveryHashes
+	a.totpRecoveryGen = st.RecoveryGen
+	a.lastTOTPStep = st.LastStep
+	a.totpEnrolledState = st.Enrolled
+	a.srv.applyMu.Unlock()
+	return nil
+}
+
+func (a *adminServer) saveTOTPRecoveryStateLocked() error {
+	store := a.activeTOTPStore()
+	if store == nil {
+		return nil
+	}
+	return store.Save(totpPersistedState{
+		Version:        2,
+		RecoveryHashes: a.totpRecoveryState,
+		RecoveryGen:    a.totpRecoveryGen,
+		LastStep:       a.lastTOTPStep,
+		Enrolled:       a.totpEnrolledState,
+	})
+}
+
+// exportTOTPStateSnapshot returns a deep copy of the current TOTP state for
+// HA peer replication.
+func (a *adminServer) exportTOTPStateSnapshot() totpPersistedState {
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	out := totpPersistedState{Version: 2}
+	if len(a.totpRecoveryState) > 0 {
+		out.RecoveryHashes = make(map[string][]string, len(a.totpRecoveryState))
+		for k, v := range a.totpRecoveryState {
+			out.RecoveryHashes[k] = append([]string(nil), v...)
+		}
+	}
+	if len(a.totpRecoveryGen) > 0 {
+		out.RecoveryGen = make(map[string]int64, len(a.totpRecoveryGen))
+		for k, v := range a.totpRecoveryGen {
+			out.RecoveryGen[k] = v
+		}
+	}
+	if len(a.lastTOTPStep) > 0 {
+		out.LastStep = make(map[string]int64, len(a.lastTOTPStep))
+		for k, v := range a.lastTOTPStep {
+			out.LastStep[k] = v
+		}
+	}
+	if len(a.totpEnrolledState) > 0 {
+		out.Enrolled = make(map[string]totpEnrollRecord, len(a.totpEnrolledState))
+		for k, v := range a.totpEnrolledState {
+			out.Enrolled[k] = v
+		}
+	}
+	return out
+}
+
+// mergeTOTPStateSnapshot applies a peer node's TOTP state monotonically:
+//   - LastStep takes max(local, peer) so replayed OTP codes stay rejected.
+//   - RecoveryHashes: a newer generation (reset/rotation) replaces; the same
+//     generation intersects so a code spent on either node stays spent.
+//   - Enrolled adopts records missing locally or with a newer UpdatedAt.
+//   - A newer generation without hashes propagates an explicit clear.
+//
+// Direction: the active node (role primary) accepts from the standby only the
+// changes that can never weaken login — a higher replay step and codes spent
+// within the same generation. Enrollment, rotation, reset and disable flow
+// from the active node to the standby, so a standby (or a session on it)
+// cannot switch off or replace a factor on the node serving logins.
+//
+// Encryption: an adopted secret sealed with a different WAF_TOTP_ENCRYPTION_KEY
+// is still adopted, so TOTP stays required (login on this node then fails
+// closed with decrypt_failed), and the mismatch is logged and audited. A
+// plaintext peer secret is sealed with the local key when one is configured.
+func (a *adminServer) mergeTOTPStateSnapshot(peer totpPersistedState) (bool, error) {
+	fromStandby := false
+	if rt := a.srv.rt.Load(); rt != nil && rt.cfg.HA.Role == "primary" {
+		fromStandby = true
+	}
+	a.srv.applyMu.Lock()
+	defer a.srv.applyMu.Unlock()
+	a.ensureTOTPMapsLocked()
+	changed := false
+	var undecryptable []string
+	for k, pStep := range peer.LastStep {
+		if cur, ok := a.lastTOTPStep[k]; !ok || pStep > cur {
+			a.lastTOTPStep[k] = pStep
+			changed = true
+		}
+	}
+	for k, pRec := range peer.Enrolled {
+		if fromStandby {
+			break
+		}
+		if cur, ok := a.totpEnrolledState[k]; ok && pRec.UpdatedAt <= cur.UpdatedAt {
+			continue
+		}
+		if pRec.Enabled && pRec.Secret != "" {
+			if strings.HasPrefix(pRec.Secret, totpEncryptionPrefix) {
+				if _, err := decryptTOTPSecret(pRec.Secret); err != nil {
+					undecryptable = append(undecryptable, k)
+				}
+			} else if sealed, err := encryptTOTPSecret(pRec.Secret); err == nil {
+				pRec.Secret = sealed
+			}
+		}
+		a.totpEnrolledState[k] = pRec
+		changed = true
+	}
+	for k, pHashes := range peer.RecoveryHashes {
+		pGen, lGen := peer.RecoveryGen[k], a.totpRecoveryGen[k]
+		localHashes, exists := a.totpRecoveryState[k]
+		if fromStandby && (!exists || pGen != lGen) {
+			continue // only spent codes of the same generation flow upward
+		}
+		if !exists || pGen > lGen {
+			a.totpRecoveryState[k] = append([]string(nil), pHashes...)
+			if pGen > lGen {
+				a.totpRecoveryGen[k] = pGen
+			}
+			changed = true
+			continue
+		}
+		if lGen > pGen {
+			continue // local reset is newer; never intersect with a stale set
+		}
+		peerSet := make(map[string]struct{}, len(pHashes))
+		for _, h := range pHashes {
+			peerSet[h] = struct{}{}
+		}
+		inter := make([]string, 0, len(localHashes))
+		for _, h := range localHashes {
+			if _, ok := peerSet[h]; ok {
+				inter = append(inter, h)
+			}
+		}
+		if len(inter) != len(localHashes) {
+			a.totpRecoveryState[k] = inter
+			changed = true
+		}
+	}
+	for k, pGen := range peer.RecoveryGen {
+		if fromStandby {
+			break
+		}
+		if _, inHashes := peer.RecoveryHashes[k]; inHashes {
+			continue
+		}
+		if pGen > a.totpRecoveryGen[k] {
+			a.totpRecoveryGen[k] = pGen
+			delete(a.totpRecoveryState, k)
+			changed = true
+		}
+	}
+	if len(undecryptable) > 0 {
+		sort.Strings(undecryptable)
+		if a.log != nil {
+			a.log.Error("HA TOTP secret cannot be decrypted with this node's WAF_TOTP_ENCRYPTION_KEY; TOTP stays required and login fails closed on this node until both nodes use the same key", "accounts", undecryptable)
+		}
+		if a.audit != nil {
+			a.audit.add("(ha)", "ha.totp.key_mismatch", "accounts="+strings.Join(undecryptable, ","))
+		}
+	}
+	if changed {
+		if err := a.saveTOTPRecoveryStateLocked(); err != nil {
+			return true, err
+		}
+	}
+	return changed, nil
 }
 
 // totpAccountSnapshot captures one account's persisted TOTP state so a failed
@@ -152,6 +359,8 @@ type totpAccountSnapshot struct {
 	hasHashes bool
 	step      int64
 	hasStep   bool
+	gen       int64
+	hasGen    bool
 }
 
 func (a *adminServer) totpSnapshotLocked(ukey string) totpAccountSnapshot {
@@ -159,6 +368,7 @@ func (a *adminServer) totpSnapshotLocked(ukey string) totpAccountSnapshot {
 	s.rec, s.hasRec = a.totpEnrolledState[ukey]
 	s.hashes, s.hasHashes = a.totpRecoveryState[ukey]
 	s.step, s.hasStep = a.lastTOTPStep[ukey]
+	s.gen, s.hasGen = a.totpRecoveryGen[ukey]
 	return s
 }
 
@@ -181,6 +391,12 @@ func (a *adminServer) totpRestoreLocked(s totpAccountSnapshot) {
 	} else {
 		delete(a.lastTOTPStep, s.key)
 	}
+	if s.hasGen {
+		a.ensureTOTPMapsLocked()
+		a.totpRecoveryGen[s.key] = s.gen
+	} else {
+		delete(a.totpRecoveryGen, s.key)
+	}
 }
 
 func (a *adminServer) ensureTOTPMapsLocked() {
@@ -195,6 +411,9 @@ func (a *adminServer) ensureTOTPMapsLocked() {
 	}
 	if a.totpPending == nil {
 		a.totpPending = map[string]totpPendingEnrollment{}
+	}
+	if a.totpRecoveryGen == nil {
+		a.totpRecoveryGen = map[string]int64{}
 	}
 }
 
@@ -353,6 +572,7 @@ func (a *adminServer) handleUserTOTPRecoveryReset(w http.ResponseWriter, r *http
 	}
 	a.ensureTOTPMapsLocked()
 	a.totpRecoveryState[ukey] = hashes
+	a.totpRecoveryGen[ukey] = nextTOTPGen(a.totpRecoveryGen[ukey])
 	if err := a.saveTOTPRecoveryStateLocked(); err != nil {
 		a.totpRestoreLocked(snap)
 		a.srv.applyMu.Unlock()
@@ -467,8 +687,9 @@ func (a *adminServer) handleUserTOTPConfirm(w http.ResponseWriter, r *http.Reque
 	}
 	snap := a.totpSnapshotLocked(ukey)
 	a.ensureTOTPMapsLocked()
-	a.totpEnrolledState[ukey] = totpEnrollRecord{Enabled: true, Secret: stored}
+	a.totpEnrolledState[ukey] = totpEnrollRecord{Enabled: true, Secret: stored, UpdatedAt: nextTOTPGen(a.totpEnrolledState[ukey].UpdatedAt)}
 	a.totpRecoveryState[ukey] = hashes
+	a.totpRecoveryGen[ukey] = nextTOTPGen(a.totpRecoveryGen[ukey])
 	a.lastTOTPStep[ukey] = step // the confirming code cannot be replayed to log in
 	if err := a.saveTOTPRecoveryStateLocked(); err != nil {
 		a.totpRestoreLocked(snap)
@@ -527,8 +748,9 @@ func (a *adminServer) handleUserTOTPDisable(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	a.ensureTOTPMapsLocked()
-	a.totpEnrolledState[ukey] = totpEnrollRecord{Enabled: false}
+	a.totpEnrolledState[ukey] = totpEnrollRecord{Enabled: false, UpdatedAt: nextTOTPGen(a.totpEnrolledState[ukey].UpdatedAt)}
 	delete(a.totpRecoveryState, ukey)
+	a.totpRecoveryGen[ukey] = nextTOTPGen(a.totpRecoveryGen[ukey])
 	delete(a.lastTOTPStep, ukey)
 	delete(a.totpPending, ukey)
 	if err := a.saveTOTPRecoveryStateLocked(); err != nil {

@@ -189,9 +189,11 @@ type adminServer struct {
 	loginLimiter         *loginAttemptLimiter
 	lastTOTPStep         map[string]int64                 // guarded by srv.applyMu; keyed by account_id (persisted)
 	totpRecoveryState    map[string][]string              // guarded by srv.applyMu; keyed by account_id (persisted)
+	totpRecoveryGen      map[string]int64                 // guarded by srv.applyMu; monotonic generation per account for HA sync
 	totpEnrolledState    map[string]totpEnrollRecord      // guarded by srv.applyMu; runtime opt-in TOTP enrollment
 	totpPending          map[string]totpPendingEnrollment // guarded by srv.applyMu; unconfirmed enrollments (memory only)
 	totpRecoveryFile     string                           // optional sidecar JSON file next to configPath (0600)
+	totpStore            totpStateStore                   // pluggable TOTP persistence backend (defaults to fileTOTPStateStore)
 	audit                *auditLog
 	review               policyReview // guarded by srv.applyMu
 	accountReviewVersion string
@@ -247,6 +249,7 @@ func newAdminServer(s *server, token, haPeerToken string, log *slog.Logger) *adm
 	}
 	if s.configPath != "" {
 		as.totpRecoveryFile = filepath.Join(filepath.Dir(s.configPath), "totp-recovery-state.json")
+		as.totpStore = &fileTOTPStateStore{path: as.totpRecoveryFile}
 		if err := as.loadTOTPRecoveryState(); err != nil {
 			log.Warn("totp recovery state load failed", "path", as.totpRecoveryFile, "err", err)
 		}
@@ -305,7 +308,9 @@ func (a *adminServer) haPeerAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			rt := a.srv.rt.Load()
-			if r.Method != http.MethodPut || r.URL.Path != "/api/ha/peer-config" || rt == nil || !a.haPeerReady(rt.cfg.HA) || rt.cfg.HA.Role != "secondary" {
+			isPeerConfig := rt != nil && r.Method == http.MethodPut && r.URL.Path == "/api/ha/peer-config" && rt.cfg.HA.Role == "secondary"
+			isPeerTOTP := rt != nil && r.Method == http.MethodPost && r.URL.Path == "/api/ha/peer-totp-state" && rt.cfg.HA.Role == "primary"
+			if rt == nil || !a.haPeerReady(rt.cfg.HA) || (!isPeerConfig && !isPeerTOTP) {
 				http.Error(w, "HA peer mutation not admitted", http.StatusForbidden)
 				return
 			}
@@ -513,6 +518,7 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("PUT /api/ha/peer-config", a.haPeerAuth(a.handleHAPeerConfig))
 	mux.HandleFunc("GET /api/ha/peer-status", a.haPeerAuth(a.handleHAPeerStatus))
 	mux.HandleFunc("GET /api/ha/peer-store", a.haPeerAuth(a.handleHAPeerStore))
+	mux.HandleFunc("POST /api/ha/peer-totp-state", a.haPeerAuth(a.handleHAPeerTOTPState))
 	mux.HandleFunc("GET /api/pagepolicy", a.auth(a.handlePagePolicies))
 	mux.HandleFunc("GET /api/forms", a.auth(a.handleDiscoveredForms))
 	mux.HandleFunc("GET /api/security/contracts", a.auth(a.contractReadFence(a.handleContracts)))

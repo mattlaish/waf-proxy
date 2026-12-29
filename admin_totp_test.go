@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,5 +225,88 @@ func TestTOTPLegacyRecoveryStateMigrates(t *testing.T) {
 	a.handleLogin(w, r)
 	if w.Code != http.StatusUnauthorized {
 		t.Fatalf("recovery code consumed under v11 must stay consumed, got %d", w.Code)
+	}
+}
+
+// The active node accepts from the standby only changes that cannot weaken
+// login: a higher replay step and codes spent in the same generation. A
+// disable, rotation or reset from the standby is ignored on the active node.
+func TestTOTPMergeFromStandbyCannotWeakenActive(t *testing.T) {
+	store := &memTOTPStateStore{}
+	srv := &server{}
+	srv.rt.Store(&runtimeState{cfg: Config{HA: HAConfig{Role: "primary"}}})
+	a := &adminServer{srv: srv, totpStore: store,
+		totpRecoveryState: map[string][]string{"acct-1": {"h1", "h2"}},
+		totpRecoveryGen:   map[string]int64{"acct-1": 10},
+		lastTOTPStep:      map[string]int64{"acct-1": 100},
+		totpEnrolledState: map[string]totpEnrollRecord{"acct-1": {Enabled: true, Secret: "sec-1", UpdatedAt: 10}},
+	}
+	changed, err := a.mergeTOTPStateSnapshot(totpPersistedState{Version: 2,
+		Enrolled:       map[string]totpEnrollRecord{"acct-1": {Enabled: false, UpdatedAt: 99}, "acct-9": {Enabled: true, Secret: "x", UpdatedAt: 99}},
+		RecoveryGen:    map[string]int64{"acct-1": 10, "acct-2": 99},
+		RecoveryHashes: map[string][]string{"acct-1": {"h1"}},
+		LastStep:       map[string]int64{"acct-1": 120},
+	})
+	if err != nil || !changed {
+		t.Fatalf("merge: changed=%v err=%v", changed, err)
+	}
+	snap := a.exportTOTPStateSnapshot()
+	if !snap.Enrolled["acct-1"].Enabled || snap.Enrolled["acct-1"].Secret != "sec-1" {
+		t.Fatalf("standby disable must not reach the active node: %+v", snap.Enrolled["acct-1"])
+	}
+	if _, ok := snap.Enrolled["acct-9"]; ok {
+		t.Fatal("standby enrollment must not reach the active node")
+	}
+	if got := snap.RecoveryHashes["acct-1"]; len(got) != 1 || got[0] != "h1" {
+		t.Fatalf("spent code in the same generation must stay spent, got %v", got)
+	}
+	if snap.LastStep["acct-1"] != 120 {
+		t.Fatalf("replay step must advance, got %d", snap.LastStep["acct-1"])
+	}
+	// A newer-generation reset from the standby is ignored.
+	if _, err := a.mergeTOTPStateSnapshot(totpPersistedState{Version: 2,
+		RecoveryGen: map[string]int64{"acct-1": 50}, RecoveryHashes: map[string][]string{"acct-1": {"attacker"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.exportTOTPStateSnapshot().RecoveryHashes["acct-1"]; len(got) != 1 || got[0] != "h1" {
+		t.Fatalf("standby reset must not replace active recovery codes, got %v", got)
+	}
+}
+
+// A peer secret sealed with a different key is still adopted (TOTP stays
+// required and login fails closed) and the mismatch is audited; a plaintext
+// peer secret is sealed with the local key.
+func TestTOTPMergeEncryptionKeyHandling(t *testing.T) {
+	t.Setenv(totpEncryptionKeyEnv, "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+	sealedHere, err := encryptTOTPSecret("JBSWY3DPEHPK3PXP")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(totpEncryptionKeyEnv, "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100")
+	a := &adminServer{srv: &server{}, totpStore: &memTOTPStateStore{}, audit: newAuditLog()}
+	if _, err := a.mergeTOTPStateSnapshot(totpPersistedState{Version: 2, Enrolled: map[string]totpEnrollRecord{
+		"acct-1": {Enabled: true, Secret: sealedHere, UpdatedAt: 5},
+		"acct-2": {Enabled: true, Secret: "JBSWY3DPEHPK3PXP", UpdatedAt: 5},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	snap := a.exportTOTPStateSnapshot()
+	if !snap.Enrolled["acct-1"].Enabled {
+		t.Fatal("undecryptable peer secret must keep TOTP required (fail closed)")
+	}
+	if !strings.HasPrefix(snap.Enrolled["acct-2"].Secret, totpEncryptionPrefix) {
+		t.Fatalf("plaintext peer secret must be sealed locally, got %q", snap.Enrolled["acct-2"].Secret)
+	}
+	if plain, err := decryptTOTPSecret(snap.Enrolled["acct-2"].Secret); err != nil || plain != "JBSWY3DPEHPK3PXP" {
+		t.Fatalf("locally sealed secret must decrypt: %q %v", plain, err)
+	}
+	found := false
+	for _, e := range a.audit.list(50) {
+		if e.Action == "ha.totp.key_mismatch" && strings.Contains(e.Detail, "acct-1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("key mismatch must be audited")
 	}
 }

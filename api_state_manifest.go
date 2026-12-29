@@ -9,8 +9,25 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 )
+
+var apiManifestMu sync.Mutex
+
+// apiManifestUnsettled marks configuration directories whose autosave cycle
+// has started but not yet finished cleanly (guarded by apiManifestMu). While a
+// directory is unsettled, single-file writes must not refresh the manifest:
+// doing so would make a half-written multi-file save look consistent and
+// defeat torn-snapshot detection. A clean cycle rewrites the manifest itself.
+var apiManifestUnsettled = map[string]bool{}
+
+// beginAPIStateSaveCycle marks dir unsettled until a clean manifest write.
+func beginAPIStateSaveCycle(configPath string) {
+	apiManifestMu.Lock()
+	apiManifestUnsettled[filepath.Clean(filepath.Dir(configPath))] = true
+	apiManifestMu.Unlock()
+}
 
 const (
 	apiStateManifestName    = "api-state-manifest.json"
@@ -72,8 +89,15 @@ func hashAPIStateFile(path string) (apiStateDigest, bool, error) {
 
 // writeAPIStateManifest captures the SHA-256 digest of every tracked state file
 // currently present next to configPath and writes api-state-manifest.json atomically.
-func writeAPIStateManifest(configPath string) (apiStateManifest, error) {
-	dir := filepath.Dir(configPath)
+func isAPIStateManifestTracked(name string) bool {
+	if name == apiStateManifestName || name == "sitemap.json" {
+		return false
+	}
+	_, known := packageAPIStateTypes()[name]
+	return known
+}
+
+func writeAPIStateManifestLocked(dir string) (apiStateManifest, error) {
 	m := apiStateManifest{
 		Version: apiStateManifestVersion,
 		Saved:   time.Now().UTC(),
@@ -88,11 +112,44 @@ func writeAPIStateManifest(configPath string) (apiStateManifest, error) {
 			m.Files[name] = d
 		}
 	}
-	path := apiSecurityStatePath(configPath, apiStateManifestName)
+	path := filepath.Join(dir, apiStateManifestName)
 	if err := atomicWriteJSONMode(path, m, true, apiStateManifestMax); err != nil {
 		return apiStateManifest{}, fmt.Errorf("write %s: %w", apiStateManifestName, err)
 	}
 	return m, nil
+}
+
+// refreshAPIStateManifestIfPresent updates an existing api-state-manifest.json
+// after a direct editor or HA sync write to a tracked api-*.json file, avoiding
+// spurious mismatch warnings at startup. It is a no-op when no manifest exists
+// and while an autosave cycle for dir is unsettled (started or failed).
+func refreshAPIStateManifestIfPresent(dir string) error {
+	apiManifestMu.Lock()
+	defer apiManifestMu.Unlock()
+	if apiManifestUnsettled[filepath.Clean(dir)] {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(dir, apiStateManifestName)); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	_, err := writeAPIStateManifestLocked(dir)
+	return err
+}
+
+// writeAPIStateManifest records the current tracked files after a clean save
+// cycle and settles the directory again.
+func writeAPIStateManifest(configPath string) (apiStateManifest, error) {
+	apiManifestMu.Lock()
+	defer apiManifestMu.Unlock()
+	dir := filepath.Dir(configPath)
+	m, err := writeAPIStateManifestLocked(dir)
+	if err == nil {
+		delete(apiManifestUnsettled, filepath.Clean(dir))
+	}
+	return m, err
 }
 
 // verifyAPIStateManifest checks on-disk tracked state files against
