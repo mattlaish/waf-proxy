@@ -52,6 +52,66 @@ type totpPersistedState struct {
 	RecoveryGen    map[string]int64            `json:"recovery_gen,omitempty"`
 	LastStep       map[string]int64            `json:"last_step,omitempty"`
 	Enrolled       map[string]totpEnrollRecord `json:"enrolled,omitempty"`
+	// Accounts maps each exported account ID to its username. It is sent
+	// only in HA snapshots (never persisted) so a peer whose users were
+	// created separately, with different account IDs, can match by name.
+	Accounts map[string]string `json:"accounts,omitempty"`
+}
+
+// translatePeerTOTPKeys re-keys a peer snapshot to local account IDs. A peer
+// key that is already a local account ID is kept; otherwise the peer's
+// username for it is looked up among local users. Users are node-local, so
+// the same username on both nodes is treated as the same administrator.
+// Keys that match no local account are kept unchanged and stay inert.
+func translatePeerTOTPKeys(peer totpPersistedState, users []UserConfig) totpPersistedState {
+	if len(users) == 0 || len(peer.Accounts) == 0 {
+		return peer
+	}
+	localIDs, byName := map[string]bool{}, map[string]string{}
+	for _, u := range users {
+		if u.AccountID != "" {
+			localIDs[u.AccountID] = true
+			byName[u.Username] = u.AccountID
+		}
+	}
+	keyOf := func(k string) string {
+		if localIDs[k] {
+			return k
+		}
+		if id, ok := byName[peer.Accounts[k]]; ok && peer.Accounts[k] != "" {
+			// A peer that also exports this exact local ID wins.
+			if _, direct := peer.Accounts[id]; !direct {
+				return id
+			}
+		}
+		return k
+	}
+	out := totpPersistedState{Version: peer.Version}
+	if peer.RecoveryHashes != nil {
+		out.RecoveryHashes = map[string][]string{}
+		for k, v := range peer.RecoveryHashes {
+			out.RecoveryHashes[keyOf(k)] = v
+		}
+	}
+	if peer.RecoveryGen != nil {
+		out.RecoveryGen = map[string]int64{}
+		for k, v := range peer.RecoveryGen {
+			out.RecoveryGen[keyOf(k)] = v
+		}
+	}
+	if peer.LastStep != nil {
+		out.LastStep = map[string]int64{}
+		for k, v := range peer.LastStep {
+			out.LastStep[keyOf(k)] = v
+		}
+	}
+	if peer.Enrolled != nil {
+		out.Enrolled = map[string]totpEnrollRecord{}
+		for k, v := range peer.Enrolled {
+			out.Enrolled[keyOf(k)] = v
+		}
+	}
+	return out
 }
 
 // totpAccountRequest is the shared body of the TOTP account endpoints.
@@ -132,6 +192,7 @@ func (s *fileTOTPStateStore) Save(st totpPersistedState) error {
 	if st.Version < 2 {
 		st.Version = 2
 	}
+	st.Accounts = nil // HA transport only; never persisted
 	b, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
@@ -232,6 +293,14 @@ func (a *adminServer) exportTOTPStateSnapshot() totpPersistedState {
 			out.Enrolled[k] = v
 		}
 	}
+	if rt := a.srv.rt.Load(); rt != nil && len(rt.cfg.Users) > 0 {
+		out.Accounts = map[string]string{}
+		for _, u := range rt.cfg.Users {
+			if u.AccountID != "" {
+				out.Accounts[u.AccountID] = u.Username
+			}
+		}
+	}
 	return out
 }
 
@@ -254,8 +323,9 @@ func (a *adminServer) exportTOTPStateSnapshot() totpPersistedState {
 // plaintext peer secret is sealed with the local key when one is configured.
 func (a *adminServer) mergeTOTPStateSnapshot(peer totpPersistedState) (bool, error) {
 	fromStandby := false
-	if rt := a.srv.rt.Load(); rt != nil && rt.cfg.HA.Role == "primary" {
-		fromStandby = true
+	if rt := a.srv.rt.Load(); rt != nil {
+		fromStandby = rt.cfg.HA.Role == "primary"
+		peer = translatePeerTOTPKeys(peer, rt.cfg.Users)
 	}
 	a.srv.applyMu.Lock()
 	defer a.srv.applyMu.Unlock()

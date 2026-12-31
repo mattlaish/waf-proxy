@@ -409,6 +409,10 @@
             <div class="field"><label for="backend_timeout_sec">Application response (seconds)</label><input type="number" id="backend_timeout_sec" min="1" max="86400" step="1"></div>
           </div>
           <div class="hint">Whole seconds, 1–86,400 on apply. Bound Go listeners retain existing deadlines until restarted/rebound; inspect effective listener status below. External TLS frontend deadlines are separate.</div>
+          <div class="row" style="margin-top:10px">
+            <div class="field"><label for="rules">Global rules file</label><input type="text" id="rules" spellcheck="false" placeholder="/etc/waf/rules/custom.conf"><span class="hint">Default rules path for policies that do not set their own.</span></div>
+            <div class="field"><label for="request_body_limit">Default request body limit (bytes)</label><input type="number" id="request_body_limit" min="0" step="1"><span class="hint">Used when a site sets no limit of its own.</span></div>
+          </div>
           <label class="check" style="margin-top:10px"><input type="checkbox" id="passive_discovery_enabled"> Learn form fields from live requests</label>
           <div class="hint">Turn this on to discover field names from submitted forms and API requests. Field values are not saved. When off, visited pages are still listed and you can still scan linked pages.</div>
         </details>
@@ -715,6 +719,7 @@
         <details style="margin-top:10px">
           <summary>E08.2 CAPTCHA (DDoS / login retry) &amp; E14.2 WebSocket config builder</summary>
           <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+            <div class="field"><label for="cfg_cap_site">Site</label><select id="cfg_cap_site"></select></div>
             <div class="field"><label for="cfg_cap_enabled"><input type="checkbox" id="cfg_cap_enabled"> Enable <code>login_captcha</code></label></div>
             <div class="field"><label for="cfg_cap_provider">Provider</label><select id="cfg_cap_provider"><option value="self">self (built-in PoW)</option><option value="google">google (reCAPTCHA v2/v3)</option></select></div>
             <div class="field"><label for="cfg_cap_paths">Paths (comma-sep, empty = all)</label><input id="cfg_cap_paths" placeholder="/login,/api/auth"></div>
@@ -722,13 +727,19 @@
             <div class="field"><label for="cfg_cap_window">Window (sec)</label><input id="cfg_cap_window" type="number" min="1" max="3600" value="60"></div>
             <div class="field"><label for="cfg_cap_pass_ttl">Pass cookie TTL (sec)</label><input id="cfg_cap_pass_ttl" type="number" min="60" max="86400" value="900"></div>
             <div class="field"><label for="cfg_cap_sitekey">Google site_key</label><input id="cfg_cap_sitekey" placeholder="required for google"></div>
-            <div class="field"><label for="cfg_cap_secret">Secret key (blanked on API read)</label><input id="cfg_cap_secret" type="password" placeholder="min 16 chars for self"></div>
+            <div class="field"><label for="cfg_cap_secret">Secret key (blanked on API read)</label><input id="cfg_cap_secret" type="password" placeholder="blank keeps the current key; min 16 chars for self"></div>
+            <div class="field"><label for="cfg_cap_min_score">Google v3 minimum score (0–1, 0 = off)</label><input id="cfg_cap_min_score" type="number" min="0" max="1" step="0.05" value="0"></div>
+            <div class="field"><label for="cfg_cap_difficulty">Self difficulty bits (1–20, 0 = default 12)</label><input id="cfg_cap_difficulty" type="number" min="0" max="20" value="0"></div>
+            <div class="field"><label for="cfg_cap_ttl">Self challenge TTL (sec, 0 = default 180)</label><input id="cfg_cap_ttl" type="number" min="0" max="600" value="0"></div>
+            <div class="field"><label for="cfg_cap_timeout">Google timeout (sec, 0 = default 5)</label><input id="cfg_cap_timeout" type="number" min="0" max="15" value="0"></div>
+            <div class="field"><label for="cfg_cap_endpoint">Verify endpoint (blank = default)</label><input id="cfg_cap_endpoint" placeholder="/.well-known/waf-captcha-verify"></div>
           </div>
           <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
             <div class="field"><label for="cfg_ws_depth">WS JSON max_depth (0 = flat, 1–8)</label><input id="cfg_ws_depth" type="number" min="0" max="8" value="0"></div>
             <div class="field"><label for="cfg_ws_agg_msg">WS aggregate_messages_per_second</label><input id="cfg_ws_agg_msg" type="number" min="0" max="65536" value="0"></div>
             <div class="field"><label for="cfg_ws_agg_bytes">WS aggregate_bytes_per_second</label><input id="cfg_ws_agg_bytes" type="number" min="0" value="0"></div>
-            <div class="actions"><button type="button" class="btn sm" id="cfg_cap_preview_btn">Generate JSON snippet</button></div>
+            <div class="actions"><button type="button" class="btn sm primary" id="cfg_cap_save">Save CAPTCHA to site draft</button><button type="button" class="btn sm" id="cfg_cap_preview_btn">Generate JSON snippet</button></div>
+            <p class="hint">Saving updates the selected site in the configuration draft. Use Apply to prepare the reviewed change (service settings).</p>
           </div>
           <pre id="cfg_cap_preview" style="white-space:pre-wrap;margin-top:6px"></pre>
         </details>
@@ -778,6 +789,7 @@
       <div class="hint">Optional site binding (standalone, or HA with typed peer transactions). On HA each node scans with its own local scanner and boundary; only the reviewed per-site OFF / ENFORCE policy and limits replicate to the peer. Nothing else is shared: an upload in flight when a node fails is lost and must be retried, the other node scans it again, quarantine stays on the node that made it, and a node whose local boundary cannot hold the policy refuses it. BLOCK is the only active failure policy. Unsupported or incomplete scans are refused. Engine health is not production qualification. The local scanner and eligible site list remain startup-owned. With explicit review_managed opt-in, a named global MFA administrator can propose site activation and bounded policy changes in Policy Review. Reviewed explicit OFF / ENFORCE transitions pause new site requests, drain admitted handlers and require the existing durable review outcome. No browser upload or external scanning service.</div>
       <div class="hint" id="upload_security_status" role="status">Not observed</div>
       <div class="hint" id="upload_security_policy"></div>
+      <details id="upload_binding_panel"><summary>Scanner binding (startup configuration)</summary><p class="hint">Fixed at service start by owner decision: change these in the startup configuration and restart. Per-site OFF / ENFORCE policy and limits below are reviewed live.</p><table><tbody id="upload_binding_rows"></tbody></table></details>
       <div style="overflow-x:auto"><table><thead><tr><th>Site</th><th>Mode</th><th>Entity bytes</th><th>Budget (s)</th><th>Quarantine TTL (s)</th><th>Admission / active</th><th>Policy</th></tr></thead><tbody id="upload_site_policy_rows"></tbody></table></div>
       <p class="hint">Mode changes pause admission and wait up to five seconds for admitted site handlers to return. Timeout refuses dispatch; uncertain outcomes hold admission until independent recovery and restart. OFF is not scanned. Engine readiness is separate from policy activation. Existing quarantined copies retain their original expiry.</p>
       <div id="upload_site_policy_editor" hidden>
@@ -1116,6 +1128,8 @@
         <div class="field check"><input type="checkbox" id="ai_redact_headers"><label for="ai_redact_headers" style="margin:0">Remove sign-in details and cookies from shared headers</label></div>
         <div class="field check"><input type="checkbox" id="ai_hash_client_ip"><label for="ai_hash_client_ip" style="margin:0">Send a protected identifier instead of the client IP</label></div>
         <div class="field check"><input type="checkbox" id="ai_include_body"><label for="ai_include_body" style="margin:0">Include request body <span style="color:var(--red)">(may contain personal data or secrets)</span></label></div>
+        <div class="row"><div class="field"><label for="ai_workers">Analysis workers</label><input type="number" id="ai_workers" min="1" max="32" step="1"></div>
+        <div class="field"><label for="ai_queue_size">Analysis queue size</label><input type="number" id="ai_queue_size" min="1" max="10000" step="1"></div></div>
         <div class="field"><label>Trusted proxy IP networks (all sites, comma-separated)</label><input type="text" id="ai_trusted_proxies" spellcheck="false" placeholder="192.0.2.10/32, 2001:db8::10/128"></div>
         <div class="actions"><button class="btn primary" id="ai_save">Save draft</button></div>
         <div class="hint" style="margin-top:6px">
@@ -1136,6 +1150,13 @@
           <div class="field"><label>Peer HA endpoint URL</label><input type="text" id="ha_peer_url" spellcheck="false" placeholder="https://10.0.0.6:9090"></div>
           <div class="field"><label>Peer dedicated HA token <span id="ha_tokenset" class="restart" style="border-color:var(--line);color:var(--mut)">not set</span></label>
             <input type="password" id="ha_peer_token" spellcheck="false" placeholder="leave blank to keep current"></div>
+          <details id="ha_identity_panel"><summary>Node identity and peer transactions</summary>
+            <div class="field check"><input type="checkbox" id="ha_peer_transactions"><label for="ha_peer_transactions" style="margin:0">Use typed peer transactions (v1)</label></div>
+            <div class="row"><div class="field"><label for="ha_node_id">This node ID</label><input type="text" id="ha_node_id" spellcheck="false" maxlength="64" placeholder="waf-a"></div>
+            <div class="field"><label for="ha_peer_node_id">Peer node ID</label><input type="text" id="ha_peer_node_id" spellcheck="false" maxlength="64" placeholder="waf-b"></div></div>
+            <div class="field"><label for="ha_peer_cert_sha256">Peer HTTPS certificate SHA-256 pin</label><input type="text" id="ha_peer_cert_sha256" class="mono" spellcheck="false" maxlength="64" placeholder="64 hex characters"></div>
+            <p class="hint">Startup admission requirements are shown below and change only at service start. HA values change only while HA is off; while it is on, the only reviewed HA change is turning it off. Turning HA on with config sync happens at service start.</p>
+          </details>
           <div class="hint" id="ha_peer_tx_config">Peer transaction v1 not configured</div>
           <div class="strip" id="ha_status" style="margin-top:4px"></div>
           <details id="ha_inventory_panel" hidden><summary>Retained peer transaction history</summary><p class="hint">Local typed journal observation only; not live peer verification, current convergence or traffic ownership. Unresolved records remain protected.</p><button class="btn" id="ha_inventory_read">Inspect retained transactions</button><div id="ha_inventory_result" role="status" class="hint"></div><div style="overflow-x:auto"><table><thead><tr><th>Transaction / projection</th><th>Direction / time</th><th>Retained state</th><th>Fence</th><th>Reservation / target / terminal digests</th></tr></thead><tbody id="ha_inventory_rows"></tbody></table></div></details>
@@ -1524,7 +1545,7 @@
   function inspectionStep(value){
     return ({1:"Request headers",2:"Request content",3:"Response headers",4:"Response content",5:"Event recording"})[value]||String(value??"—");
   }
-  const globalFields = ["read_timeout_sec","idle_timeout_sec","backend_timeout_sec"];
+  const globalFields = ["read_timeout_sec","idle_timeout_sec","backend_timeout_sec","rules","request_body_limit"];
   let cfg=null, engineMode="DetectionOnly", sites=[], nodes=[], pools=[], policies=[], interfaces=[], cidrRules=[];
   let notifyClearPending=false, notifyClearPrevious="";
   const workflow={site:"",history:[],logSite:"",logStart:"",logEnd:"",pageReturn:null,restoring:false,requestVerified:new Map()};
@@ -2820,6 +2841,10 @@
           <div class="field"><label>Certificate revocation checks</label><select data-ft="revocation_mode"><option value="soft" ${!bt.revocation_mode||bt.revocation_mode==="soft"?"selected":""}>Allow connection if no revocation list is available</option><option value="hard" ${bt.revocation_mode==="hard"?"selected":""}>Require a valid revocation list</option></select></div>
           <div class="field" style="flex:2"><label>Certificate revocation files (PEM or DER, one per line)</label><textarea data-ft="crl_files" rows="3" spellcheck="false" placeholder="/etc/waf/pki/company-root.crl">${esc((bt.crl_files||[]).join("\n"))}</textarea></div>
         </div>
+        <div class="row" style="margin-top:8px">
+          <div class="field" style="flex:2"><label>Certificate revocation list URLs (one per line)</label><textarea data-ft="crl_urls" rows="2" spellcheck="false" placeholder="https://pki.example.com/root.crl">${esc((bt.crl_urls||[]).join("\n"))}</textarea></div>
+          <div class="field"><label>Revocation list refresh (seconds, 0 = default)</label><input type="number" data-ft="refresh_sec" min="0" step="1" value="${Number(bt.refresh_sec)||0}"></div>
+        </div>
         <div class="hint">Custom CA bundles are appended to the OS store unless disabled. Valid CRLs always block revoked certificates; hard mode also rejects missing issuer coverage. Certificate verification and TLS 1.2+ remain mandatory.</div>
       </div>
       <div class="row intv" style="${mon.type&&mon.type!=="none"?"":"display:none"};max-width:340px">
@@ -2907,7 +2932,8 @@
       card.querySelectorAll("[data-ft]").forEach(el=>{
         const f=el.dataset.ft;
         if(f==="use_system_ca") p.backend_tls[f]=el.checked;
-        else if(f==="ca_files"||f==="crl_files") p.backend_tls[f]=(el.value||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+        else if(f==="ca_files"||f==="crl_files"||f==="crl_urls") p.backend_tls[f]=(el.value||"").split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+        else if(f==="refresh_sec"){const n=Number(el.value||0);if(n>0)p.backend_tls[f]=n;else delete p.backend_tls[f];}
         else p.backend_tls[f]=el.value.trim();
       });
       if(p.scheme!=="https") p.backend_tls={};
@@ -3115,6 +3141,11 @@
   $("vector_reset").onclick=async()=>{const site=$("vector_reset_site").value;if(!site)return;if(!confirm(`Restart acceleration learning for ${site}? Protection stays active.`))return;try{const r=await api("/api/vector-acceleration/reset",{method:"POST",body:JSON.stringify({site})});toast(`${Number(r.reset_groups)||0} VectorScan groups reset`);loadVector();}catch(e){toast(e.message,"err");}};
 
   // ── config load/save ──
+  function renderUploadBinding(u){
+    const rows=$("upload_binding_rows");if(!rows)return;
+    const labels=[["site","Site"],["sites","Sites"],["unix_socket","Scanner socket"],["service_uid","Scanner service UID"],["review_managed","Review managed"],["approved_local_contract","Approved local contract"],["max_bytes","Maximum bytes"],["timeout_seconds","Timeout (s)"],["max_signature_age_hours","Maximum signature age (h)"],["failure_mode","Failure mode"],["quarantine","Quarantine"],["durable_quarantine","Durable quarantine"],["quarantine_ttl_seconds","Quarantine TTL (s)"]];
+    rows.innerHTML=u?labels.map(([k,l])=>`<tr><td>${esc(l)}</td><td class="mono">${esc(Array.isArray(u[k])?u[k].join(", "):String(u[k]??"—"))}</td></tr>`).join(""):'<tr><td>Not configured</td></tr>';
+  }
   function fill(c){
     cfg=c; engineMode=c.engine_mode||"DetectionOnly";
     sites=(c.sites||[]).map(x=>Object.assign({},x,{tls_key_provider:Object.assign({},x.tls_key_provider||{})}));
@@ -3126,6 +3157,7 @@
     cidrRules=((c.cidr_policy||{}).rules||[]).map(x=>Object.assign({},x));
     fillTrafficControls(c.l7_abuse,c.cidr_policy); fillHSMVector(c.hsm,c.vector_acceleration);
     fillTLSAcceleration(c.tls_acceleration); fillAI(c.ai, c.trusted_proxy_cidrs); fillHA(c.ha); fillNotify(c.notify); fillSyslog(c.syslog);
+    renderUploadBinding(c.upload_scanning); if($("cfg_cap_site"))capSiteOptions();
     paintMode(); renderSites();
   }
   function collect(){
@@ -3142,9 +3174,10 @@
   async function saveConfig(){return writeConfigDraft();}
   async function applyConfig(){try{return await reviewConfigApply();}catch(e){showConfigErrors([e.message]);throw e;}}
   $("save").onclick=()=>saveConfig().then(()=>toast("draft saved")).catch(e=>toast(e.message,"err"));
-  $("applybtn").onclick=()=>applyConfig().then(r=>{if(!r.cancelled)toast("Settings applied");}).catch(e=>toast(e.message,"err"));
+  const proposalToast=r=>{if(!r.cancelled)toast("Proposal prepared — apply it in Policy Review"+(r.remaining?"; "+r.remaining+" more group(s) follow":""));};
+  $("applybtn").onclick=()=>applyConfig().then(proposalToast).catch(e=>toast(e.message,"err"));
   const draftSave=(msg)=>saveConfig().then(()=>toast(msg)).catch(e=>toast(e.message,"err"));
-  function liveApply(){return applyConfig().then(r=>{if(!r.cancelled)toast("Settings applied");}).catch(e=>toast(e.message,"err"));}
+  function liveApply(){return applyConfig().then(proposalToast).catch(e=>toast(e.message,"err"));}
   $("nodes_save").onclick=()=>draftSave("Application servers — draft saved");
   $("pools_save").onclick=()=>draftSave("Server groups — draft saved");
   $("pools_apply").onclick=liveApply;
@@ -4339,7 +4372,8 @@
     $("ha_enabled").checked=!!ha.enabled;
     $("ha_role").value=ha.role||"primary";
     haPeerStartup={};
-    for(const k of ["peer_transactions","node_id","peer_node_id","peer_cert_sha256"])if(Object.prototype.hasOwnProperty.call(ha,k))haPeerStartup[k]=ha[k];
+    $("ha_peer_transactions").checked=ha.peer_transactions===true;
+    $("ha_node_id").value=ha.node_id||"";$("ha_peer_node_id").value=ha.peer_node_id||"";$("ha_peer_cert_sha256").value=ha.peer_cert_sha256||"";
     const txInfo=$("ha_peer_tx_config");
     if(txInfo)txInfo.textContent=ha.peer_transactions?"Peer transaction v1 configured (offline node identity and certificate pin)":"Peer transaction v1 not configured";
     $("ha_sync_config").checked=ha.sync_config!==false;
@@ -4350,7 +4384,11 @@
   function collectHA(){
     return { ...haPeerStartup, enabled:$("ha_enabled").checked, role:$("ha_role").value,
       sync_config:$("ha_sync_config").checked, ...(haExternalAdmissionStartup?{require_external_admission:true}:{}), ...(haRejoinBaselineStartup?{require_rejoin_baseline:true}:{}), peer_url:$("ha_peer_url").value.trim(),
-      peer_token:$("ha_peer_token").value };
+      peer_token:$("ha_peer_token").value,
+      ...($("ha_peer_transactions").checked?{peer_transactions:true}:{}),
+      ...($("ha_node_id").value.trim()?{node_id:$("ha_node_id").value.trim()}:{}),
+      ...($("ha_peer_node_id").value.trim()?{peer_node_id:$("ha_peer_node_id").value.trim()}:{}),
+      ...($("ha_peer_cert_sha256").value.trim()?{peer_cert_sha256:$("ha_peer_cert_sha256").value.trim().toLowerCase()}:{}) };
   }
   function fillNotify(nt){
     nt=nt||{};
@@ -4373,7 +4411,9 @@
       webhook_proxy_url:$("nt_proxy_url").value.trim(),webhook_proxy_trusted:$("nt_proxy_trusted").checked,webhook_allow_http:$("nt_allow_http").checked,webhook_allow_private:$("nt_allow_private").checked,on_attack:$("nt_on_attack").checked,
       attack_threshold:Number($("nt_attack_threshold").value)||10,attack_window_seconds:Number($("nt_attack_window").value)||60,attack_min_severity:$("nt_attack_severity").value,
       on_suggestion:$("nt_on_suggestion").checked, on_ai_block:$("nt_on_ai_block").checked,
-      on_member_down:$("nt_on_member_down").checked, on_sync:$("nt_on_sync").checked, on_peer:$("nt_on_peer").checked };
+      on_member_down:$("nt_on_member_down").checked, on_sync:$("nt_on_sync").checked, on_peer:$("nt_on_peer").checked,
+      // Reviewed separately under runtime settings; carried unchanged here.
+      ...(cfg?.notify?.durable_ingress?{durable_ingress:true}:{}) };
   }
   $("ha_save").onclick=()=>saveConfig().then(()=>toast("HA settings — draft saved")).catch(e=>toast(e.message,"err"));
   $("nt_save").onclick=()=>saveConfig().then(()=>toast("notifications — draft saved")).catch(e=>toast(e.message,"err"));
@@ -4875,18 +4915,48 @@
     }catch(err){ $("g_err").textContent=err.message; }
   }
   $("gateform").addEventListener("submit", gateSignIn);
+  // Login CAPTCHA form: reads and writes the selected site's login_captcha
+  // in the configuration draft; Apply then prepares the reviewed change.
+  function capSiteOptions(){
+    const sel=$("cfg_cap_site");if(!sel)return;const cur=sel.value;
+    sel.innerHTML=(sites||[]).map(x=>`<option value="${esc(x.name)}">${esc(x.name)}</option>`).join("");
+    if([...sel.options].some(o=>o.value===cur))sel.value=cur;
+    capLoad();
+  }
+  function capLoad(){
+    const site=(sites||[]).find(x=>x.name===$("cfg_cap_site").value),lc=site?.login_captcha||{};
+    $("cfg_cap_enabled").checked=lc.enabled===true;$("cfg_cap_provider").value=lc.provider||"self";
+    $("cfg_cap_paths").value=(lc.paths||[]).join(",");$("cfg_cap_trigger").value=lc.trigger_after_requests??5;
+    $("cfg_cap_window").value=lc.trigger_window_seconds||60;$("cfg_cap_pass_ttl").value=lc.pass_cookie_ttl_seconds||900;
+    $("cfg_cap_sitekey").value=lc.site_key||"";$("cfg_cap_secret").value="";$("cfg_cap_min_score").value=lc.min_score||0;
+    $("cfg_cap_difficulty").value=lc.difficulty_bits||0;$("cfg_cap_ttl").value=lc.ttl_seconds||0;$("cfg_cap_timeout").value=lc.timeout_seconds||0;
+    $("cfg_cap_endpoint").value=lc.challenge_endpoint||"";
+  }
+  function capBuild(){
+    const prov=$("cfg_cap_provider").value,paths=($("cfg_cap_paths").value||"").split(",").map(s=>s.trim()).filter(Boolean);
+    const lc={enabled:true,provider:prov,trigger_after_requests:Number($("cfg_cap_trigger").value)||0,trigger_window_seconds:Number($("cfg_cap_window").value)||60,pass_cookie_ttl_seconds:Number($("cfg_cap_pass_ttl").value)||900};
+    if(paths.length) lc.paths=paths;
+    if(prov==="google" && $("cfg_cap_sitekey").value.trim()) lc.site_key=$("cfg_cap_sitekey").value.trim();
+    if($("cfg_cap_secret").value) lc.secret_key=$("cfg_cap_secret").value;
+    for(const [id,key] of [["cfg_cap_min_score","min_score"],["cfg_cap_difficulty","difficulty_bits"],["cfg_cap_ttl","ttl_seconds"],["cfg_cap_timeout","timeout_seconds"]]){const n=Number($(id).value);if(n>0)lc[key]=n;}
+    if($("cfg_cap_endpoint").value.trim()) lc.challenge_endpoint=$("cfg_cap_endpoint").value.trim();
+    return lc;
+  }
+  if($("cfg_cap_site")){
+    $("cfg_cap_site").onchange=capLoad;
+    $("cfg_cap_site").closest?.("details")?.addEventListener("toggle",capSiteOptions);
+    $("cfg_cap_save").onclick=async()=>{
+      syncSites();const site=(sites||[]).find(x=>x.name===$("cfg_cap_site").value);
+      if(!site){toast("Choose a site first","err");return;}
+      // A blank secret keeps the stored one (the server checks a new site has one).
+      if($("cfg_cap_enabled").checked)site.login_captcha=capBuild();else delete site.login_captcha;
+      try{await saveConfig();$("cfg_cap_secret").value="";toast("CAPTCHA saved to the draft for "+site.name+" — use Apply to prepare the review");}catch(e){toast(e.message,"err");}
+    };
+  }
   const capBtn=$("cfg_cap_preview_btn");
   if(capBtn) capBtn.onclick=()=>{
     const out={};
-    if($("cfg_cap_enabled").checked){
-      const prov=$("cfg_cap_provider").value;
-      const paths=($("cfg_cap_paths").value||"").split(",").map(s=>s.trim()).filter(Boolean);
-      const lc={enabled:true,provider:prov,trigger_after_requests:Number($("cfg_cap_trigger").value)||0,trigger_window_seconds:Number($("cfg_cap_window").value)||60,pass_cookie_ttl_seconds:Number($("cfg_cap_pass_ttl").value)||900};
-      if(paths.length) lc.paths=paths;
-      if(prov==="google" && $("cfg_cap_sitekey").value.trim()) lc.site_key=$("cfg_cap_sitekey").value.trim();
-      if($("cfg_cap_secret").value) lc.secret_key=$("cfg_cap_secret").value;
-      out.login_captcha=lc;
-    }
+    if($("cfg_cap_enabled").checked) out.login_captcha=capBuild();
     const wsDepth=Number($("cfg_ws_depth").value)||0;
     const wsMsg=Number($("cfg_ws_agg_msg").value)||0;
     const wsBytes=Number($("cfg_ws_agg_bytes").value)||0;
@@ -5265,7 +5335,7 @@
       $("tls_accel_detail").textContent=detail.length?detail.join(" · "):"The built-in TLS service is the default. NGINX requirements are checked before applying changes. Automatic acceleration uses software when unavailable; Require acceleration prevents activation.";
     }catch(e){}
   }
-  $("tls_accel_save").onclick=()=>applyConfig().then(r=>{if(!r.cancelled){toast("TLS acceleration settings applied");pollTLSAcceleration();}}).catch(e=>toast(e.message,"err"));
+  $("tls_accel_save").onclick=()=>applyConfig().then(proposalToast).catch(e=>toast(e.message,"err"));
   $("tls_accel_refresh").onclick=()=>pollTLSAcceleration();
 
   // ── AI setup ──
@@ -5287,6 +5357,7 @@
     $("ai_redact_headers").checked=ai.redact_headers!==false;
     $("ai_hash_client_ip").checked=!!ai.hash_client_ip;
     $("ai_include_body").checked=!!ai.include_body;
+    $("ai_workers").value=ai.workers||2;$("ai_queue_size").value=ai.queue_size||512;
     $("ai_trusted_proxies").value=(trustedProxies||ai.trusted_proxy_cidrs||[]).join(", ");
   }
   function collectAI(){
@@ -5307,7 +5378,7 @@
       redact_headers:$("ai_redact_headers").checked,
       hash_client_ip:$("ai_hash_client_ip").checked,
       include_body:$("ai_include_body").checked,
-      workers:prev.workers||2, queue_size:prev.queue_size||512
+      workers:Number($("ai_workers").value)||prev.workers||2, queue_size:Number($("ai_queue_size").value)||prev.queue_size||512
     };
   }
   $("ai_provider").onchange=()=>{$("ai_style_wrap").style.display=$("ai_provider").value==="openai"?"":"none";};
@@ -5544,23 +5615,42 @@
       uxState.applyReady=res.apply_ready;if(res.admin_audit_durable_this_response!==true){$("applystate").textContent+=" — durable audit not confirmed";}return res;
     }catch(e){showConfigErrors([e.message]);throw e;}finally{uxState.writing=false;configControlLock(false);}
   }
+  // Apply never activates directly: the server accepts only reviewed changes.
+  // It saves the draft, then prepares one exact Policy Review proposal for the
+  // first group of changed settings (each reviewed scope is isolated). The
+  // proposal goes live when it is applied in Policy Review; press Apply again
+  // for any remaining group, which stays in the draft until then.
+  const reviewScopeOrder=[["site_inventory","sites and listeners"],["topology","application servers and server groups"],["profile_inventory","page profiles"],["routing","traffic routing"],["runtime_settings","timeouts and discovery"],["service_settings","service settings"],["policy","security policies"]];
+  function reviewScopeValue(p,k){return k==="policy"?{engine_mode:p?.engine_mode,policies:p?.policies,sites:p?.sites}:(p?.[k]??null);}
+  function changedReviewScopes(active,draft){return reviewScopeOrder.filter(([k])=>JSON.stringify(reviewScopeValue(active,k))!==JSON.stringify(reviewScopeValue(draft,k)));}
   async function reviewConfigApply(){
     if(uxState.writing)throw new Error("A settings update is already in progress");
     validateConfigEditors(true);const proposed=snapshotEditors();if(!proposed)throw new Error("Load settings before applying");
     const changes=configChanges(uxState.active,proposed),affected=affectedSites(uxState.active,proposed,changes);
-    const choice=await chooseAction("Review changes before applying",`<p>These changes activate the complete draft, including edits saved in other tabs.</p><p><b>Affected sites:</b> ${esc(affected.join(", ")||"Global settings only")}</p><p>IP, port, interface, certificate, or TLS-service changes may affect connectivity. Keep a separate management connection available.</p>${changeTable(changes)}`,[['apply','Apply reviewed changes'],['cancel','Keep editing']]);
+    const choice=await chooseAction("Review changes before applying",`<p>Apply saves this draft, including edits saved in other tabs, and prepares an exact Policy Review proposal. Nothing changes until that proposal is applied in Policy Review. Different kinds of change are reviewed one group at a time.</p><p><b>Affected sites:</b> ${esc(affected.join(", ")||"Global settings only")}</p><p>IP, port, interface, certificate, or TLS-service changes may affect connectivity. Keep a separate management connection available.</p>${changeTable(changes)}`,[['apply','Prepare reviewed change'],['cancel','Keep editing']]);
     if(choice!=="apply")return {cancelled:true};
     if(configText(snapshotEditors())!==configText(proposed))throw new Error("The draft changed while you reviewed it. Review the latest changes again.");
     const live=await api("/api/config");
     if(uxState.activeRaw&&configText(live)!==configText(uxState.activeRaw))throw new Error("Active settings changed since this draft was loaded. Use Load active settings to start from the current configuration; copy any wanted edits first.");
-    uxState.writing=true;configControlLock(true);
-    try{const res=await api("/api/config",{method:"PUT",body:JSON.stringify(proposed)});fill(res.config);renderNodes();renderPools();renderPolicies();
-      uxState.saved=snapshotEditors();uxState.active=copyJSON(uxState.saved);uxState.activeRaw=copyJSON(res.config);uxState.baseline=configText(uxState.saved);
-      uxState.applyReady=true;
-      workflow.requestVerified.clear();$("workspace_checklist").textContent="Settings applied. Next: Check readiness, then verify a real application request. No request has been sent by this console.";
-      $("applystate").textContent=res.restart_required?"Settings applied — service restart still required":"Settings applied and active";
-      if(res.draft_cleanup_warning)resourceFailure("/api/config",new Error("Settings are active, but the old draft could not be removed: "+res.draft_cleanup_warning));return res;
+    uxState.writing=true;configControlLock(true);let result={cancelled:true};
+    try{
+      await api("/api/config?draft=1",{method:"PUT",body:JSON.stringify(proposed)});
+      uxState.saved=snapshotEditors();uxState.baseline=configText(uxState.saved);
+      const pr=await api("/api/policy-review");
+      if(pr.review?.state==="pending"&&Date.parse(pr.review.expires_at)>Date.now())throw new Error("A Policy Review proposal is already pending. Apply or withdraw it in Policy Review, then press Apply again.");
+      const draft=pr.draft_projection;if(!draft)throw new Error("The saved draft is not available for review. Save the draft again.");
+      const changed=changedReviewScopes(pr.active,draft);
+      if(!changed.length){$("applystate").textContent="The saved draft already matches the active settings";return result;}
+      const [scope,label]=changed[0],projection=copyJSON(pr.active);
+      if(scope==="policy"){projection.engine_mode=draft.engine_mode;projection.policies=draft.policies;projection.sites=draft.sites;}else projection[scope]=draft[scope];
+      const proposal=await api("/api/policy-review",{method:"POST",body:JSON.stringify({base_sha256:pr.base_sha256,policy:projection})});
+      if(proposal?.state!=="pending"||!proposal.version||!proposal.target_sha256)throw new Error("Unconfirmed proposal receipt; inspect Policy Review and do not retry automatically.");
+      const rest=changed.length-1;
+      $("applystate").textContent="Proposal prepared for "+label+(rest?" — "+rest+" more group"+(rest>1?"s":"")+" of changes after it is applied":"")+". Apply it in Policy Review.";
+      result={proposal,scope,remaining:rest};
     }finally{uxState.writing=false;configControlLock(false);}
+    if(result.proposal){await navigateView("policy-review");await refreshPolicyReview(true);}
+    return result;
   }
   function affectedSites(before,after,changes){
     if(!changes.length)return [];

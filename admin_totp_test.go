@@ -310,3 +310,40 @@ func TestTOTPMergeEncryptionKeyHandling(t *testing.T) {
 		t.Fatal("key mismatch must be audited")
 	}
 }
+
+// Users created separately on each node have different account IDs; TOTP
+// state must still meet the same administrator by username.
+func TestTOTPMergeMatchesAccountsByUsername(t *testing.T) {
+	srv := &server{}
+	srv.rt.Store(&runtimeState{cfg: Config{HA: HAConfig{Role: "secondary"}, Users: []UserConfig{{AccountID: "acct-local-alice", Username: "alice"}, {AccountID: "acct-local-bob", Username: "bob"}}}})
+	a := &adminServer{srv: srv, totpStore: &memTOTPStateStore{}}
+	peer := totpPersistedState{Version: 2,
+		Accounts: map[string]string{"acct-peer-alice": "alice", "acct-peer-zed": "zed"},
+		Enrolled: map[string]totpEnrollRecord{"acct-peer-alice": {Enabled: true, Secret: "JBSWY3DPEHPK3PXP", UpdatedAt: 5}},
+		LastStep: map[string]int64{"acct-peer-alice": 77, "acct-peer-zed": 1},
+	}
+	if _, err := a.mergeTOTPStateSnapshot(peer); err != nil {
+		t.Fatal(err)
+	}
+	snap := a.exportTOTPStateSnapshot()
+	if !snap.Enrolled["acct-local-alice"].Enabled || snap.LastStep["acct-local-alice"] != 77 {
+		t.Fatalf("peer alice must land on local alice: %+v", snap)
+	}
+	if _, ok := snap.Enrolled["acct-peer-alice"]; ok {
+		t.Fatal("peer account ID must not be stored when a local user matches")
+	}
+	if snap.Accounts["acct-local-alice"] != "alice" {
+		t.Fatalf("export must name local accounts: %v", snap.Accounts)
+	}
+	if st := a.totpStore.(*memTOTPStateStore); st.saved == 0 || st.state.Accounts != nil {
+		t.Fatalf("state must be saved without account names: saved=%d accounts=%v", st.saved, st.state.Accounts)
+	}
+	// The file store drops account names even if given them.
+	path := filepath.Join(t.TempDir(), "totp.json")
+	if err := (&fileTOTPStateStore{path: path}).Save(totpPersistedState{Version: 2, Accounts: map[string]string{"a": "alice"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); strings.Contains(string(b), "alice") {
+		t.Fatal("file store persisted account names")
+	}
+}

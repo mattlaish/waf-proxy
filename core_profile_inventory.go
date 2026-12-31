@@ -15,7 +15,7 @@ func reviewProfilesChanged(a, b Config) bool {
 	return !reflect.DeepEqual(reviewedProfiles(a), reviewedProfiles(b))
 }
 func reviewAdminOnlyChanged(a, b Config) bool {
-	return !reflect.DeepEqual(a.Users, b.Users) || reviewedRoutingChanged(a, b) || reviewProfilesChanged(a, b) || siteLifecycleChanged(a, b) || reviewUploadPolicyChanged(a, b)
+	return !reflect.DeepEqual(a.Users, b.Users) || reviewedRoutingChanged(a, b) || reviewProfilesChanged(a, b) || siteLifecycleChanged(a, b) || reviewUploadPolicyChanged(a, b) || reviewServiceSettingsChanged(a, b)
 }
 func reviewPagePolicyOnlyChanged(a, b Config) bool {
 	if reviewAdminOnlyChanged(a, b) {
