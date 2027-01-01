@@ -71,3 +71,35 @@ func TestE012NativeCRSDependencyCapture(t *testing.T) {
 		t.Fatal("missing data silently accepted")
 	}
 }
+
+// The crs-setup.conf of CRS 3.3.x and the 4.0 release candidates sets
+// SecCollectionTimeout (later 4.x does not). Coraza accepts it and does nothing
+// with it, so a CRS 4 site that kept an old setup file must stay capturable.
+func TestOldCRSSetupDirectiveIsCaptured(t *testing.T) {
+	capture := func(line string) error {
+		dir := t.TempDir()
+		for name, text := range map[string]string{"coraza.conf": "SecRuleEngine On\nInclude /etc/waf/crs-setup.conf\n", "crs-setup.conf": line + "\nSecAction \"id:900990,phase:1,pass,nolog,setvar:tx.crs_setup_version=470\"\n"} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, err := Capture(dir, "/etc/waf/coraza.conf")
+		if err != nil {
+			return err
+		}
+		text, err := Encode(b)
+		if err != nil {
+			return err
+		}
+		_, err = Decode(text)
+		return err
+	}
+	if err := capture("SecCollectionTimeout 600"); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{"SecDataDir /tmp", "SecDebugLog /tmp/x", "SecUploadDir /tmp"} {
+		if capture(line) == nil {
+			t.Errorf("%s must stay refused", line)
+		}
+	}
+}
