@@ -519,6 +519,7 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/ha/peer-status", a.haPeerAuth(a.handleHAPeerStatus))
 	mux.HandleFunc("GET /api/ha/peer-store", a.haPeerAuth(a.handleHAPeerStore))
 	mux.HandleFunc("POST /api/ha/peer-totp-state", a.haPeerAuth(a.handleHAPeerTOTPState))
+	mux.HandleFunc("GET /api/ha/peer-ticket-keys", a.haPeerAuth(a.handleHAPeerTicketKeys))
 	mux.HandleFunc("GET /api/pagepolicy", a.auth(a.handlePagePolicies))
 	mux.HandleFunc("GET /api/forms", a.auth(a.handleDiscoveredForms))
 	mux.HandleFunc("GET /api/security/contracts", a.auth(a.contractReadFence(a.handleContracts)))
@@ -1147,6 +1148,10 @@ func (a *adminServer) handleHASync(w http.ResponseWriter, r *http.Request) {
 	a.handleHAPeerResume(w, r)
 }
 func (a *adminServer) handleHAPeerConfig(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery == "prepare=1" {
+		a.handleHAPeerPrepare(w, r)
+		return
+	}
 	a.handleHAPeerTransaction(w, r)
 }
 

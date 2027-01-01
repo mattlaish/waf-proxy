@@ -882,7 +882,8 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 		return
 	}
 	if peerApply {
-		if err := a.reserveHAPeerSender(journal, rt, c, *p, digest); err != nil {
+		prepare, err := a.reserveHAPeerSender(journal, rt, c, *p, digest)
+		if err != nil {
 			p.State = "apply_failed_or_uncertain"
 			http.Error(w, "HA reservation unavailable; original review held for reconciliation", 503)
 			return
@@ -900,6 +901,27 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 				return
 			}
 			http.Error(w, "review expired or session revoked before HA apply", 409)
+			return
+		}
+		// Two-phase commit (owner decision 2027-01-01): the standby must
+		// validate and prepare the exact change before this node commits.
+		// If it cannot, nothing is applied on either node.
+		if reason := a.haPeerPrepare(r.Context(), c.HA, prepare); reason != "" {
+			if a.audit != nil {
+				a.audit.add("system:ha_peer", "ha_peer.prepare_refused", "transaction="+p.Version+" reason="+reason)
+			}
+			if !a.reviewAudit(id, "intent_expired_or_session_revoked", *p) || journal.finish(p.Version, digest, "not_dispatched") != nil {
+				p.State = "apply_failed_or_uncertain"
+				http.Error(w, "HA cancellation uncertain", 503)
+				return
+			}
+			releaseUploadDrains(uploadDrains)
+			if a.cancelHAPeerSender(journal, rt, p.Version) != nil {
+				p.State = "apply_failed_or_uncertain"
+				http.Error(w, "local cancellation retained; HA reconciliation required", 503)
+				return
+			}
+			http.Error(w, "HA standby did not prepare this change ("+reason+"); nothing was applied on either node. Bring the standby back, then submit the change again.", 409)
 			return
 		}
 	}

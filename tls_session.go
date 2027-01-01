@@ -36,6 +36,17 @@ type tlsSessionTicketManager struct {
 	rotation time.Duration
 	retained int
 
+	// Ring mode (HA pair with a pinned peer lane and no shared secret): the
+	// active node generates a random key per rotation epoch and the standby
+	// copies the ring over the peer lane (ha_ticket_sync.go). The ring is
+	// persisted 0600 next to config.json so resumption survives restarts and
+	// failover. See HA_ACTIVE_STANDBY_REPLICATION_DESIGN.md.
+	ringMode  bool
+	ringPath  string
+	isPrimary func() bool
+	ring      []tlsTicketRingEntry // newest first
+	parity    *haTLSParity
+
 	mu      sync.Mutex
 	configs map[*tls.Config]struct{}
 	epoch   int64
@@ -105,7 +116,7 @@ func decodeTLSSessionTicketSecret(v string) ([]byte, error) {
 }
 
 func (m *tlsSessionTicketManager) enabled() bool {
-	return m != nil && len(m.secret) >= 32
+	return m != nil && (len(m.secret) >= 32 || m.ringMode)
 }
 
 func (m *tlsSessionTicketManager) epochAt(now time.Time) int64 {
@@ -115,6 +126,9 @@ func (m *tlsSessionTicketManager) epochAt(now time.Time) int64 {
 func (m *tlsSessionTicketManager) keysAt(now time.Time) [][32]byte {
 	if !m.enabled() {
 		return nil
+	}
+	if m.ringMode {
+		return m.ringKeysLocked()
 	}
 	epoch := m.epochAt(now)
 	keys := make([][32]byte, 0, m.retained)
@@ -137,8 +151,14 @@ func (m *tlsSessionTicketManager) attach(cfg *tls.Config) {
 	defer m.mu.Unlock()
 	now := time.Now()
 	keys := m.keysAt(now)
-	cfg.SetSessionTicketKeys(keys)
-	m.epoch = m.epochAt(now)
+	// An empty ring (standby before its first copy) keeps crypto/tls's
+	// process-local keys until the ring arrives.
+	if len(keys) > 0 {
+		cfg.SetSessionTicketKeys(keys)
+	}
+	if !m.ringMode {
+		m.epoch = m.epochAt(now)
+	}
 	m.configs[cfg] = struct{}{}
 }
 
@@ -154,6 +174,9 @@ func (m *tlsSessionTicketManager) detach(cfg *tls.Config) {
 func (m *tlsSessionTicketManager) refreshAt(now time.Time) bool {
 	if !m.enabled() {
 		return false
+	}
+	if m.ringMode {
+		return m.rotateRingAt(now)
 	}
 	epoch := m.epochAt(now)
 	m.mu.Lock()
@@ -175,6 +198,9 @@ func (m *tlsSessionTicketManager) start(stop <-chan struct{}) {
 	}
 	// Check much more often than the epoch size so rotation happens promptly,
 	// while avoiding per-connection clock/key derivation work.
+	if m.ringMode {
+		m.rotateRingAt(time.Now()) // the active node needs a key at once
+	}
 	interval := 5 * time.Minute
 	if m.rotation/8 < interval {
 		interval = m.rotation / 8
@@ -203,6 +229,9 @@ func (m *tlsSessionTicketManager) status() map[string]any {
 			"shared":  false,
 			"enabled": false,
 		}
+	}
+	if m.ringMode {
+		return m.ringStatus()
 	}
 	m.mu.Lock()
 	epoch := m.epoch

@@ -1,6 +1,6 @@
 # HA active/standby configuration replication — design (2026-12-23)
 
-Status: steps 1, 2 and 3 and node IDs on audit and alerts implemented and tested (2026-12-25).
+Status: steps 1, 2 and 3 and node IDs on audit and alerts implemented and tested (2026-12-25). Shared TLS session-ticket keys and the two-phase policy commit implemented and tested (2027-01-01).
 
 ## Owner decisions
 
@@ -86,8 +86,32 @@ A standalone node adds nothing, so its records are byte-identical to before. The
 
 Tests: `TestNodeIDOnAuditAndAlerts` (two real nodes, each audit record names its own node; notification, outbox record and SIEM event carry it; an invalid label is refused; syslog line), `TestNodeIDAbsentStandalone`. Source gate `tools/tests/test-node-identity-source.py` (in CI) checks the production wiring.
 
+## Shared TLS session-ticket keys (implemented 2027-01-01)
+
+Owner decision: share session-ticket keys only. Site certificate private keys stay provisioned on each node, with a parity check.
+
+- Applies to an HA pair with typed peer transactions (pinned peer certificate and dedicated token) when `WAF_TLS_SESSION_TICKET_SECRET` is not set. If that secret is set, the existing derived-key mode is used unchanged.
+- The active node generates a random 32-byte key for each 24-hour epoch and keeps the 7 newest (`ha_ticket_sync.go`). The ring is written to `config.json.tls-ticket-ring.json` (0600, atomic, inside `/etc/waf` and so inside the backup; it holds secrets, so protect backups accordingly) before a new key is used.
+- The standby copies the ring on each heartbeat from `GET /api/ha/peer-ticket-keys` (peer token, pinned TLS, epoch fenced; served only by the active node) and applies it to its live TLS listeners at once. A ring with a future epoch, a wrong key size, the wrong order or too many keys is refused. Before its first copy the standby uses process-local keys.
+- After a failover the new active node continues the ring, so sessions issued by either node keep resuming. A restart reloads the persisted ring.
+- Key material is never logged, audited or shown; status shows only a ring fingerprint, key count and epoch (`tls_session_tickets` in the admin status).
+- Certificate parity: the same reply carries each site's loaded leaf certificate SHA-256 (public data). The standby reports sites whose certificate differs or that only one node serves, in `tls_session_tickets.peer_parity`, with an audit record and a warning alert the first time each difference is seen.
+
+Tests (`ha_ticket_sync_test.go`): the ring reaches the standby and persists 0600; a second sync changes nothing; listeners attached before the copy pick it up and a session from the active node resumes on the standby (TLS 1.2 and 1.3); restart reload; after a handover the new active node rotates and the former one copies it, keeping the older key; the standby never serves; refusals; keys never in audit; certificate comparison with real certificates. Breaking the live-listener update or letting the standby generate keys makes the tests fail.
+
+## Two-phase policy commit (implemented 2027-01-01)
+
+Owner decision: the standby must agree; policy changes are refused while the standby is down.
+
+- Before the active node commits a reviewed change that replicates (all peer lanes), it sends the exact transaction it will dispatch to `PUT /api/ha/peer-config?prepare=1` on the standby (`ha_peer_prepare.go`). The standby runs the same checks as the real transaction (secondary role, node IDs, epoch, no pending local review, settled review and peer journals, no existing record for the ID, matching base digest, full candidate validation on a config that matches its disk) and proves audit space for the commit. It answers `prepared` and writes nothing.
+- The active node commits only on a `prepared` answer bound to this transaction's proof, target and the standby's current base. Otherwise it cancels the reservation exactly like an expired review (`ha_peer.prepare_refused` with a reason, then the existing not-dispatched records), changes nothing on either node, and answers 409 telling the operator to bring the standby back and resubmit. The prepare times out after 5 seconds.
+- Upgrade order: upgrade the standby first. A standby on an older build refuses the prepare (it rejects the query), so the active node would refuse every replicating change until the standby runs this build. Shared ticket keys need no order: an older active node answers 404 and the standby keeps its current keys.
+- The prepare holds no lock on the standby. On a pair with typed peer transactions the standby's replicated config changes only through transactions from the active node, and the active node holds its apply lock from prepare to commit. If the standby still fails between prepare and commit (crash, disk, network), the existing automatic retry (about one minute), status check and reviewed rejoin apply as before. So this is a validated prepare, not a blocking distributed lock: a failure inside that window can still leave the standby behind until retry or rejoin, never ahead or different.
+
+Tests (`core_ha_two_node_test.go`): the standby down, drifted or reached over a wrong pin refuses, and neither node changes (the active node's config file is byte-identical); after the standby returns the same change is confirmed; a standby that prepared and then drops out converges through the bounded retry, or stays pending; the standby prepares the exact message, refuses it once its own disk and runtime base moved, refuses malformed input, and the active node never prepares. Removing the prepare call or the standby's candidate check makes the tests fail.
+
 ## Not in scope
 
 Automatic role switching by the WAF itself (unsafe without a witness), a shared outbox, and an audit mirror.
 
-<!-- documentation-review: 2026-12-25; classification: HA replication design (steps 1-3 implemented); current-authority: DOCUMENTATION_INDEX.md -->
+<!-- documentation-review: 2026-12-25; classification: HA replication design (steps 1-3, shared ticket keys and two-phase commit implemented); current-authority: DOCUMENTATION_INDEX.md -->

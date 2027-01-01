@@ -3037,8 +3037,11 @@ func main() {
 		log.Error("invalid TLS session-ticket secret", "err", err)
 		os.Exit(1)
 	}
-	if cfg.HA.Enabled && !tlsTickets.enabled() {
-		log.Warn("HA TLS session resumption is process-local; configure the same purpose-separated WAF_TLS_SESSION_TICKET_SECRET on both nodes for cross-node/restart resumption")
+	// On an HA pair with a pinned peer lane and no shared secret, the active
+	// node generates ticket keys and the standby copies them (ha_ticket_sync.go).
+	useTicketRing := cfg.HA.Enabled && haPeerLaneConfig(cfg.HA) && !tlsTickets.enabled()
+	if cfg.HA.Enabled && !tlsTickets.enabled() && !useTicketRing {
+		log.Warn("HA TLS session resumption is process-local; configure the same purpose-separated WAF_TLS_SESSION_TICKET_SECRET on both nodes, or typed peer transactions with a pinned peer certificate for shared ticket keys")
 	}
 
 	root, err := filepath.Abs(*browseRoot)
@@ -3082,6 +3085,15 @@ func main() {
 		tlsFrontend:         newTLSFrontendPublisher(log),
 		tlsTickets:          tlsTickets,
 		bootCfg:             cfg,
+	}
+	if useTicketRing {
+		if err := tlsTickets.enableTicketRing(tlsTicketRingPath(*configPath), func() bool {
+			rt := s.rt.Load()
+			return rt != nil && rt.cfg.HA.Role == "primary"
+		}); err != nil {
+			log.Error("HA TLS ticket ring unavailable", "err", err)
+			os.Exit(1)
+		}
 	}
 	s.scanner, s.uploadGate, err = configuredUploadScanning(cfg)
 	if err != nil {
