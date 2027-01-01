@@ -185,3 +185,6 @@ or release qualification. See the newest AI_HANDOFF.md continuation point.
   `HANDOVER_STATUS.md`, `patch.md` — concise planning/continuation links;
   no source, qualification or release-state promotion.
 
+## 2027-01-01 — Signature Platform integration guide
+
+- `PLATFORM_INTEGRATION.md` — guide for the on-demand `platform-content` command (step 1 of 3).

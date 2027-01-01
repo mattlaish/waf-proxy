@@ -1,0 +1,1066 @@
+package main
+
+// platform-content: validate one reviewed detection package from the Signature
+// Platform against one site's current rules, in this WAF's own engine.
+// On-demand only. It never changes configuration, rules or live traffic.
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime/debug"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/corazawaf/coraza/v3"
+	txhttp "github.com/corazawaf/coraza/v3/http"
+	"github.com/corazawaf/coraza/v3/types"
+
+	"waf-proxy/internal/rulebundle"
+)
+
+const (
+	platformTokenEnv        = "WAF_PLATFORM_TOKEN"
+	platformHarness         = "waf-platform-content/1"
+	platformMaxResponse     = 8 << 20
+	platformMaxFixtures     = 2000
+	platformMaxLiteral      = 4096
+	platformRuleIDBase      = 870000000 // reserved: 870000000-879999999
+	platformRuleIDSpan      = 10000000
+	platformProbeID         = 880000000 // replay only; never part of the artifact
+	platformExportSchema    = "security-platform-waf-export/v1"
+	platformEnvelopeSchema  = "security-platform-product-export-envelope/v1"
+	platformManifestSchema  = "security-platform-product-export-manifest/v1"
+	platformEvidenceLab     = "LAB_REAL_ENGINE"
+	platformEvidenceProduct = "PRODUCT_INTEGRATION"
+	platformInstalledConfig = "/etc/waf/config.json"
+
+	platformPass         = "PASS"
+	platformFail         = "FAIL"
+	platformInconclusive = "INCONCLUSIVE"
+	platformUnsupported  = "UNSUPPORTED"
+	platformNotRun       = "NOT_RUN"
+)
+
+var (
+	platformSHA     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	platformLabel   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,95}$`)
+	platformSigID   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,95}$`)
+	platformMethod  = regexp.MustCompile(`^[A-Z][A-Z0-9_-]{0,31}$`)
+	platformLiteral = regexp.MustCompile(`^[\x21\x23-\x5b\x5d-\x7e]+$`)
+	platformToken   = regexp.MustCompile(`^[\x21-\x7e]+$`)
+)
+
+// platformObject reads untrusted JSON objects; the first type error is kept so
+// callers can read several members and check once.
+type platformObject struct {
+	m   map[string]any
+	err *error
+}
+
+func platformRoot(v any) platformObject {
+	e := new(error)
+	m, ok := v.(map[string]any)
+	if !ok {
+		*e = errors.New("expected a JSON object")
+	}
+	return platformObject{m, e}
+}
+func (o platformObject) fail(key, want string) {
+	if *o.err == nil {
+		*o.err = fmt.Errorf("%s must be %s", key, want)
+	}
+}
+func (o platformObject) obj(key string) platformObject {
+	m, ok := o.m[key].(map[string]any)
+	if !ok {
+		o.fail(key, "an object")
+	}
+	return platformObject{m, o.err}
+}
+func (o platformObject) str(key string) string {
+	s, ok := o.m[key].(string)
+	if !ok || s == "" {
+		o.fail(key, "a non-empty string")
+	}
+	return s
+}
+func (o platformObject) sha(key string) string {
+	s := o.str(key)
+	if !platformSHA.MatchString(s) {
+		o.fail(key, "a lowercase SHA-256")
+	}
+	return s
+}
+func (o platformObject) num(key string) int64 {
+	n, _ := o.m[key].(json.Number)
+	v, e := strconv.ParseInt(string(n), 10, 64)
+	if e != nil || v < 1 {
+		o.fail(key, "a positive integer")
+	}
+	return v
+}
+
+func platformDecode(raw []byte) (any, error) {
+	// Duplicate members would let two readers see different content.
+	if e := validateBoundedAPIJSON(raw, false, 64, 0); e != nil {
+		return nil, errors.New("ambiguous or invalid JSON")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var v any
+	if e := d.Decode(&v); e != nil {
+		return nil, errors.New("invalid JSON")
+	}
+	if _, e := d.Token(); e != io.EOF {
+		return nil, errors.New("trailing JSON data")
+	}
+	return v, nil
+}
+
+// platformCanonical matches the platform's canonical JSON: sorted keys, compact
+// separators, raw UTF-8. encoding/json cannot be used because it always escapes
+// U+2028 and U+2029. Numbers keep their original text.
+func platformCanonical(b *strings.Builder, v any) error {
+	switch x := v.(type) {
+	case nil:
+		b.WriteString("null")
+	case bool:
+		b.WriteString(strconv.FormatBool(x))
+	case json.Number:
+		b.WriteString(x.String())
+	case string:
+		b.WriteByte('"')
+		for _, r := range x {
+			switch {
+			case r == '"' || r == '\\':
+				b.WriteByte('\\')
+				b.WriteRune(r)
+			case r == '\n':
+				b.WriteString(`\n`)
+			case r == '\r':
+				b.WriteString(`\r`)
+			case r == '\t':
+				b.WriteString(`\t`)
+			case r == '\b':
+				b.WriteString(`\b`)
+			case r == '\f':
+				b.WriteString(`\f`)
+			case r < 0x20:
+				fmt.Fprintf(b, `\u%04x`, r)
+			default:
+				b.WriteRune(r)
+			}
+		}
+		b.WriteByte('"')
+	case []any:
+		b.WriteByte('[')
+		for i, e := range x {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := platformCanonical(b, e); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := platformCanonical(b, k); err != nil {
+				return err
+			}
+			b.WriteByte(':')
+			if err := platformCanonical(b, x[k]); err != nil {
+				return err
+			}
+		}
+		b.WriteByte('}')
+	default:
+		return fmt.Errorf("unsupported JSON value %T", v)
+	}
+	return nil
+}
+func platformCanonicalSHA(v any) (string, error) {
+	var b strings.Builder
+	if e := platformCanonical(&b, v); e != nil {
+		return "", e
+	}
+	return reviewHash([]byte(b.String())), nil
+}
+
+// platformVerifySigned checks one Ed25519 signature against the pinned signers.
+func platformVerifySigned(signing platformObject, message string, pins map[string]bool) (string, error) {
+	alg, claimed, keyPEM, sig := signing.str("algorithm"), signing.sha("public_fingerprint"), signing.str("public_key_pem"), signing.str("signature_value")
+	if *signing.err != nil {
+		return "", *signing.err
+	}
+	if alg != "Ed25519" {
+		return "", errors.New("signing algorithm is not Ed25519")
+	}
+	block, _ := pem.Decode([]byte(keyPEM))
+	if block == nil || block.Type != "PUBLIC KEY" {
+		return "", errors.New("signing key is not a public key")
+	}
+	parsed, e := x509.ParsePKIXPublicKey(block.Bytes)
+	key, ok := parsed.(ed25519.PublicKey)
+	if e != nil || !ok {
+		return "", errors.New("signing key is not Ed25519")
+	}
+	if reviewHash(key) != claimed {
+		return "", errors.New("signing fingerprint does not match its key")
+	}
+	if !pins[claimed] {
+		return "", errors.New("signer is not trusted by this command")
+	}
+	raw, e := base64.StdEncoding.Strict().DecodeString(sig)
+	if e != nil || !ed25519.Verify(key, []byte(message), raw) {
+		return "", errors.New("signature verification failed")
+	}
+	return claimed, nil
+}
+
+type platformPackage struct {
+	ExportSHA, SignatureID, TranslationID, Engine, EngineVersion, Signer string
+	SignatureVersion                                                     int64
+	Rule                                                                 platformRule
+}
+type platformRule struct {
+	Method, Literal string
+	Exact, CaseSens bool
+}
+
+// platformVerifyExport accepts only an unaltered, unexpired package that was
+// signed by a pinned key for this exact product instance.
+func platformVerifyExport(v any, wantSHA, instance string, pins map[string]bool, now time.Time) (*platformPackage, error) {
+	r := platformRoot(v)
+	export, envelope, lifecycle := r.obj("export"), r.obj("envelope"), r.obj("lifecycle")
+	p := &platformPackage{ExportSHA: r.sha("export_sha256"), SignatureID: r.str("signature_id"), SignatureVersion: r.num("signature_version"),
+		TranslationID: r.str("translation_id"), Engine: r.str("target_engine"), EngineVersion: r.str("target_engine_version")}
+	audience, state := r.str("product_instance_id"), lifecycle.str("state")
+	truth := export.obj("truth_boundary")
+	manifest := truth.obj("export_manifest")
+	schema := export.str("schema")
+	if *r.err != nil {
+		return nil, *r.err
+	}
+	if p.ExportSHA != wantSHA {
+		return nil, errors.New("platform returned a different package")
+	}
+	if audience != instance {
+		return nil, errors.New("package is for another product instance")
+	}
+	if state != "PUBLISHED" {
+		return nil, fmt.Errorf("package is not published (%.32q)", state)
+	}
+	if schema != platformExportSchema {
+		return nil, errors.New("package is not a WAF export")
+	}
+	if manifest.m["schema"] != platformManifestSchema || manifest.m["hash_algorithm"] != "SHA-256" || manifest.m["export_sha256"] != p.ExportSHA {
+		return nil, errors.New("export manifest mismatch")
+	}
+	delete(truth.m, "export_manifest") // the hash covers the export without its manifest
+	sum, e := platformCanonicalSHA(export.m)
+	truth.m["export_manifest"] = manifest.m
+	if e != nil || sum != p.ExportSHA {
+		return nil, errors.New("package content hash mismatch")
+	}
+
+	if envelope.m["schema"] != platformEnvelopeSchema || envelope.m["canonicalization"] != manifest.m["canonicalization"] {
+		return nil, errors.New("unsupported package envelope")
+	}
+	text, envelopeHash := envelope.str("canonical_json"), envelope.sha("envelope_hash")
+	if *r.err != nil {
+		return nil, *r.err
+	}
+	if reviewHash([]byte(text)) != envelopeHash {
+		return nil, errors.New("envelope hash mismatch")
+	}
+	if p.Signer, e = platformVerifySigned(envelope.obj("signing"), text, pins); e != nil {
+		return nil, fmt.Errorf("envelope: %w", e)
+	}
+	payloadValue, e := platformDecode([]byte(text))
+	if e != nil {
+		return nil, fmt.Errorf("envelope: %w", e)
+	}
+	if sum, e = platformCanonicalSHA(payloadValue); e != nil || sum != envelopeHash {
+		return nil, errors.New("envelope is not canonical")
+	}
+	pay := platformRoot(payloadValue)
+	if pay.str("schema") != platformEnvelopeSchema || pay.str("export_schema") != schema || pay.str("export_sha256") != p.ExportSHA ||
+		pay.str("signature_id") != p.SignatureID || pay.num("signature_version") != p.SignatureVersion || pay.str("translation_id") != p.TranslationID ||
+		pay.str("target_engine") != p.Engine || pay.str("target_engine_version") != p.EngineVersion ||
+		pay.obj("audience").str("product_instance_id") != instance || *pay.err != nil {
+		return nil, errors.New("signed envelope does not match the package")
+	}
+	if pay.str("export_purpose") != "ENGINE_VALIDATION" || pay.m["release_authorization"] != false {
+		return nil, errors.New("unsupported package authority")
+	}
+	if exp, present := pay.m["expires_at"]; !present {
+		return nil, errors.New("signed envelope has no expiry member")
+	} else if exp != nil {
+		n, _ := exp.(json.Number)
+		at, err := n.Float64()
+		if err != nil || at <= float64(now.UnixNano())/1e9 {
+			return nil, errors.New("package has expired")
+		}
+	}
+
+	sig := export.obj("signature")
+	canonical := sig.str("canonical_json")
+	canonicalHash, sigID, sigVersion := sig.sha("canonical_signature_hash"), sig.str("signature_id"), sig.num("signature_version")
+	tr := export.obj("translation")
+	rule, ruleHash := tr.str("translated_rule"), tr.sha("translated_rule_hash")
+	trID, trInstance, format := tr.str("translation_id"), tr.str("product_instance_id"), tr.str("target_format")
+	if *r.err != nil {
+		return nil, *r.err
+	}
+	if reviewHash([]byte(canonical)) != canonicalHash || sigID != p.SignatureID || sigVersion != p.SignatureVersion {
+		return nil, errors.New("signature identity or hash mismatch")
+	}
+	signer, e := platformVerifySigned(sig.obj("signing"), canonical, pins)
+	if e != nil {
+		return nil, fmt.Errorf("signature: %w", e)
+	}
+	if signer != p.Signer {
+		return nil, errors.New("signature and envelope have different signers")
+	}
+	if reviewHash([]byte(rule)) != ruleHash || trID != p.TranslationID || trInstance != instance || format != "GENERIC_WAF" {
+		return nil, errors.New("translated rule identity or hash mismatch")
+	}
+	if p.Rule, e = platformParseRule(rule, p.SignatureID); e != nil {
+		return nil, e
+	}
+	return p, platformCheckObservable(canonical, p.Rule)
+}
+
+// platformParseRule accepts exactly the platform's GENERIC_WAF shape. An unknown
+// member could carry a condition we would silently drop, so it is refused.
+func platformParseRule(text, signatureID string) (platformRule, error) {
+	var out platformRule
+	v, e := platformDecode([]byte(text))
+	if e != nil {
+		return out, errors.New("translated rule is not valid JSON")
+	}
+	r := platformRoot(v)
+	cond, then := r.obj("if"), r.obj("then")
+	op, literal := cond.str("operator"), cond.str("value")
+	if *r.err != nil {
+		return out, fmt.Errorf("translated rule: %w", *r.err)
+	}
+	known := func(m map[string]any, keys ...string) bool {
+		for k := range m {
+			if !strings.Contains(" "+strings.Join(keys, " ")+" ", " "+k+" ") {
+				return false
+			}
+		}
+		return true
+	}
+	if !known(r.m, "if", "then") || !known(cond.m, "field", "operator", "value", "method", "case_sensitive") || !known(then.m, "tag", "mode") {
+		return out, errors.New("translated rule uses conditions this WAF does not support")
+	}
+	if cond.m["field"] != "request.uri" || then.m["tag"] != signatureID || then.m["mode"] != "LOG_ONLY" || (op != "equals" && op != "contains") {
+		return out, errors.New("translated rule is not a log-only URI rule for this signature")
+	}
+	switch m := cond.m["method"].(type) {
+	case nil:
+	case string:
+		out.Method = m
+	default:
+		return out, errors.New("translated rule method is invalid")
+	}
+	cs, ok := cond.m["case_sensitive"].(bool)
+	if !ok {
+		return out, errors.New("translated rule case_sensitive is invalid")
+	}
+	out.Exact, out.Literal, out.CaseSens = op == "equals", literal, cs
+	if out.Method != "" && !platformMethod.MatchString(out.Method) {
+		return out, errors.New("translated rule method is not supported")
+	}
+	// The engine compares the decoded path, where these characters cannot be
+	// expressed without changing what the signature means.
+	if len(literal) > platformMaxLiteral || !platformLiteral.MatchString(literal) || strings.ContainsAny(literal, "?#+%") {
+		return out, errors.New("translated rule path contains characters this WAF cannot match exactly")
+	}
+	if out.Exact && literal[0] != '/' || strings.Trim(literal, "/") == "" && !out.Exact {
+		return out, errors.New("translated rule path is not a usable path match")
+	}
+	return out, nil
+}
+
+// platformCheckObservable ties the rule back to the signed canonical signature.
+func platformCheckObservable(canonical string, rule platformRule) error {
+	v, e := platformDecode([]byte(canonical))
+	if e != nil {
+		return errors.New("signed signature is not valid JSON")
+	}
+	r := platformRoot(v)
+	o := r.obj("observable")
+	if *r.err != nil {
+		return *r.err
+	}
+	uriKey := "uri_contains"
+	if rule.Exact {
+		uriKey = "uri"
+	}
+	for k, val := range o.m {
+		ok := false
+		switch k {
+		case "protocol":
+			s, _ := val.(string)
+			ok = strings.EqualFold(s, "HTTP") || strings.EqualFold(s, "HTTPS")
+		case "direction":
+			s, _ := val.(string)
+			ok = strings.EqualFold(s, "TO_SERVER")
+		case "uri", "uri_contains":
+			ok = val == nil && k != uriKey || k == uriKey && val == rule.Literal
+		case "method":
+			s, isText := val.(string)
+			ok = (val == nil || isText) && strings.ToUpper(s) == rule.Method
+		case "case_sensitive":
+			ok = val == rule.CaseSens
+		}
+		if !ok {
+			return fmt.Errorf("translated rule does not match the signed signature (%.64q)", k)
+		}
+	}
+	if o.m[uriKey] != rule.Literal || rule.Method != "" && o.m["method"] == nil || rule.CaseSens && o.m["case_sensitive"] == nil {
+		return errors.New("translated rule does not match the signed signature")
+	}
+	return nil
+}
+
+type platformFixture struct {
+	ID, Type, Expected string
+	Request            map[string]any
+}
+type platformCorpus struct {
+	ID, SHA  string
+	Fixtures []platformFixture
+}
+
+func platformVerifyCorpus(v any, p *platformPackage, want string) (*platformCorpus, error) {
+	r := platformRoot(v)
+	if r.str("export_sha256") != p.ExportSHA || r.str("signature_id") != p.SignatureID || r.num("signature_version") != p.SignatureVersion || *r.err != nil {
+		return nil, errors.New("test set is not for this package")
+	}
+	list, ok := r.m["corpora"].([]any)
+	if !ok {
+		return nil, errors.New("test sets are missing")
+	}
+	var ids []string
+	var found *platformCorpus
+	for _, item := range list {
+		c := platformRoot(item)
+		id := c.str("corpus_id")
+		if *c.err != nil {
+			return nil, *c.err
+		}
+		ids = append(ids, id)
+		if want != "" && id != want {
+			continue
+		}
+		if c.str("signature_id") != p.SignatureID || c.num("signature_version") != p.SignatureVersion {
+			return nil, errors.New("test set is not for this signature version")
+		}
+		out := &platformCorpus{ID: id, SHA: c.sha("corpus_hash")}
+		fixtures, _ := c.m["fixtures"].([]any)
+		if len(fixtures) == 0 || len(fixtures) > platformMaxFixtures {
+			return nil, errors.New("test set size refused")
+		}
+		var binding []any
+		types := map[string]bool{}
+		for _, raw := range fixtures {
+			f := platformRoot(raw)
+			x := platformFixture{ID: f.str("fixture_id"), Type: f.str("fixture_type"), Expected: f.str("expected_result"), Request: f.obj("fixture").m}
+			sum := f.sha("fixture_hash")
+			if *f.err != nil {
+				return nil, *f.err
+			}
+			if got, e := platformCanonicalSHA(x.Request); e != nil || got != sum {
+				return nil, errors.New("test request hash mismatch")
+			}
+			types[x.Type] = true
+			binding = append(binding, map[string]any{"fixture_id": x.ID, "fixture_hash": sum, "fixture_type": x.Type, "expected_result": x.Expected})
+			out.Fixtures = append(out.Fixtures, x)
+		}
+		if got, e := platformCanonicalSHA(binding); *c.err != nil || e != nil || got != out.SHA {
+			return nil, errors.New("test set hash mismatch")
+		}
+		if !types["POSITIVE"] || !types["NEGATIVE"] {
+			return nil, errors.New("test set needs requests that must match and must not match")
+		}
+		if found != nil && want != "" {
+			return nil, errors.New("duplicate test set")
+		}
+		found = out
+	}
+	if found == nil {
+		return nil, errors.New("test set not found")
+	}
+	if want == "" && len(ids) != 1 {
+		return nil, fmt.Errorf("package has %d test sets; choose one with -corpus: %q", len(ids), ids)
+	}
+	return found, nil
+}
+
+// platformCompile turns the verified rule into SecLang. The id depends only on
+// the signature, so a new version replaces the old one; it only logs. It
+// re-checks every value it writes into the rule, so a caller that skipped
+// verification still cannot break out of the rule text.
+func platformCompile(p *platformPackage) (string, error) {
+	if p == nil || !platformSigID.MatchString(p.SignatureID) || p.SignatureVersion < 1 {
+		return "", errors.New("signature id cannot be used in a rule")
+	}
+	if p.Rule.Method != "" && !platformMethod.MatchString(p.Rule.Method) ||
+		len(p.Rule.Literal) > platformMaxLiteral || !platformLiteral.MatchString(p.Rule.Literal) || strings.ContainsAny(p.Rule.Literal, "?#+%") {
+		return "", errors.New("translated rule cannot be written safely")
+	}
+	sum := sha256.Sum256([]byte(p.SignatureID))
+	id := platformRuleIDBase + binary.BigEndian.Uint64(sum[:8])%platformRuleIDSpan
+	literal, tf := p.Rule.Literal, "t:none,t:urlDecodeUni,t:urlDecodeUni,t:normalizePath"
+	if !p.Rule.CaseSens {
+		literal, tf = strings.ToLower(literal), tf+",t:lowercase"
+	}
+	op := "@contains "
+	if p.Rule.Exact {
+		op = "@streq "
+	}
+	// Phase 1: method and path are complete there, and a body rule that blocks
+	// the request in phase 2 cannot hide the match.
+	actions := fmt.Sprintf("id:%d,rev:%d,phase:1,pass,msg:'%s',log", id, p.SignatureVersion, p.SignatureID)
+	if p.Rule.Method == "" {
+		return fmt.Sprintf("SecRule REQUEST_FILENAME \"%s%s\" \"%s,%s\"\n", op, literal, actions, tf), nil
+	}
+	return fmt.Sprintf("SecRule REQUEST_METHOD \"@streq %s\" \"%s,chain\"\n    SecRule REQUEST_FILENAME \"%s%s\" \"%s\"\n", p.Rule.Method, actions, op, literal, tf), nil
+}
+
+var platformIDOf = regexp.MustCompile(`id:([0-9]+),rev:`)
+
+func platformRuleID(rule string) int {
+	n, _ := strconv.Atoi(platformIDOf.FindStringSubmatch(rule)[1])
+	return n
+}
+
+// platformEngine is one in-memory engine built like buildWAF, without its
+// dashboards, alerts or logs.
+type platformEngine struct {
+	handler http.Handler
+	passed  bool
+	seen    map[int]bool
+}
+
+func platformBuild(rules, candidate, directives string) (*platformEngine, error) {
+	wc := coraza.NewWAFConfig()
+	var frozen *rulebundle.Filesystem
+	if rulebundle.Is(rules) {
+		b, e := rulebundle.Decode(rules)
+		if e != nil {
+			return nil, e
+		}
+		frozen = b.FS()
+		wc = wc.WithRootFS(frozen).WithDirectivesFromFile(b.Entry)
+	} else {
+		wc = wc.WithDirectives(rules)
+	}
+	en := &platformEngine{}
+	// Replayed requests must never reach the site's audit log.
+	wc = wc.WithDirectives(candidate).WithDirectives(directives + "\nSecAuditLog /dev/null\nSecAuditEngine Off\n").
+		WithErrorCallback(func(m types.MatchedRule) { en.seen[m.Rule().ID()] = true })
+	waf, e := coraza.NewWAF(wc)
+	if e == nil && frozen != nil {
+		e = frozen.Check()
+	}
+	if e != nil {
+		return nil, e
+	}
+	en.handler = txhttp.WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { en.passed = true }))
+	return en, nil
+}
+
+// send replays one request in memory through the same handler live traffic uses.
+func (en *platformEngine) send(wire, host string) (passed bool, seen map[int]bool, err error) {
+	r, e := http.ReadRequest(bufio.NewReader(strings.NewReader(wire)))
+	if e != nil {
+		return false, nil, errors.New("not a valid HTTP request")
+	}
+	r.Host, r.RemoteAddr = host, "192.0.2.1:40000" // documentation address
+	en.passed, en.seen = false, map[int]bool{}
+	en.handler.ServeHTTP(httptest.NewRecorder(), r)
+	return en.passed, en.seen, nil
+}
+
+// platformWire builds the request a test case describes, or says why it cannot.
+func platformWire(req map[string]any, host string) (string, string) {
+	method, target := "GET", ""
+	for k, v := range req {
+		s, ok := v.(string)
+		switch {
+		case !ok:
+			return "", "test request member is not text: " + strconv.Quote(k)
+		case k == "protocol" && (strings.EqualFold(s, "HTTP") || strings.EqualFold(s, "HTTPS")):
+		case k == "method":
+			method = strings.ToUpper(s)
+		case k == "path" || k == "uri" || k == "request_uri":
+			if target != "" && target != s {
+				return "", "test request names two different paths"
+			}
+			target = s
+		default:
+			return "", "test request uses a condition this command cannot replay: " + strconv.Quote(k)
+		}
+	}
+	if !platformMethod.MatchString(method) || !strings.HasPrefix(target, "/") || strings.ContainsFunc(target, func(r rune) bool { return r <= 0x20 || r == 0x7f }) {
+		return "", "test request cannot be sent as valid HTTP"
+	}
+	return method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: waf-platform-content\r\nAccept: */*\r\n\r\n", ""
+}
+
+type platformCase struct {
+	FixtureID string `json:"fixture_id"`
+	Type      string `json:"type"`
+	Expected  string `json:"expected"`
+	Observed  string `json:"observed"`
+	Result    string `json:"result"`
+	// SiteBlocks: the site's current rules already stop this request.
+	SiteBlocks bool   `json:"site_already_blocks"`
+	Note       string `json:"note,omitempty"`
+}
+
+func platformWorst(a, b string) string {
+	rank := map[string]int{platformNotRun: 0, platformPass: 1, platformUnsupported: 2, platformInconclusive: 3, platformFail: 4}
+	if rank[b] > rank[a] {
+		return b
+	}
+	return a
+}
+
+// platformReplay runs every test case with and without the new rule.
+func platformReplay(rules, directives, candidate, host string, fixtures []platformFixture) (map[string]string, []platformCase, string, error) {
+	results := map[string]string{"COMPILE": platformFail, "POSITIVE_REPLAY": platformNotRun, "NEGATIVE_REPLAY": platformNotRun, "EVASION_REPLAY": platformNotRun, "ROLLBACK_VERIFICATION": platformNotRun}
+	base, e := platformBuild(rules, "", directives)
+	if e != nil {
+		return nil, nil, "", errors.New("the site's current rules do not compile")
+	}
+	if _, e = platformBuild(rules, candidate, directives); e != nil {
+		return results, nil, "the new rule does not load with this site's rules; its reserved id may already be in use", nil
+	}
+	results["COMPILE"] = platformPass
+	// The probe proves the engine reached the new rule's position, so "no match"
+	// is never confused with "never evaluated".
+	with, e := platformBuild(rules, candidate+fmt.Sprintf("SecAction \"id:%d,phase:1,pass,log,msg:'platform replay probe'\"\n", platformProbeID), directives)
+	if e != nil {
+		return nil, nil, "", errors.New("replay probe id is already used by this site's rules")
+	}
+	id := platformRuleID(candidate)
+	var cases []platformCase
+	for _, f := range fixtures {
+		c := platformCase{FixtureID: f.ID, Type: f.Type, Expected: f.Expected, Observed: platformNotRun}
+		wire, why := platformWire(f.Request, host)
+		if why != "" {
+			c.Result, c.Note = platformUnsupported, why
+		} else if f.Expected != "MATCH" && f.Expected != "NO_MATCH" {
+			c.Result, c.Note = platformUnsupported, "unknown expected result"
+		} else if before, _, err := base.send(wire, host); err != nil {
+			c.Result, c.Note = platformInconclusive, err.Error()
+		} else {
+			after, seen, err := with.send(wire, host)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if before != after {
+				return nil, nil, "", errors.New("a log-only rule changed the site's decision; results withheld")
+			}
+			c.SiteBlocks = !before
+			c.Observed = "NO_MATCH"
+			if seen[id] {
+				c.Observed = "MATCH"
+			}
+			switch {
+			case !seen[platformProbeID]:
+				c.Observed, c.Result, c.Note = platformNotRun, platformInconclusive, "the site's own rules ended inspection before the new rule"
+			case c.Observed == f.Expected:
+				c.Result = platformPass
+			default:
+				c.Result = platformFail
+			}
+		}
+		cases = append(cases, c)
+		if key := f.Type + "_REPLAY"; results[key] != "" {
+			results[key] = platformWorst(results[key], c.Result)
+		}
+	}
+	return results, cases, "", nil
+}
+
+type platformSite struct {
+	Rules, Directives, Host, ConfigSHA, RulesSHA string
+}
+
+// platformLoadSite reads the site's current rules exactly as the WAF would pin
+// them. Rules whose full dependency set cannot be captured are refused.
+func platformLoadSite(configPath, name, engineVersion string) (*platformSite, error) {
+	configPath, e := filepath.Abs(configPath)
+	if e != nil {
+		return nil, e
+	}
+	c, e := loadConfig(configPath)
+	if e != nil {
+		return nil, errors.New("WAF configuration cannot be read")
+	}
+	var site *SiteConfig
+	for i := range c.Sites {
+		if c.Sites[i].Name == name {
+			if site != nil {
+				return nil, errors.New("site name is not unique")
+			}
+			site = &c.Sites[i]
+		}
+	}
+	if site == nil {
+		return nil, errors.New("site not found in the WAF configuration")
+	}
+	mode := effectiveRuleMode(c, *site)
+	if mode != "On" && mode != "DetectionOnly" {
+		return nil, errors.New("inspection is off for this site, so a replay would prove nothing")
+	}
+	var snap *ruleSnapshot
+	reason := "the managed rule version or policy is invalid"
+	if site.RuleVersion != nil {
+		snap = &site.RuleVersion.Current
+	} else {
+		for _, p := range c.Policies {
+			if p.Name == site.Policy {
+				path := p.RulesPath
+				if !filepath.IsAbs(path) { // the service runs in its config directory
+					path = filepath.Join(filepath.Dir(configPath), path)
+				}
+				if snap = captureEffectiveRules(path); snap == nil {
+					reason = "a rule file changed while it was read"
+					if _, e := rulebundle.Capture(filepath.Dir(path), path); e != nil {
+						reason = e.Error()
+					}
+				}
+			}
+		}
+	}
+	directives, context := ruleEffectiveDirectives(c, *site), ruleContext(c, *site)
+	if snap == nil || !validRuleSnapshot(*snap) || directives == "" || context == "" {
+		return nil, fmt.Errorf("the site's exact current rules cannot be captured: %.300s", reason)
+	}
+	host := "localhost"
+	for _, h := range site.Hostnames {
+		if h != "" && !strings.ContainsAny(h, "* \r\n\t") {
+			host = h
+			break
+		}
+	}
+	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, snap.SHA})
+	return &platformSite{Rules: snap.Text, Directives: directives, Host: host, ConfigSHA: reviewHash(id), RulesSHA: snap.SHA}, nil
+}
+
+// platformEngineVersion reports the engine linked into this binary, not a claim.
+func platformEngineVersion() (string, error) {
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, d := range info.Deps {
+			if d.Path == "github.com/corazawaf/coraza/v3" && d.Replace == nil {
+				return strings.TrimPrefix(d.Version, "v"), nil
+			}
+		}
+	}
+	return "", errors.New("this binary does not identify its engine version")
+}
+
+// platformInstalled: only a released binary at its installed path, reading the
+// installed configuration, may label results as product evidence.
+func platformInstalled(configPath string) bool {
+	exe, e := os.Executable()
+	if e == nil {
+		exe, e = filepath.EvalSymlinks(exe)
+	}
+	return e == nil && (exe == "/usr/local/bin/waf-proxy" || exe == "/usr/bin/waf-proxy") &&
+		configPath == platformInstalledConfig && buildVersion != "dev" && buildCommit != "unknown" && buildCommit != ""
+}
+
+type platformClient struct {
+	base, token, tenant, principal string
+	http                           *http.Client
+}
+
+func newPlatformClient(raw, token, tenant, principal, caFile string) (*platformClient, error) {
+	u, e := url.Parse(raw)
+	if e != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, errors.New("platform address must be a plain https origin")
+	}
+	ip := net.ParseIP(u.Hostname())
+	if u.Scheme != "https" && !(u.Scheme == "http" && ip != nil && ip.IsLoopback()) {
+		return nil, errors.New("platform address must use https (http is allowed only to a loopback address)")
+	}
+	if len(token) > 4096 || !platformToken.MatchString(token) {
+		return nil, errors.New("set the platform token in " + platformTokenEnv)
+	}
+	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
+	if caFile != "" {
+		b, e := os.ReadFile(caFile)
+		pool := x509.NewCertPool()
+		if e != nil || !pool.AppendCertsFromPEM(b) {
+			return nil, errors.New("platform CA file cannot be used")
+		}
+		tlsConfig.RootCAs = pool
+	}
+	return &platformClient{base: u.Scheme + "://" + u.Host, token: token, tenant: tenant, principal: principal, http: &http.Client{
+		Timeout:       20 * time.Second,
+		Transport:     &http.Transport{TLSClientConfig: tlsConfig, DisableCompression: true, MaxResponseHeaderBytes: 32 << 10, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // never forward the token
+	}}, nil
+}
+
+func (c *platformClient) call(method, path string, body any, key string) (any, error) {
+	var payload io.Reader
+	if body != nil {
+		b, e := json.Marshal(body)
+		if e != nil {
+			return nil, e
+		}
+		payload = bytes.NewReader(b)
+	}
+	req, e := http.NewRequest(method, c.base+path, payload)
+	if e != nil {
+		return nil, errors.New("platform request refused")
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("X-Platform-Tenant", c.tenant)
+	req.Header.Set("Accept", "application/json")
+	if c.principal != "" {
+		req.Header.Set("X-Platform-Service-Principal", c.principal)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", key)
+	}
+	resp, e := c.http.Do(req)
+	if e != nil {
+		return nil, fmt.Errorf("platform is not reachable: %w", e)
+	}
+	defer resp.Body.Close()
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, platformMaxResponse+1))
+	if e != nil || len(raw) > platformMaxResponse {
+		return nil, errors.New("platform response could not be read or is too large")
+	}
+	v, e := platformDecode(raw)
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := platformRoot(v).m["error"].(string)
+		if strings.Contains(msg, c.token) || !utf8.ValidString(msg) {
+			msg = ""
+		}
+		return nil, fmt.Errorf("platform answered %d %.200q", resp.StatusCode, msg)
+	}
+	return v, e
+}
+
+type platformReport struct {
+	Schema         string            `json:"schema"`
+	Site           string            `json:"site"`
+	ExportSHA      string            `json:"export_sha256"`
+	SignatureID    string            `json:"signature_id"`
+	Version        int64             `json:"signature_version"`
+	Signer         string            `json:"signer_fingerprint"`
+	CorpusID       string            `json:"corpus_id"`
+	Engine         string            `json:"engine"`
+	EngineVersion  string            `json:"engine_version"`
+	SiteRulesSHA   string            `json:"site_rules_sha256"`
+	EngineConfig   string            `json:"engine_config_sha256"`
+	ArtifactSHA    string            `json:"product_artifact_sha256"`
+	Rule           string            `json:"rule"`
+	PathComparison string            `json:"path_comparison"`
+	Evidence       string            `json:"evidence_class"`
+	Results        map[string]string `json:"results"`
+	Cases          []platformCase    `json:"cases"`
+	Note           string            `json:"note,omitempty"`
+	RunID          string            `json:"validation_run_id"`
+	Submitted      bool              `json:"submitted"`
+	LiveChanged    bool              `json:"live_traffic_changed"`
+}
+
+// platformSubmit sends the labelled complete run first. The older per-test
+// results carry no evidence label and count toward deployment, so a lab run
+// never sends them.
+func platformSubmit(c *platformClient, p *platformPackage, corpus *platformCorpus, r *platformReport, instance, environment string, at time.Time) error {
+	common := func() map[string]any {
+		return map[string]any{"translation_id": p.TranslationID, "product_instance_id": instance, "engine": p.Engine, "engine_version": p.EngineVersion, "product_artifact_sha256": r.ArtifactSHA}
+	}
+	run := common()
+	for k, v := range map[string]any{"validation_run_id": r.RunID, "engine_config_sha256": r.EngineConfig, "corpus_id": corpus.ID, "corpus_hash": corpus.SHA,
+		"evidence_class": r.Evidence, "harness_version": platformHarness, "environment_id": environment, "results": r.Results, "observed_at": at.Unix()} {
+		run[k] = v
+	}
+	path := "/api/v1/detection/exports/" + p.ExportSHA
+	if _, e := c.call(http.MethodPost, path+"/validation-runs", run, r.RunID); e != nil {
+		return e
+	}
+	if r.Evidence != platformEvidenceProduct {
+		return nil
+	}
+	for _, test := range []string{"COMPILE", "POSITIVE_REPLAY", "NEGATIVE_REPLAY"} {
+		result := r.Results[test]
+		if result == platformNotRun {
+			continue
+		}
+		if result == platformUnsupported {
+			result = platformInconclusive // this endpoint has no UNSUPPORTED
+		}
+		body := common()
+		body["test_type"], body["result"] = test, result
+		if test != "COMPILE" {
+			body["corpus_id"], body["corpus_hash"] = corpus.ID, corpus.SHA
+		}
+		if _, e := c.call(http.MethodPost, path+"/validation-results", body, r.RunID+"-"+strings.ToLower(test)); e != nil {
+			return fmt.Errorf("complete run %s was stored, but %s was not: %w", r.RunID, test, e)
+		}
+	}
+	return nil
+}
+
+func runPlatformContent(args []string) error {
+	fs := flag.NewFlagSet("platform-content", flag.ContinueOnError)
+	var (
+		config      = fs.String("config", platformInstalledConfig, "WAF configuration to read (never changed)")
+		site        = fs.String("site", "", "site whose current rules are used")
+		platform    = fs.String("platform", "", "Signature Platform address, for example https://platform.example")
+		tenant      = fs.String("tenant", "", "platform tenant")
+		instance    = fs.String("instance", "", "this WAF's product instance id on the platform")
+		principal   = fs.String("principal", "", "platform service principal (omit for a personal access token)")
+		signers     = fs.String("signer", "", "trusted signer fingerprint(s), comma separated")
+		export      = fs.String("export", "", "SHA-256 of the package to check")
+		corpusID    = fs.String("corpus", "", "test set id (needed only when a package has several)")
+		caFile      = fs.String("ca", "", "PEM file with the only CA trusted for the platform")
+		evidence    = fs.String("evidence", "lab", "lab, or product (installed WAF only)")
+		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
+		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
+	)
+	if e := fs.Parse(args); e != nil {
+		return e
+	}
+	if fs.NArg() != 0 {
+		return errors.New("unexpected argument")
+	}
+	for name, v := range map[string]string{"tenant": *tenant, "instance": *instance} {
+		if !platformLabel.MatchString(v) {
+			return fmt.Errorf("-%s is required", name)
+		}
+	}
+	if *site == "" || !platformSHA.MatchString(*export) {
+		return errors.New("-site and -export (a lowercase SHA-256) are required")
+	}
+	if *principal != "" && !platformLabel.MatchString(*principal) || *submit && !platformLabel.MatchString(*environment) {
+		return errors.New("-principal or -environment is missing or invalid")
+	}
+	pins := map[string]bool{}
+	for _, f := range strings.Split(*signers, ",") {
+		if f = strings.TrimSpace(f); !platformSHA.MatchString(f) {
+			return errors.New("-signer needs at least one lowercase SHA-256 fingerprint")
+		}
+		pins[f] = true
+	}
+	class := platformEvidenceLab
+	if *evidence == "product" {
+		if !platformInstalled(*config) {
+			return errors.New("product evidence needs the installed WAF binary and " + platformInstalledConfig + "; use -evidence lab")
+		}
+		class = platformEvidenceProduct
+	} else if *evidence != "lab" {
+		return errors.New("-evidence must be lab or product")
+	}
+	version, e := platformEngineVersion()
+	if e != nil {
+		return e
+	}
+	client, e := newPlatformClient(*platform, os.Getenv(platformTokenEnv), *tenant, *principal, *caFile)
+	if e != nil {
+		return e
+	}
+
+	path, query := "/api/v1/detection/product-exports/"+*export, "?product_instance_id="+url.QueryEscape(*instance)
+	response, e := client.call(http.MethodGet, path+query, nil, "")
+	if e != nil {
+		return e
+	}
+	p, e := platformVerifyExport(response, *export, *instance, pins, time.Now())
+	if e != nil {
+		return e
+	}
+	if p.Engine != "coraza" || p.EngineVersion != version {
+		return fmt.Errorf("package targets %.40q %.40q but this WAF runs coraza %s", p.Engine, p.EngineVersion, version)
+	}
+	if response, e = client.call(http.MethodGet, path+"/corpora"+query, nil, ""); e != nil {
+		return e
+	}
+	corpus, e := platformVerifyCorpus(response, p, *corpusID)
+	if e != nil {
+		return e
+	}
+	current, e := platformLoadSite(*config, *site, version)
+	if e != nil {
+		return e
+	}
+
+	rule, e := platformCompile(p)
+	if e != nil {
+		return e
+	}
+	results, cases, note, e := platformReplay(current.Rules, current.Directives, rule, current.Host, corpus.Fixtures)
+	if e != nil {
+		return e
+	}
+	nonce := make([]byte, 16)
+	if _, e = rand.Read(nonce); e != nil {
+		return e
+	}
+	report := &platformReport{Schema: platformHarness, Site: *site, ExportSHA: p.ExportSHA, SignatureID: p.SignatureID, Version: p.SignatureVersion,
+		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.RulesSHA, EngineConfig: current.ConfigSHA,
+		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
+		Results: results, Cases: cases, Note: note, RunID: "waf-" + hex.EncodeToString(nonce)}
+	var submitErr error
+	if *submit {
+		submitErr = platformSubmit(client, p, corpus, report, *instance, *environment, time.Now())
+		report.Submitted = submitErr == nil
+	}
+	out := json.NewEncoder(os.Stdout)
+	out.SetEscapeHTML(false)
+	out.SetIndent("", "  ")
+	if e = out.Encode(report); e != nil {
+		return e
+	}
+	return submitErr
+}

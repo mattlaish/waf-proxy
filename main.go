@@ -2767,6 +2767,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "platform-content" {
+		if err := runPlatformContent(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "PLATFORM_CONTENT_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	var (
 		packageCapability         = flag.Bool("package-lifecycle-capability", false, "read-only managed package compatibility capability")
 		packageRuleDependencies   = flag.String("verify-package-rule-dependencies-dir", "", "read-only captured rule dependency closure; no activation")
