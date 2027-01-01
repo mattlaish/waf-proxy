@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -117,12 +119,13 @@ type platformForge struct {
 	observe   map[string]any
 	expires   any
 	engine    string
+	version   int
 	editFinal func(map[string]any)
 	fixtures  []map[string]any
 }
 
 func newPlatformForge() *platformForge {
-	return &platformForge{key: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), sigID: "SIG-1", engine: "3.8.1",
+	return &platformForge{key: ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32)), sigID: "SIG-1", engine: "3.8.1", version: 2,
 		rule:    `{"if":{"case_sensitive":false,"field":"request.uri","method":"GET","operator":"contains","value":"/A.action"},"then":{"mode":"LOG_ONLY","tag":"SIG-1"}}`,
 		observe: map[string]any{"protocol": "HTTP", "method": "get", "uri_contains": "/A.action"},
 		fixtures: []map[string]any{
@@ -148,15 +151,15 @@ func (f *platformForge) export(t *testing.T) (map[string]any, string) {
 	t.Helper()
 	canonical := platformText(map[string]any{"signature_id": f.sigID, "observable": f.observe})
 	export := map[string]any{"schema": platformExportSchema,
-		"signature":      map[string]any{"signature_id": f.sigID, "signature_version": 2, "canonical_json": canonical, "canonical_signature_hash": reviewHash([]byte(canonical)), "signing": f.signing(canonical)},
+		"signature":      map[string]any{"signature_id": f.sigID, "signature_version": f.version, "canonical_json": canonical, "canonical_signature_hash": reviewHash([]byte(canonical)), "signing": f.signing(canonical)},
 		"translation":    map[string]any{"translation_id": "TR-1", "product_instance_id": "waf-1", "target_format": "GENERIC_WAF", "translated_rule": f.rule, "translated_rule_hash": reviewHash([]byte(f.rule))},
 		"truth_boundary": map[string]any{"export_purpose": "ENGINE_VALIDATION"}}
 	sha := reviewHash([]byte(platformText(export)))
 	export["truth_boundary"].(map[string]any)["export_manifest"] = map[string]any{"schema": platformManifestSchema, "canonicalization": "c", "hash_algorithm": "SHA-256", "export_sha256": sha}
 	env := platformText(map[string]any{"schema": platformEnvelopeSchema, "audience": map[string]any{"product_instance_id": "waf-1"}, "export_schema": platformExportSchema, "export_sha256": sha,
-		"signature_id": f.sigID, "signature_version": 2, "translation_id": "TR-1", "target_engine": "coraza", "target_engine_version": f.engine,
+		"signature_id": f.sigID, "signature_version": f.version, "translation_id": "TR-1", "target_engine": "coraza", "target_engine_version": f.engine,
 		"export_purpose": "ENGINE_VALIDATION", "release_authorization": false, "expires_at": f.expires})
-	out := map[string]any{"export_sha256": sha, "signature_id": f.sigID, "signature_version": 2, "translation_id": "TR-1", "product_instance_id": "waf-1",
+	out := map[string]any{"export_sha256": sha, "signature_id": f.sigID, "signature_version": f.version, "translation_id": "TR-1", "product_instance_id": "waf-1",
 		"target_engine": "coraza", "target_engine_version": f.engine, "lifecycle": map[string]any{"state": "PUBLISHED"}, "export": export,
 		"envelope": map[string]any{"schema": platformEnvelopeSchema, "canonicalization": "c", "canonical_json": env, "envelope_hash": reviewHash([]byte(env)), "signing": f.signing(env)}}
 	if f.editFinal != nil {
@@ -171,8 +174,8 @@ func (f *platformForge) corpora(sha string) map[string]any {
 		list = append(list, map[string]any{"fixture_id": id, "fixture_type": x["t"], "expected_result": x["e"], "fixture_hash": sum, "fixture": x["f"]})
 		binding = append(binding, map[string]any{"fixture_id": id, "fixture_type": x["t"], "expected_result": x["e"], "fixture_hash": sum})
 	}
-	return map[string]any{"export_sha256": sha, "signature_id": f.sigID, "signature_version": 2, "corpora": []any{
-		map[string]any{"corpus_id": "TC-1", "signature_id": f.sigID, "signature_version": 2, "corpus_hash": reviewHash([]byte(platformText(binding))), "fixtures": list}}}
+	return map[string]any{"export_sha256": sha, "signature_id": f.sigID, "signature_version": f.version, "corpora": []any{
+		map[string]any{"corpus_id": "TC-1", "signature_id": f.sigID, "signature_version": f.version, "corpus_hash": reviewHash([]byte(platformText(binding))), "fixtures": list}}}
 }
 func (f *platformForge) verify(t *testing.T, pin string) (*platformPackage, error) {
 	t.Helper()
@@ -499,5 +502,274 @@ func TestPlatformContentCommand(t *testing.T) {
 	c.base = redirect.URL
 	if _, e = c.call("GET", "/", nil, ""); e == nil {
 		t.Error("redirect followed")
+	}
+}
+
+// platformStub serves one forged package the way the platform does.
+func platformStub(t *testing.T, f *platformForge) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var out any
+		pkg, sha := f.export(t)
+		if out = pkg; strings.HasSuffix(r.URL.Path, "/corpora") {
+			out = f.corpora(sha)
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// platformNode is a real standalone WAF: config on disk, included rules, a
+// monitored backend, and the shipping admin routes with a durable journal.
+func platformNode(t *testing.T, cfgPath string) *haTwoNode {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	cfg, e := loadConfig(cfgPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	n := newNotifierBase(log)
+	srv := &server{log: log, configPath: cfgPath, notify: n, ha: newHAEngine(log, n), metrics: newMetrics(), access: newAccessRing(32),
+		matches: newMatchRing(32), syslog: newSyslogEngine(log), ai: &aiEngine{}, adminTLS: true}
+	if e = srv.apply(cfg); e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { srv.rt.Load().close() })
+	if e = saveConfig(cfgPath, srv.rt.Load().cfg); e != nil {
+		t.Fatal(e)
+	}
+	a := &adminServer{srv: srv, token: strings.Repeat("z", 40), sessions: newSessionStore(), loginLimiter: newLoginAttemptLimiter(), audit: newAuditLog(), log: log}
+	if e = a.audit.configurePersistenceWithExpansion(filepath.Join(t.TempDir(), "admin-audit.jsonl"), nil, ""); e != nil {
+		t.Fatal(e)
+	}
+	return &haTwoNode{a: a, cfgPath: cfgPath, dir: filepath.Dir(cfgPath)}
+}
+
+func platformNodeConfig(t *testing.T, rules map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for name, text := range rules {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(text), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	backend := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(backend.Close)
+	hash, e := hashPassword("TwoNodePass#2026")
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg := defaultConfig()
+	cfg.EngineMode = "On"
+	cfg.Sites[0].Name, cfg.Sites[0].EngineMode, cfg.Sites[0].Listen, cfg.Sites[0].AIMode = "s", "On", "10.0.2.10:8443", "off"
+	cfg.Nodes[0].Host = "127.0.0.1"
+	cfg.Pools[0].Members[0].Port = backend.Listener.Addr().(*net.TCPAddr).Port
+	cfg.Pools[0].Monitor.Type = "tcp"
+	cfg.Policies[0].RulesPath = filepath.Join(dir, "main.conf")
+	cfg.Users = []UserConfig{{AccountID: "acct_0000000000000000000000000000b002", Username: "adele", PasswordHash: hash, Role: roleAdmin}}
+	path := filepath.Join(dir, "config.json")
+	if e = saveConfig(path, cfg); e != nil {
+		t.Fatal(e)
+	}
+	return path
+}
+
+func platformRun(t *testing.T, f *platformForge, cfgPath, base string, extra ...string) (platformReport, error) {
+	t.Helper()
+	t.Setenv(platformTokenEnv, "token")
+	_, sha := f.export(t)
+	r, w, _ := os.Pipe()
+	old := os.Stdout
+	os.Stdout = w
+	done := make(chan []byte)
+	go func() { b, _ := io.ReadAll(r); done <- b }()
+	e := runPlatformContent(append([]string{"-config", cfgPath, "-site", "s", "-platform", base, "-tenant", "t1", "-instance", "waf-1", "-signer", f.pin(), "-export", sha}, extra...))
+	os.Stdout = old
+	_ = w.Close()
+	var report platformReport
+	_ = json.Unmarshal(<-done, &report)
+	return report, e
+}
+
+// platformImport does what the Policy Review screen does with the two files.
+func platformImport(t *testing.T, n *haTwoNode, got *platformPrepared) *siteRuleVersion {
+	t.Helper()
+	rules, e := os.ReadFile(filepath.Join(got.Directory, got.RulesFile))
+	if e != nil {
+		t.Fatal(e)
+	}
+	report, e := os.ReadFile(filepath.Join(got.Directory, got.ReportFile))
+	if e != nil {
+		t.Fatal(e)
+	}
+	rt := n.a.srv.rt.Load()
+	return &siteRuleVersion{Current: ruleSnapshot{got.RulesSHA, string(rules)}, Previous: rt.ruleSnapshots["s"], ContextSHA: ruleContext(rt.cfg, rt.cfg.Sites[0]), ReportSHA: got.ReportSHA, Report: string(report), Action: "update"}
+}
+
+func TestPlatformContentPrepareReviewApplyRestartRollback(t *testing.T) {
+	version, e := platformEngineVersion()
+	if e != nil {
+		t.Fatal(e)
+	}
+	f := newPlatformForge()
+	f.engine = version
+	srv := platformStub(t, f)
+	cfgPath := platformNodeConfig(t, map[string]string{"main.conf": "SecRequestBodyAccess On\nInclude extra.conf", "extra.conf": "SecAction \"id:5,phase:1,pass,nolog\"\nSecRule ARGS \"@contains evil\" \"id:6,phase:2,deny,status:403,log\"\n"})
+	n := platformNode(t, cfgPath)
+	original := n.a.srv.rt.Load().ruleSnapshots["s"]
+	before, _ := os.ReadFile(cfgPath)
+	out := func(name string) string { return filepath.Join(t.TempDir(), name) }
+
+	rep, e := platformRun(t, f, cfgPath, srv.URL, "-prepare", out("a"))
+	if e != nil || rep.Prepared == nil || rep.Prepared.ChangedByRule != 1 || rep.Installed != 0 || rep.LiveChanged {
+		t.Fatalf("%v %+v", e, rep)
+	}
+	first := rep.Prepared
+	for _, name := range []string{first.RulesFile, first.ReportFile} {
+		if st, e := os.Stat(filepath.Join(first.Directory, name)); e != nil || st.Mode().Perm() != 0600 {
+			t.Fatal(e, st)
+		}
+	}
+	if after, _ := os.ReadFile(cfgPath); !bytes.Equal(before, after) || n.a.srv.rt.Load().ruleSnapshots["s"] != original {
+		t.Fatal("prepare changed the WAF")
+	}
+	// A second person repeating the command gets the same rules hash.
+	if again, e := platformRun(t, f, cfgPath, srv.URL, "-prepare", out("b")); e != nil || again.Prepared.RulesSHA != first.RulesSHA {
+		t.Fatal(e, "rules are not reproducible")
+	}
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) { p.Sites[0].RuleVersion = platformImport(t, n, first) })
+	v2 := n.a.srv.rt.Load().ruleSnapshots["s"]
+	if v2.SHA != first.RulesSHA {
+		t.Fatal("approved rules are not running")
+	}
+	b, _ := rulebundle.Decode(v2.Text)
+	o, _ := rulebundle.Decode(original.Text)
+	if !strings.HasPrefix(string(b.Files[b.Entry]), string(o.Files[o.Entry])) || strings.Count(string(b.Files[b.Entry]), "id:") != 1 {
+		t.Fatal("site rules were altered")
+	}
+
+	// Installed: it can be checked again, but there is nothing to prepare.
+	rep, e = platformRun(t, f, cfgPath, srv.URL)
+	if e != nil || rep.Installed != 2 || rep.Results["COMPILE"] != platformPass || rep.Results["POSITIVE_REPLAY"] != platformPass {
+		t.Fatalf("%v %+v", e, rep)
+	}
+	if _, e = platformRun(t, f, cfgPath, srv.URL, "-prepare", out("c")); e == nil || !strings.Contains(e.Error(), "already has exactly") {
+		t.Fatal(e)
+	}
+
+	// A new version replaces the old rule instead of adding a second one.
+	f.version = 3
+	f.rule = strings.Replace(f.rule, "/A.action", "/B.action", 1)
+	f.observe["uri_contains"] = "/B.action"
+	f.fixtures[0]["f"] = map[string]any{"method": "GET", "path": "/b.action"}
+	f.fixtures = append(f.fixtures, map[string]any{"t": "NEGATIVE", "e": "NO_MATCH", "f": map[string]any{"method": "GET", "path": "/a.action"}})
+	rep, e = platformRun(t, f, cfgPath, srv.URL, "-prepare", out("d"))
+	if e != nil || rep.Installed != 2 || rep.Prepared.ChangedByRule != 2 || rep.Prepared.PreviousSHA != v2.SHA {
+		t.Fatalf("%v %+v", e, rep)
+	}
+	second := platformImport(t, n, rep.Prepared)
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) { p.Sites[0].RuleVersion = second })
+	text := n.a.srv.rt.Load().ruleSnapshots["s"].Text
+	b, _ = rulebundle.Decode(text)
+	if entry := string(b.Files[b.Entry]); strings.Count(entry, "id:87") != 1 || !strings.Contains(entry, "rev:3") || strings.Contains(entry, "a.action") {
+		t.Fatal(entry)
+	}
+	// The same files cannot be used again once the site has moved on.
+	next, _ := cloneConfig(n.a.srv.rt.Load().cfg)
+	next.Sites[0].RuleVersion = platformImport(t, n, first)
+	if reviewRuleChanges(n.a.srv.rt.Load(), next) == nil {
+		t.Fatal("outdated files accepted")
+	}
+
+	// Restart from disk, then roll back with the existing action.
+	n = platformNode(t, cfgPath)
+	if n.a.srv.rt.Load().ruleSnapshots["s"].Text != text {
+		t.Fatal("approved rules lost on restart")
+	}
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) {
+		prior := *p.Sites[0].RuleVersion
+		prior.Current, prior.Previous, prior.Action = prior.Previous, prior.Current, "rollback"
+		p.Sites[0].RuleVersion = &prior
+	})
+	if n.a.srv.rt.Load().ruleSnapshots["s"] != v2 {
+		t.Fatal("rollback did not restore the previous rules")
+	}
+	f.version = 1
+	if _, e = platformRun(t, f, cfgPath, srv.URL, "-prepare", out("e")); e == nil || !strings.Contains(e.Error(), "already has version 2") {
+		t.Fatal(e)
+	}
+}
+
+func TestPlatformContentPrepareRefusals(t *testing.T) {
+	version, _ := platformEngineVersion()
+	f := newPlatformForge()
+	f.engine = version
+	srv := platformStub(t, f)
+	extra := "SecRule ARGS \"@contains evil\" \"id:6,phase:2,deny,status:403,log\"\n"
+	cfg := platformNodeConfig(t, map[string]string{"main.conf": "Include extra.conf\n", "extra.conf": extra})
+	refuse := func(name, cfg, dir, want string) {
+		t.Helper()
+		rep, e := platformRun(t, f, cfg, srv.URL, "-prepare", dir)
+		if e == nil || !strings.Contains(e.Error(), want) || rep.Prepared != nil {
+			t.Errorf("%s: %v %+v", name, e, rep.Prepared)
+		}
+	}
+	taken := t.TempDir()
+	keep := filepath.Join(taken, "rules.bundle")
+	if e := os.WriteFile(keep, []byte("mine"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	refuse("existing folder", cfg, taken, "new folder")
+	if b, _ := os.ReadFile(keep); string(b) != "mine" {
+		t.Fatal("existing file changed")
+	}
+	dir := filepath.Join(t.TempDir(), "x")
+	refuse("simple rules", platformNodeConfig(t, map[string]string{"main.conf": platformTestRules}), dir, "simple rule format")
+	good := f.fixtures
+	f.fixtures = append(append([]map[string]any{}, good...), map[string]any{"t": "EVASION", "e": "MATCH", "f": map[string]any{"method": "GET", "path": "/other"}})
+	refuse("failed evasion", cfg, dir, "is FAIL")
+	f.fixtures[2] = map[string]any{"t": "EDGE", "e": "MATCH", "f": map[string]any{"method": "GET", "path": "/a.action", "header": "x"}}
+	refuse("untestable edge case", cfg, dir, "is UNSUPPORTED")
+	f.fixtures = good
+	// Whatever the rule text says, a changed blocking decision is never prepared.
+	site, e := platformLoadSite(cfg, "s", version)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := &platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Literal: "/a"}}
+	blocking := strings.Replace(platformCompile(p), ",pass,", ",deny,", 1)
+	corpus := &platformCorpus{SHA: strings.Repeat("a", 64), Fixtures: platformCases([3]string{"POSITIVE", "MATCH", "GET /a"})}
+	if _, e = platformPrepare(dir, p, site, site.Snapshot.Text, 0, blocking, corpus, map[string]string{"COMPILE": platformPass}, []platformCase{{Result: platformPass}}); e == nil || !strings.Contains(e.Error(), "blocking decision") {
+		t.Errorf("blocking rule: %v", e)
+	}
+	if _, e := os.Stat(dir); !os.IsNotExist(e) {
+		t.Fatal("a refused run left files behind")
+	}
+
+	// Blocks left by an earlier version are recognised only when untouched.
+	snap := captureEffectiveRules(filepath.Join(filepath.Dir(cfg), "main.conf"))
+	rule := platformCompile(&platformPackage{SignatureID: "SIG-1", SignatureVersion: 4, Rule: platformRule{Method: "GET", Literal: "/a"}})
+	id := platformRuleID(rule)
+	with, e := platformAddBlock(snap.Text, rule)
+	if e != nil || snap.SHA != site.Snapshot.SHA {
+		t.Fatal(e)
+	}
+	if clean, v, e := platformOwnBlock(with, "SIG-1", id); e != nil || v != 4 || clean != snap.Text {
+		t.Fatal(v, e, "rules not restored exactly")
+	}
+	if _, _, e = platformOwnBlock(with, "SIG-2", id); e == nil {
+		t.Error("another signature's block replaced")
+	}
+	for name, edit := range map[string][2]string{"blocking": {",pass,", ",deny,"}, "extra rule": {"# platform-content end", "SecAction \"id:9,phase:1,pass,nolog\"\n# platform-content end"}, "no end": {"# platform-content end", "# removed"}} {
+		b, _ := rulebundle.Decode(with)
+		b.Files[b.Entry] = []byte(strings.Replace(string(b.Files[b.Entry]), edit[0], edit[1], 1))
+		text, e := rulebundle.Encode(b)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if _, _, e = platformOwnBlock(text, "SIG-1", id); e == nil {
+			t.Errorf("%s accepted", name)
+		}
 	}
 }

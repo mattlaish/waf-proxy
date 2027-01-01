@@ -2,7 +2,9 @@ package main
 
 // platform-content: validate one reviewed detection package from the Signature
 // Platform against one site's current rules, in this WAF's own engine.
-// On-demand only. It never changes configuration, rules or live traffic.
+// On-demand only. It never changes configuration, rules or live traffic. With
+// -prepare it writes the two files the Policy Review screen imports; only that
+// screen can submit or apply them.
 
 import (
 	"bufio"
@@ -564,9 +566,52 @@ func platformRuleID(rule string) int {
 	return n
 }
 
+// platformOwnBlock finds the block an earlier approved version of this signature
+// left at the end of the site's entry file, and returns the rules without it.
+// Joining the returned rules and the same block restores the exact bytes.
+func platformOwnBlock(rules, signatureID string, id int) (clean string, version int64, err error) {
+	if !rulebundle.Is(rules) {
+		return rules, 0, nil
+	}
+	b, e := rulebundle.Decode(rules)
+	if e != nil {
+		return "", 0, e
+	}
+	begin, end := platformMarkers(id)
+	text := string(b.Files[b.Entry])
+	if !strings.Contains(text, strings.TrimSpace(begin)) && !strings.Contains(text, strings.TrimSpace(end)) {
+		return rules, 0, nil
+	}
+	before, rest, hasBegin := strings.Cut(text, begin)
+	rule, after, hasEnd := strings.Cut(rest, end)
+	own := regexp.MustCompile(`^SecRule [^\n]* "id:` + strconv.Itoa(id) + `,rev:([1-9][0-9]{0,9}),phase:1,pass,msg:'` + regexp.QuoteMeta(signatureID) + `',log[^\n]*\n(?:    SecRule [^\n]*\n)?$`).FindStringSubmatch(rule)
+	if !hasBegin || !hasEnd || own == nil || strings.Contains(before+after, strings.TrimSpace(begin)) || strings.Contains(before+after, strings.TrimSpace(end)) {
+		return "", 0, errors.New("an earlier platform rule in this site's rules was edited by hand")
+	}
+	if version, e = strconv.ParseInt(own[1], 10, 64); e != nil {
+		return "", 0, e
+	}
+	b.Files[b.Entry] = []byte(before + after)
+	clean, e = rulebundle.Encode(b)
+	return clean, version, e
+}
+func platformMarkers(id int) (begin, end string) {
+	return fmt.Sprintf("\n# platform-content begin %d\n", id), fmt.Sprintf("# platform-content end %d\n", id)
+}
+func platformAddBlock(clean, rule string) (string, error) {
+	b, e := rulebundle.Decode(clean)
+	if e != nil {
+		return "", e
+	}
+	begin, end := platformMarkers(platformRuleID(rule))
+	b.Files[b.Entry] = []byte(string(b.Files[b.Entry]) + begin + rule + end)
+	return rulebundle.Encode(b)
+}
+
 // platformEngine is one in-memory engine built like buildWAF, without its
 // dashboards, alerts or logs.
 type platformEngine struct {
+	waf     coraza.WAF
 	handler http.Handler
 	passed  bool
 	seen    map[int]bool
@@ -596,6 +641,7 @@ func platformBuild(rules, candidate, directives string) (*platformEngine, error)
 	if e != nil {
 		return nil, e
 	}
+	en.waf = waf
 	en.handler = txhttp.WrapHandler(waf, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { en.passed = true }))
 	return en, nil
 }
@@ -610,6 +656,65 @@ func (en *platformEngine) send(wire, host string) (passed bool, seen map[int]boo
 	en.passed, en.seen = false, map[int]bool{}
 	en.handler.ServeHTTP(httptest.NewRecorder(), r)
 	return en.passed, en.seen, nil
+}
+
+// observe records every rule a request matches and where it is stopped, in the
+// form the Policy Review replay report requires. The response is an empty 200.
+func (en *platformEngine) observe(wire, host string) (ruleReplayObservation, error) {
+	out := ruleReplayObservation{IDs: []int{}}
+	r, e := http.ReadRequest(bufio.NewReader(strings.NewReader(wire)))
+	if e != nil {
+		return out, errors.New("not a valid HTTP request")
+	}
+	en.seen = map[int]bool{}
+	tx := en.waf.NewTransaction()
+	defer tx.Close()
+	tx.ProcessConnection("192.0.2.1", 40000, "", 0)
+	tx.ProcessURI(r.URL.String(), r.Method, r.Proto)
+	names := make([]string, 0, len(r.Header))
+	for name := range r.Header {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, v := range r.Header[name] {
+			tx.AddRequestHeader(name, v)
+		}
+	}
+	tx.AddRequestHeader("Host", host)
+	tx.SetServerName(host)
+	for _, step := range []struct {
+		phase string
+		run   func() (*types.Interruption, error)
+	}{
+		{"request_headers", func() (*types.Interruption, error) { return tx.ProcessRequestHeaders(), nil }},
+		{"request_body", tx.ProcessRequestBody},
+		{"response_headers", func() (*types.Interruption, error) {
+			tx.AddResponseHeader("Content-Type", "text/plain")
+			tx.AddResponseHeader("Content-Length", "0")
+			return tx.ProcessResponseHeaders(http.StatusOK, "HTTP/1.1"), nil
+		}},
+		{"response_body", tx.ProcessResponseBody},
+	} {
+		stopped, err := step.run()
+		if err != nil {
+			return out, errors.New("replay could not be completed")
+		}
+		if stopped != nil {
+			out.Interrupted, out.Phase = true, step.phase
+			break
+		}
+	}
+	tx.ProcessLogging()
+	seen := map[int]bool{}
+	for _, m := range tx.MatchedRules() {
+		if id := m.Rule().ID(); !seen[id] {
+			seen[id] = true
+			out.IDs = append(out.IDs, id)
+		}
+	}
+	sort.Ints(out.IDs)
+	return out, nil
 }
 
 // platformWire builds the request a test case describes, or says why it cannot.
@@ -716,7 +821,130 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 }
 
 type platformSite struct {
-	Rules, Directives, Host, ConfigSHA, RulesSHA string
+	Snapshot                                 ruleSnapshot
+	Directives, Host, ConfigSHA, ReviewedFor string
+}
+
+type platformPrepared struct {
+	Directory     string `json:"directory"`
+	RulesFile     string `json:"rules_file"`
+	RulesSHA      string `json:"rules_sha256"`
+	ReportFile    string `json:"report_file"`
+	ReportSHA     string `json:"report_sha256"`
+	PreviousSHA   string `json:"previous_rules_sha256"`
+	ChangedByRule int    `json:"requests_newly_logged_or_no_longer_logged"`
+}
+
+// platformPrepare writes the site's rules with the new rule added, plus the
+// comparison report, for a person to import in Policy Review. It writes nothing
+// unless every test passed and the only difference is this one log-only rule.
+func platformPrepare(dir string, p *platformPackage, site *platformSite, clean string, installed int64, rule string, corpus *platformCorpus, results map[string]string, cases []platformCase) (*platformPrepared, error) {
+	if !rulebundle.Is(site.Snapshot.Text) {
+		return nil, errors.New("this site uses the simple rule format, which cannot hold platform rules; only rule sets with included files can be prepared")
+	}
+	if installed > p.SignatureVersion {
+		return nil, fmt.Errorf("the site already has version %d of this signature", installed)
+	}
+	if results["COMPILE"] != platformPass || len(cases) != len(corpus.Fixtures) || len(cases) == 0 {
+		return nil, errors.New("the new rule did not pass its checks")
+	}
+	for _, c := range cases {
+		if c.Result != platformPass {
+			return nil, fmt.Errorf("test %q is %s; every test must pass", c.FixtureID, c.Result)
+		}
+	}
+	text, e := platformAddBlock(clean, rule)
+	if e != nil {
+		return nil, fmt.Errorf("the rule cannot be added to this rule set: %w", e)
+	}
+	next := ruleSnapshot{SHA: reviewHash([]byte(text)), Text: text}
+	if next == site.Snapshot {
+		return nil, errors.New("the site already has exactly this rule")
+	}
+	before, e := platformBuild(site.Snapshot.Text, "", site.Directives)
+	if e != nil {
+		return nil, errors.New("the site's current rules do not compile")
+	}
+	after, e := platformBuild(text, "", site.Directives)
+	if e != nil {
+		return nil, errors.New("the combined rules do not compile")
+	}
+	id := platformRuleID(rule)
+	rep := ruleReplayEvidence{Schema: "waf-e012-effective-replay-v2", Status: "COMPARED_NOT_APPROVED", Baseline: site.Snapshot.SHA, Candidate: next.SHA, Corpus: corpus.SHA,
+		Generated: time.Now().UTC().Format(time.RFC3339Nano), PolicySHA: reviewHash([]byte(site.Directives)), Samples: len(corpus.Fixtures), Details: []ruleReplayDelta{}}
+	for i, f := range corpus.Fixtures {
+		wire, why := platformWire(f.Request, site.Host)
+		if why != "" {
+			return nil, errors.New(why)
+		}
+		d := ruleReplayDelta{Sample: i + 1}
+		if d.Baseline, e = before.observe(wire, site.Host); e == nil {
+			d.Candidate, e = after.observe(wire, site.Host)
+		}
+		if e != nil {
+			return nil, e
+		}
+		if d.Baseline.Interrupted != d.Candidate.Interrupted || d.Baseline.Phase != d.Candidate.Phase {
+			return nil, errors.New("adding the rule changed a blocking decision; nothing was written")
+		}
+		d.Added, d.Removed = replayDifference(d.Baseline.IDs, d.Candidate.IDs), replayDifference(d.Candidate.IDs, d.Baseline.IDs)
+		for _, changed := range append(append([]int{}, d.Added...), d.Removed...) {
+			if changed != id {
+				return nil, fmt.Errorf("adding the rule also changed rule %d; nothing was written", changed)
+			}
+		}
+		if len(d.Added)+len(d.Removed) > 0 {
+			rep.Changed++
+		}
+		rep.Details = append(rep.Details, d)
+	}
+	raw, e := json.MarshalIndent(rep, "", "  ")
+	if e != nil {
+		return nil, e
+	}
+	raw = append(raw, '\n')
+	// The same checks Policy Review makes, so a file it would refuse is never written.
+	if !validRuleVersion(&siteRuleVersion{Current: next, Previous: site.Snapshot, ContextSHA: site.ReviewedFor, ReportSHA: reviewHash(raw), Report: string(raw), Action: "update"}) {
+		return nil, errors.New("Policy Review would not accept this change")
+	}
+	out := &platformPrepared{Directory: dir, RulesFile: "rules.bundle", RulesSHA: next.SHA, ReportFile: "replay-report.json", ReportSHA: reviewHash(raw), PreviousSHA: site.Snapshot.SHA, ChangedByRule: rep.Changed}
+	return out, platformWriteNew(dir, map[string][]byte{out.RulesFile: []byte(text), out.ReportFile: raw})
+}
+
+// platformWriteNew creates a new private folder, so nothing can be overwritten,
+// and removes only what it created if a write fails.
+func platformWriteNew(dir string, files map[string][]byte) (err error) {
+	if e := os.Mkdir(dir, 0700); e != nil {
+		return fmt.Errorf("-prepare needs a new folder inside an existing one: %w", e)
+	}
+	var made []string
+	defer func() {
+		if err != nil {
+			for _, name := range made {
+				_ = os.Remove(name)
+			}
+			_ = os.Remove(dir)
+		}
+	}()
+	for name, b := range files {
+		path := filepath.Join(dir, name)
+		f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return errors.New("prepared file could not be created")
+		}
+		made = append(made, path)
+		_, e = f.Write(b)
+		if e == nil {
+			e = f.Sync()
+		}
+		if ce := f.Close(); e == nil {
+			e = ce
+		}
+		if e != nil {
+			return errors.New("prepared file could not be written")
+		}
+	}
+	return nil
 }
 
 // platformLoadSite reads the site's current rules exactly as the WAF would pin
@@ -778,7 +1006,7 @@ func platformLoadSite(configPath, name, engineVersion string) (*platformSite, er
 		}
 	}
 	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, snap.SHA})
-	return &platformSite{Rules: snap.Text, Directives: directives, Host: host, ConfigSHA: reviewHash(id), RulesSHA: snap.SHA}, nil
+	return &platformSite{Snapshot: *snap, Directives: directives, Host: host, ConfigSHA: reviewHash(id), ReviewedFor: context}, nil
 }
 
 // platformEngineVersion reports the engine linked into this binary, not a claim.
@@ -902,6 +1130,8 @@ type platformReport struct {
 	RunID          string            `json:"validation_run_id"`
 	Submitted      bool              `json:"submitted"`
 	LiveChanged    bool              `json:"live_traffic_changed"`
+	Installed      int64             `json:"installed_version,omitempty"`
+	Prepared       *platformPrepared `json:"prepared,omitempty"`
 }
 
 // platformSubmit sends the labelled complete run first. The older per-test
@@ -959,6 +1189,7 @@ func runPlatformContent(args []string) error {
 		evidence    = fs.String("evidence", "lab", "lab, or product (installed WAF only)")
 		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
 		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
+		prepare     = fs.String("prepare", "", "new folder for the two files to import in Policy Review")
 	)
 	if e := fs.Parse(args); e != nil {
 		return e
@@ -1030,7 +1261,12 @@ func runPlatformContent(args []string) error {
 	}
 
 	rule := platformCompile(p)
-	results, cases, note, e := platformReplay(current.Rules, current.Directives, rule, current.Host, corpus.Fixtures)
+	// An approved earlier version of this rule is replaced, not added twice.
+	clean, installed, e := platformOwnBlock(current.Snapshot.Text, p.SignatureID, platformRuleID(rule))
+	if e != nil {
+		return e
+	}
+	results, cases, note, e := platformReplay(clean, current.Directives, rule, current.Host, corpus.Fixtures)
 	if e != nil {
 		return e
 	}
@@ -1039,13 +1275,19 @@ func runPlatformContent(args []string) error {
 		return e
 	}
 	report := &platformReport{Schema: platformHarness, Site: *site, ExportSHA: p.ExportSHA, SignatureID: p.SignatureID, Version: p.SignatureVersion,
-		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.RulesSHA, EngineConfig: current.ConfigSHA,
+		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.Snapshot.SHA, EngineConfig: current.ConfigSHA,
 		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
-		Results: results, Cases: cases, Note: note, RunID: "waf-" + hex.EncodeToString(nonce)}
-	var submitErr error
+		Results: results, Cases: cases, Note: note, Installed: installed, RunID: "waf-" + hex.EncodeToString(nonce)}
+	var failed error
 	if *submit {
-		submitErr = platformSubmit(client, p, corpus, report, *instance, *environment, time.Now())
-		report.Submitted = submitErr == nil
+		failed = platformSubmit(client, p, corpus, report, *instance, *environment, time.Now())
+		report.Submitted = failed == nil
+	}
+	if *prepare != "" && failed == nil {
+		if report.Prepared, failed = platformPrepare(*prepare, p, current, clean, installed, rule, corpus, results, cases); failed != nil {
+			report.Prepared = nil
+			failed = fmt.Errorf("nothing was prepared: %w", failed)
+		}
 	}
 	out := json.NewEncoder(os.Stdout)
 	out.SetEscapeHTML(false)
@@ -1053,5 +1295,5 @@ func runPlatformContent(args []string) error {
 	if e = out.Encode(report); e != nil {
 		return e
 	}
-	return submitErr
+	return failed
 }
