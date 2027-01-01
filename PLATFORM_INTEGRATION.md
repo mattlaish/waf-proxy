@@ -81,9 +81,9 @@ command ran; it is not proof against someone who controls the host.
   CSRF, upload and WebSocket handling, and response rules.
 - Test requests with headers, a body or other conditions are `UNSUPPORTED`.
 - The site's rules must be capturable by `internal/rulebundle`, as for reviewed
-  rule versions. The stock `crs-setup.conf` contains `SecCollectionTimeout`,
-  which that capture does not accept, so a site using the stock file is refused.
-  Coraza 3.8.1 ignores the directive.
+  rule versions. Checked with the CRS 4.7.0 layout from `INSTALL.md`. A full
+  CRS 3.3.x rule set is refused because it contains external lookup rules
+  (`@rbl`, `@geoLookup`). A refusal prints the reason.
 
 ## Not built yet
 
