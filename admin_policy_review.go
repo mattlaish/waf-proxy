@@ -374,6 +374,19 @@ func reviewAuditDetail(p policyReview) string {
 func (a *adminServer) reviewAudit(id identity, action string, p policyReview) bool {
 	return a.audit != nil && a.audit.add(policyReviewActor(id), "policy_review."+action, reviewAuditDetail(p))
 }
+
+// policyReviewRuleBases is each site's running rule snapshot as Policy Review
+// shows it (also read back by platform-readback).
+func policyReviewRuleBases(rt *runtimeState) map[string]any {
+	ruleBases := map[string]any{}
+	for _, site := range rt.cfg.Sites {
+		if snap, ok := rt.ruleSnapshots[site.Name]; ok {
+			ruleBases[site.Name] = map[string]any{"snapshot": snap, "context_sha256": ruleContext(rt.cfg, site), "effective_directives": ruleEffectiveDirectives(rt.cfg, site), "effective_directives_sha256": reviewHash([]byte(ruleEffectiveDirectives(rt.cfg, site)))}
+		}
+	}
+	return ruleBases
+}
+
 func (a *adminServer) handlePolicyReview(w http.ResponseWriter, r *http.Request) {
 	oidcHeaders(w)
 	s := a.srv
@@ -406,12 +419,7 @@ func (a *adminServer) handlePolicyReview(w http.ResponseWriter, r *http.Request)
 			status[site.Name] = state
 		}
 	}
-	ruleBases := map[string]any{}
-	for _, site := range rt.cfg.Sites {
-		if snap, ok := rt.ruleSnapshots[site.Name]; ok {
-			ruleBases[site.Name] = map[string]any{"snapshot": snap, "context_sha256": ruleContext(rt.cfg, site), "effective_directives": ruleEffectiveDirectives(rt.cfg, site), "effective_directives_sha256": reviewHash([]byte(ruleEffectiveDirectives(rt.cfg, site)))}
-		}
-	}
+	ruleBases := policyReviewRuleBases(rt)
 	siteLifecycleAdmitted := a.policyReviewIdentity(r, roleAdmin) && !rt.cfg.HA.Enabled && nativeLifecycleAllowed(rt.cfg) && rt.cfg.reviewExceptionRuntimeAllowed() && validateSiteLifecycleState(rt.cfg) == nil
 	for _, site := range rt.cfg.Sites {
 		if site.TemporaryException != nil {

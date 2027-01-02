@@ -48,9 +48,11 @@ type platformReviewHandoff struct {
 	ContextSHA    string            `json:"context_sha256"`
 	Files         map[string]string `json:"files_sha256"`
 	CorpusSamples int               `json:"corpus_samples"`
-	Skipped       []string          `json:"corpus_skipped,omitempty"`
-	Compare       string            `json:"compare_command"`
-	Next          []string          `json:"next_steps"`
+	// Expected: MATCH or NO_MATCH per corpus sample name, for the readback.
+	Expected map[string]string `json:"expected_results"`
+	Skipped  []string          `json:"corpus_skipped,omitempty"`
+	Compare  string            `json:"compare_command"`
+	Next     []string          `json:"next_steps"`
 }
 
 // platformReviewReady: only a change whose replay fully passed is handed on.
@@ -143,6 +145,11 @@ func platformCandidateBundle(current string, p *platformPackage, rule string) (s
 // response per sample; the rule is request-only, so a plain 200 with no body
 // stands in, and the handoff says so.
 func platformReviewCorpus(fixtures []platformFixture, host string) ([]byte, []string, error) {
+	b, skipped, _, e := platformReviewCorpusExpected(fixtures, host)
+	return b, skipped, e
+}
+
+func platformReviewCorpusExpected(fixtures []platformFixture, host string) ([]byte, []string, map[string]string, error) {
 	type response struct {
 		Status int `json:"status"`
 	}
@@ -155,9 +162,12 @@ func platformReviewCorpus(fixtures []platformFixture, host string) ([]byte, []st
 	}
 	var out []byte
 	var skipped []string
-	seen := map[string]bool{}
+	seen, expected := map[string]bool{}, map[string]string{}
 	for i, f := range fixtures {
 		method, target, why := platformRequestLine(f.Request)
+		if why == "" && f.Expected != "MATCH" && f.Expected != "NO_MATCH" {
+			why = "unknown expected result"
+		}
 		if why != "" {
 			skipped = append(skipped, fmt.Sprintf("%.128s: %s", f.ID, why))
 			continue
@@ -166,17 +176,17 @@ func platformReviewCorpus(fixtures []platformFixture, host string) ([]byte, []st
 		if name == "" || len(name) > 128 || seen[name] || strings.ContainsAny(name, "\r\n\x00") {
 			name = fmt.Sprintf("fixture-%d", i+1)
 		}
-		seen[name] = true
+		seen[name], expected[name] = true, f.Expected
 		line, e := json.Marshal(sample{Name: name, Method: method, URI: target, Host: host, Response: response{Status: 200}})
 		if e != nil {
-			return nil, nil, e
+			return nil, nil, nil, e
 		}
 		out = append(append(out, line...), '\n')
 	}
 	if len(out) == 0 {
-		return nil, skipped, errors.New("not handed to review: no test request can be replayed by wafqualify compare")
+		return nil, skipped, nil, errors.New("not handed to review: no test request can be replayed by wafqualify compare")
 	}
-	return out, skipped, nil
+	return out, skipped, expected, nil
 }
 
 func platformWriteNew(path string, data []byte) error {
@@ -202,7 +212,7 @@ func platformPrepareReview(dir string, site *platformSite, siteName string, p *p
 	if err != nil {
 		return nil, err
 	}
-	samples, skipped, err := platformReviewCorpus(corpus.Fixtures, site.Host)
+	samples, skipped, expected, err := platformReviewCorpusExpected(corpus.Fixtures, site.Host)
 	if err != nil {
 		return nil, err
 	}
@@ -218,7 +228,7 @@ func platformPrepareReview(dir string, site *platformSite, siteName string, p *p
 	}
 	h := &platformReviewHandoff{Schema: platformReviewSchema, Status: "PREPARED_NOT_SUBMITTED", Directory: abs, Site: siteName, SignatureID: p.SignatureID,
 		Version: p.SignatureVersion, ExportSHA: p.ExportSHA, Signer: p.Signer, CorpusID: corpus.ID, RuleID: platformRuleID(rule), Replaces: replaced,
-		ContextSHA: site.Context, Files: map[string]string{}, CorpusSamples: strings.Count(string(samples), "\n"), Skipped: skipped}
+		ContextSHA: site.Context, Files: map[string]string{}, CorpusSamples: strings.Count(string(samples), "\n"), Skipped: skipped, Expected: expected}
 	for name, data := range files {
 		h.Files[name] = reviewHash(data)
 	}

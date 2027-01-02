@@ -980,6 +980,7 @@ func runPlatformContent(args []string) error {
 		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
 		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
 		reviewOut   = fs.String("review-out", "", "new directory for policy review input files (written only when every replay passed)")
+		rollbackDir = fs.String("rollback-evidence", "", "step 2 directory with finished platform-readback results; reports ROLLBACK_VERIFICATION")
 	)
 	if e := fs.Parse(args); e != nil {
 		return e
@@ -1054,6 +1055,13 @@ func runPlatformContent(args []string) error {
 	results, cases, note, e := platformReplay(current.Rules, current.Directives, rule, current.Host, corpus.Fixtures)
 	if e != nil {
 		return e
+	}
+	if *rollbackDir != "" {
+		verdict, e := platformRollbackEvidence(*rollbackDir, *site, p, rule)
+		if e != nil {
+			return e
+		}
+		results["ROLLBACK_VERIFICATION"] = verdict
 	}
 	nonce := make([]byte, 16)
 	if _, e = rand.Read(nonce); e != nil {

@@ -2769,6 +2769,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "platform-readback" {
+		if err := runPlatformReadback(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "PLATFORM_READBACK_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "platform-content" {
 		if err := runPlatformContent(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "PLATFORM_CONTENT_REFUSED:", err)

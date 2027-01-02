@@ -89,7 +89,6 @@ func TestPlatformReviewCandidateBundle(t *testing.T) {
 	}
 }
 
-
 func TestPlatformReviewOnlyPassingReplays(t *testing.T) {
 	ok := map[string]string{"COMPILE": platformPass, "POSITIVE_REPLAY": platformPass, "NEGATIVE_REPLAY": platformPass, "EVASION_REPLAY": platformNotRun}
 	if platformReviewReady(ok) != nil {
