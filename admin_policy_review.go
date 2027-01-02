@@ -457,7 +457,11 @@ func (a *adminServer) checkedReviewCandidate(w http.ResponseWriter, r *http.Requ
 		return Config{}, false
 	}
 	if err := reviewRuleChanges(rt, c); err != nil {
-		http.Error(w, "invalid or unsupported rule version transition", 422)
+		if errors.Is(err, errPlatformBlockLimit) {
+			http.Error(w, err.Error(), 422)
+		} else {
+			http.Error(w, "invalid or unsupported rule version transition", 422)
+		}
 		return Config{}, false
 	}
 	if _, err := reviewExceptionChanges(rt.cfg, c, emergency, now); err != nil {
@@ -770,7 +774,11 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 		return
 	}
 	if err := reviewRuleChanges(rt, c); err != nil {
-		http.Error(w, "rule version transition no longer valid", 409)
+		if errors.Is(err, errPlatformBlockLimit) {
+			http.Error(w, err.Error(), 409)
+		} else {
+			http.Error(w, "rule version transition no longer valid", 409)
+		}
 		return
 	}
 	changes, err := reviewExceptionChanges(rt.cfg, c, p.Emergency, time.Now())

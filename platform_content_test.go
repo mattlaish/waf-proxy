@@ -746,7 +746,7 @@ func TestPlatformContentPrepareRefusals(t *testing.T) {
 	p := &platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Literal: "/a"}}
 	blocking := strings.Replace(platformCompile(p), ",pass,", ",deny,", 1)
 	corpus := &platformCorpus{SHA: strings.Repeat("a", 64), Fixtures: platformCases([3]string{"POSITIVE", "MATCH", "GET /a"})}
-	if _, e = platformPrepare(dir, p, site, site.Snapshot.Text, 0, blocking, corpus, map[string]string{"COMPILE": platformPass}, []platformCase{{Result: platformPass}}); e == nil || !strings.Contains(e.Error(), "blocking decision") {
+	if _, e = platformPrepare(dir, p, site, site.Snapshot.Text, "", 0, blocking, "", corpus, map[string]string{"COMPILE": platformPass}, []platformCase{{Result: platformPass}}); e == nil || !strings.Contains(e.Error(), "blocking decision") {
 		t.Errorf("blocking rule: %v", e)
 	}
 	if _, e := os.Stat(dir); !os.IsNotExist(e) {
@@ -757,7 +757,7 @@ func TestPlatformContentPrepareRefusals(t *testing.T) {
 	snap := captureEffectiveRules(filepath.Join(filepath.Dir(cfg), "main.conf"))
 	rule := platformCompile(&platformPackage{SignatureID: "SIG-1", SignatureVersion: 4, Rule: platformRule{Method: "GET", Literal: "/a"}})
 	id := platformRuleID(rule)
-	with, e := platformAddBlock(snap.Text, rule)
+	with, e := platformAddBlock(snap.Text, rule, "")
 	if e != nil || snap.SHA != site.Snapshot.SHA {
 		t.Fatal(e)
 	}
@@ -1014,7 +1014,7 @@ func TestPlatformContentReadbackProofAndRemoval(t *testing.T) {
 			t.Fatal(e)
 		}
 		wire, _ := platformWire(map[string]any{"path": "/"}, site.Host)
-		prepared, e := platformReview(out("edit"), site, ruleSnapshot{SHA: reviewHash([]byte(next)), Text: next}, 77, []string{wire}, strings.Repeat("a", 64))
+		prepared, e := platformReview(out("edit"), site, ruleSnapshot{SHA: reviewHash([]byte(next)), Text: next}, 77, "", "", []string{wire}, strings.Repeat("a", 64))
 		if e != nil {
 			t.Fatal(e)
 		}

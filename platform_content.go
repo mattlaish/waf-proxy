@@ -4,7 +4,8 @@ package main
 // Platform against one site's current rules, in this WAF's own engine.
 // On-demand only. It never changes configuration, rules or live traffic. With
 // -prepare it writes the two files the Policy Review screen imports; only that
-// screen can submit or apply them.
+// screen can submit or apply them. Rules log only, unless -block is given: a
+// blocking rule is prepared only with a fresh permit from the platform.
 
 import (
 	"bufio"
@@ -47,7 +48,7 @@ import (
 const (
 	platformTokenEnv        = "WAF_PLATFORM_TOKEN"
 	platformAdminTokenEnv   = "WAF_ADMIN_TOKEN"
-	platformHarness         = "waf-platform-content/1"
+	platformHarness         = "waf-platform-content/2" // 2: the configuration hash leaves platform rules out
 	platformMaxResponse     = 8 << 20
 	platformMaxFixtures     = 2000
 	platformMaxLiteral      = 4096
@@ -66,6 +67,11 @@ const (
 	platformInconclusive = "INCONCLUSIVE"
 	platformUnsupported  = "UNSUPPORTED"
 	platformNotRun       = "NOT_RUN"
+
+	platformPermitSchema = "security-platform-blocking-permit/v1"
+	platformLogOnly      = "pass"
+	platformDeny         = "deny,status:403"
+	platformObserveDays  = 7 // log-only time on the site before a rule may block
 )
 
 var (
@@ -553,7 +559,12 @@ func platformVerifyCorpus(v any, p *platformPackage, want string) (*platformCorp
 
 // platformCompile turns the verified rule into SecLang. The id depends only on
 // the signature, so a new version replaces the old one; it only logs.
-func platformCompile(p *platformPackage) string {
+func platformCompile(p *platformPackage) string { return platformCompileAs(p, platformLogOnly) }
+
+// platformCompileBlock is the same rule, except that a match is answered with 403.
+func platformCompileBlock(p *platformPackage) string { return platformCompileAs(p, platformDeny) }
+
+func platformCompileAs(p *platformPackage, disposition string) string {
 	id := platformSignatureRuleID(p.SignatureID)
 	literal, tf := p.Rule.Literal, "t:none,t:urlDecodeUni,t:urlDecodeUni,t:normalizePath"
 	if !p.Rule.CaseSens {
@@ -565,7 +576,7 @@ func platformCompile(p *platformPackage) string {
 	}
 	// Phase 1: method and path are complete there, and a body rule that blocks
 	// the request in phase 2 cannot hide the match.
-	actions := fmt.Sprintf("id:%d,rev:%d,phase:1,pass,msg:'%s',log", id, p.SignatureVersion, p.SignatureID)
+	actions := fmt.Sprintf("id:%d,rev:%d,phase:1,%s,msg:'%s',log", id, p.SignatureVersion, disposition, p.SignatureID)
 	if p.Rule.Method == "" {
 		return fmt.Sprintf("SecRule REQUEST_FILENAME \"%s%s\" \"%s,%s\"\n", op, literal, actions, tf)
 	}
@@ -577,7 +588,12 @@ func platformSignatureRuleID(signatureID string) int {
 	return int(platformRuleIDBase + binary.BigEndian.Uint64(sum[:8])%platformRuleIDSpan)
 }
 
-var platformIDOf = regexp.MustCompile(`id:([0-9]+),rev:`)
+// A literal cannot contain a quote, so these find the rule's own actions.
+var platformIDOf = regexp.MustCompile(`"id:([0-9]+),rev:`)
+var platformDenies = regexp.MustCompile(`"id:[0-9]+,rev:[0-9]+,phase:1,deny,status:403,msg:'`)
+
+// platformBlocks reports whether a rule written by this command blocks.
+func platformBlocks(rule string) bool { return platformDenies.MatchString(rule) }
 
 func platformRuleID(rule string) int {
 	n, _ := strconv.Atoi(platformIDOf.FindStringSubmatch(rule)[1])
@@ -595,16 +611,22 @@ func platformOwnBlock(rules, signatureID string, id int) (clean, rule string, ve
 	if e != nil {
 		return "", "", 0, e
 	}
-	begin, end := platformMarkers(id)
 	text := string(b.Files[b.Entry])
-	if !strings.Contains(text, strings.TrimSpace(begin)) && !strings.Contains(text, strings.TrimSpace(end)) {
+	begin, end := platformMarkers(id, "")
+	plain := strings.TrimSpace(begin)
+	if !strings.Contains(text, plain) && !strings.Contains(text, strings.TrimSpace(end)) {
 		return rules, "", 0, nil
 	}
-	before, rest, hasBegin := strings.Cut(text, begin)
-	found, after, hasEnd := strings.Cut(rest, end)
-	own := regexp.MustCompile(`^SecRule [^\n]* "id:` + strconv.Itoa(id) + `,rev:([1-9][0-9]{0,9}),phase:1,pass,msg:'` + regexp.QuoteMeta(signatureID) + `',log[^\n]*\n(?:    SecRule [^\n]*\n)?$`).FindStringSubmatch(found)
-	if !hasBegin || !hasEnd || own == nil || strings.Contains(before+after, strings.TrimSpace(begin)) || strings.Contains(before+after, strings.TrimSpace(end)) {
-		return "", "", 0, errors.New("an earlier platform rule in this site's rules was edited by hand")
+	refused := errors.New("an earlier platform rule in this site's rules was edited by hand")
+	opening := regexp.MustCompile(`\n` + regexp.QuoteMeta(plain) + platformUntil + `\n`).FindStringSubmatchIndex(text)
+	if opening == nil {
+		return "", "", 0, refused
+	}
+	before, limited := text[:opening[0]], opening[2] >= 0
+	found, after, hasEnd := strings.Cut(text[opening[1]:], end)
+	own := regexp.MustCompile(`^SecRule [^\n]* "id:` + strconv.Itoa(id) + `,rev:([1-9][0-9]{0,9}),phase:1,(?:pass|deny,status:403),msg:'` + regexp.QuoteMeta(signatureID) + `',log[^\n]*\n(?:    SecRule [^\n]*\n)?$`).FindStringSubmatch(found)
+	if !hasEnd || own == nil || platformBlocks(found) != limited || strings.Contains(before+after, plain) || strings.Contains(before+after, strings.TrimSpace(end)) {
+		return "", "", 0, refused
 	}
 	if version, e = strconv.ParseInt(own[1], 10, 64); e != nil {
 		return "", "", 0, e
@@ -616,17 +638,94 @@ func platformOwnBlock(rules, signatureID string, id int) (clean, rule string, ve
 	clean, e = rulebundle.Encode(b)
 	return clean, found, version, e
 }
-func platformMarkers(id int) (begin, end string) {
-	return fmt.Sprintf("\n# platform-content begin %d\n", id), fmt.Sprintf("# platform-content end %d\n", id)
+
+// A blocking rule's first marker also says until when it may be switched on.
+const platformUntil = `(?: until ([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z))?`
+
+func platformMarkers(id int, until string) (begin, end string) {
+	if until != "" {
+		until = " until " + until
+	}
+	return fmt.Sprintf("\n# platform-content begin %d%s\n", id, until), fmt.Sprintf("# platform-content end %d\n", id)
 }
-func platformAddBlock(clean, rule string) (string, error) {
+func platformAddBlock(clean, rule, until string) (string, error) {
+	if platformBlocks(rule) != (until != "") {
+		return "", errors.New("a blocking rule needs a time limit, and only a blocking rule has one")
+	}
 	b, e := rulebundle.Decode(clean)
 	if e != nil {
 		return "", e
 	}
-	begin, end := platformMarkers(platformRuleID(rule))
+	begin, end := platformMarkers(platformRuleID(rule), until)
 	b.Files[b.Entry] = []byte(string(b.Files[b.Entry]) + begin + rule + end)
 	return rulebundle.Encode(b)
+}
+
+var platformAnyBlock = regexp.MustCompile(`(?s)# platform-content begin [^\n]*(?:\n.*?(?:# platform-content end [^\n]*(?:\n|\z)|\z)|\z)`)
+var platformLogBlock = regexp.MustCompile(`^# platform-content begin ([0-9]+)\nSecRule [^\n]* "id:([0-9]+),rev:[0-9]+,phase:1,pass,msg:'[A-Za-z0-9._:-]+',log(?:,chain|(?:,t:[A-Za-z]+)+)"\n(?:    SecRule REQUEST_FILENAME "[^"\n]*" "t:[A-Za-z]+(?:,t:[A-Za-z]+)*"\n)?# platform-content end ([0-9]+)\n$`)
+var platformBlockLimit = regexp.MustCompile(`^# platform-content begin [0-9]+` + platformUntil + `\n`)
+var errPlatformBlockLimit = errors.New("this change switches on a blocking platform rule, but its time limit has passed or is missing; prepare it again with a valid permit")
+
+// platformSwitchesOnBlocking refuses a rule change that brings in a blocking
+// platform rule outside its time limit: an old prepared file, or a return to an
+// earlier version. Rules that already run, and every removal, always pass.
+// Anything marked as a platform rule that is not plainly log-only counts as
+// blocking. This is checked when a change is reviewed, never at startup.
+func platformSwitchesOnBlocking(live, next string, now time.Time) error {
+	entry := func(text string) string {
+		if !rulebundle.Is(text) {
+			return text
+		}
+		b, e := rulebundle.Decode(text)
+		if e != nil {
+			return ""
+		}
+		return string(b.Files[b.Entry])
+	}
+	running := map[string]bool{}
+	for _, block := range platformAnyBlock.FindAllString(entry(live), -1) {
+		running[block] = true
+	}
+	for _, block := range platformAnyBlock.FindAllString(entry(next), -1) {
+		if log := platformLogBlock.FindStringSubmatch(block); running[block] || log != nil && log[1] == log[2] && log[2] == log[3] {
+			continue
+		}
+		limit := platformBlockLimit.FindStringSubmatch(block)
+		if limit == nil || limit[1] == "" {
+			return errPlatformBlockLimit
+		}
+		until, e := time.Parse(time.RFC3339, limit[1])
+		// This command never allows more than the end of the next day.
+		if e != nil || !now.Before(until) || until.After(now.Add(48*time.Hour+time.Minute)) {
+			return errPlatformBlockLimit
+		}
+	}
+	return nil
+}
+
+// platformSiteRulesSHA identifies the site's own rules. Platform rules are left
+// out, because evidence has its own hash for them: otherwise applying, changing
+// or removing one would look like a different WAF configuration.
+func platformSiteRulesSHA(s ruleSnapshot) string {
+	if !rulebundle.Is(s.Text) {
+		return s.SHA
+	}
+	b, e := rulebundle.Decode(s.Text)
+	if e != nil {
+		return s.SHA
+	}
+	var own []string
+	for _, part := range platformAnyBlock.Split(string(b.Files[b.Entry]), -1) {
+		if part = strings.Trim(part, "\n"); part != "" {
+			own = append(own, part)
+		}
+	}
+	b.Files[b.Entry] = []byte(strings.Join(own, "\n") + "\n")
+	text, e := rulebundle.Encode(b)
+	if e != nil {
+		return s.SHA
+	}
+	return reviewHash([]byte(text))
 }
 
 // platformEngine is one in-memory engine built like buildWAF, without its
@@ -636,6 +735,7 @@ type platformEngine struct {
 	handler http.Handler
 	passed  bool
 	seen    map[int]bool
+	order   []int // rules the last observed request matched, in the engine's order
 }
 
 func platformBuild(rules, candidate, directives string) (*platformEngine, error) {
@@ -734,6 +834,7 @@ func (en *platformEngine) observe(wire, host string) (ruleReplayObservation, err
 			out.IDs = append(out.IDs, id)
 		}
 	}
+	en.order = append([]int{}, out.IDs...)
 	sort.Ints(out.IDs)
 	return out, nil
 }
@@ -771,8 +872,10 @@ type platformCase struct {
 	Observed  string `json:"observed"`
 	Result    string `json:"result"`
 	// SiteBlocks: the site's current rules already stop this request.
-	SiteBlocks bool   `json:"site_already_blocks"`
-	Note       string `json:"note,omitempty"`
+	SiteBlocks bool `json:"site_already_blocks"`
+	// NewlyBlocked: only the new rule stops this request.
+	NewlyBlocked bool   `json:"newly_blocked,omitempty"`
+	Note         string `json:"note,omitempty"`
 }
 
 func platformWorst(a, b string) string {
@@ -800,7 +903,7 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 	if e != nil {
 		return nil, nil, "", errors.New("replay probe id is already used by this site's rules")
 	}
-	id := platformRuleID(candidate)
+	id, blocks := platformRuleID(candidate), platformBlocks(candidate)
 	var cases []platformCase
 	for _, f := range fixtures {
 		c := platformCase{FixtureID: f.ID, Type: f.Type, Expected: f.Expected, Observed: platformNotRun}
@@ -816,16 +919,20 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 			if err != nil {
 				return nil, nil, "", err
 			}
-			if before != after {
-				return nil, nil, "", errors.New("a log-only rule changed the site's decision; results withheld")
+			// A blocking rule stops the request before the probe can run.
+			stopped := blocks && seen[id] && !seen[platformProbeID] && !after
+			if before != after && !stopped {
+				return nil, nil, "", errors.New("the rule changed the site's decision without matching, or although it only logs; results withheld")
 			}
-			c.SiteBlocks = !before
+			c.SiteBlocks, c.NewlyBlocked = !before, before && stopped
 			c.Observed = "NO_MATCH"
 			if seen[id] {
 				c.Observed = "MATCH"
 			}
 			switch {
-			case !seen[platformProbeID]:
+			case blocks && seen[id] && !stopped:
+				c.Result, c.Note = platformFail, "the rule matched but did not stop the request"
+			case !seen[platformProbeID] && !stopped:
 				c.Observed, c.Result, c.Note = platformNotRun, platformInconclusive, "the site's own rules ended inspection before the new rule"
 			case c.Observed == f.Expected:
 				c.Result = platformPass
@@ -844,6 +951,7 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 type platformSite struct {
 	Snapshot                                 ruleSnapshot
 	Directives, Host, ConfigSHA, ReviewedFor string
+	Mode                                     string
 	Previous                                 string // rules before the last approved change
 }
 
@@ -855,12 +963,16 @@ type platformPrepared struct {
 	ReportSHA     string `json:"report_sha256"`
 	PreviousSHA   string `json:"previous_rules_sha256"`
 	ChangedByRule int    `json:"requests_newly_logged_or_no_longer_logged"`
+	NewlyBlocked  int    `json:"test_requests_newly_blocked"`
+	NoLonger      int    `json:"test_requests_no_longer_blocked"`
+	ApplyBefore   string `json:"apply_before,omitempty"`
 }
 
 // platformPrepare writes the site's rules with the new rule added, plus the
 // comparison report, for a person to import in Policy Review. It writes nothing
-// unless every test passed and the only difference is this one log-only rule.
-func platformPrepare(dir string, p *platformPackage, site *platformSite, clean string, installed int64, rule string, corpus *platformCorpus, results map[string]string, cases []platformCase) (*platformPrepared, error) {
+// unless every test passed and the only difference is this one rule. until is the
+// time limit of a blocking rule, and empty for a log-only one.
+func platformPrepare(dir string, p *platformPackage, site *platformSite, clean, old string, installed int64, rule, until string, corpus *platformCorpus, results map[string]string, cases []platformCase) (*platformPrepared, error) {
 	if !rulebundle.Is(site.Snapshot.Text) {
 		return nil, errors.New("this site uses the simple rule format, which cannot hold platform rules; only rule sets with included files can be prepared")
 	}
@@ -875,14 +987,14 @@ func platformPrepare(dir string, p *platformPackage, site *platformSite, clean s
 			return nil, fmt.Errorf("test %q is %s; every test must pass", c.FixtureID, c.Result)
 		}
 	}
-	text, e := platformAddBlock(clean, rule)
+	if old == rule { // a new time limit alone is not a change
+		return nil, errors.New("the site already has exactly this rule")
+	}
+	text, e := platformAddBlock(clean, rule, until)
 	if e != nil {
 		return nil, fmt.Errorf("the rule cannot be added to this rule set: %w", e)
 	}
 	next := ruleSnapshot{SHA: reviewHash([]byte(text)), Text: text}
-	if next == site.Snapshot {
-		return nil, errors.New("the site already has exactly this rule")
-	}
 	var wires []string
 	for _, f := range corpus.Fixtures {
 		wire, why := platformWire(f.Request, site.Host)
@@ -891,12 +1003,21 @@ func platformPrepare(dir string, p *platformPackage, site *platformSite, clean s
 		}
 		wires = append(wires, wire)
 	}
-	return platformReview(dir, site, next, platformRuleID(rule), wires, corpus.SHA)
+	out, e := platformReview(dir, site, next, platformRuleID(rule), old, rule, wires, corpus.SHA)
+	if out != nil {
+		out.ApplyBefore = until
+	}
+	return out, e
 }
 
 // platformReview writes one rule change for Policy Review after proving that
-// nothing but rule id differs for the given requests.
-func platformReview(dir string, site *platformSite, next ruleSnapshot, id int, wires []string, corpusSHA string) (*platformPrepared, error) {
+// nothing but rule id differs for the given requests. Once that rule blocks a
+// request, before or after the change, the rules behind it see it only on one side.
+func platformReview(dir string, site *platformSite, next ruleSnapshot, id int, old, rule string, wires []string, corpusSHA string) (*platformPrepared, error) {
+	blockedBy := func(rule string, o ruleReplayObservation) bool {
+		i := sort.SearchInts(o.IDs, id)
+		return platformBlocks(rule) && o.Interrupted && o.Phase == "request_headers" && i < len(o.IDs) && o.IDs[i] == id
+	}
 	before, e := platformBuild(site.Snapshot.Text, "", site.Directives)
 	if e != nil {
 		return nil, errors.New("the site's current rules do not compile")
@@ -915,17 +1036,25 @@ func platformReview(dir string, site *platformSite, next ruleSnapshot, id int, w
 		if e != nil {
 			return nil, e
 		}
-		if d.Baseline.Interrupted != d.Candidate.Interrupted || d.Baseline.Phase != d.Candidate.Phase {
+		moved := d.Baseline.Interrupted != d.Candidate.Interrupted || d.Baseline.Phase != d.Candidate.Phase
+		own := blockedBy(old, d.Baseline) || blockedBy(rule, d.Candidate)
+		if moved && !own {
 			return nil, errors.New("the change would alter a blocking decision; nothing was written")
 		}
 		d.Added, d.Removed = replayDifference(d.Baseline.IDs, d.Candidate.IDs), replayDifference(d.Candidate.IDs, d.Baseline.IDs)
 		for _, changed := range append(append([]int{}, d.Added...), d.Removed...) {
-			if changed != id {
+			if changed != id && !own {
 				return nil, fmt.Errorf("the change would also affect rule %d; nothing was written", changed)
 			}
 		}
-		if len(d.Added)+len(d.Removed) > 0 {
+		if len(d.Added)+len(d.Removed) > 0 || moved {
 			rep.Changed++
+		}
+		if d.Candidate.Interrupted && !d.Baseline.Interrupted {
+			rep.Newly++
+		}
+		if d.Baseline.Interrupted && !d.Candidate.Interrupted {
+			rep.NoLonger++
 		}
 		rep.Details = append(rep.Details, d)
 	}
@@ -938,7 +1067,7 @@ func platformReview(dir string, site *platformSite, next ruleSnapshot, id int, w
 	if !validRuleVersion(&siteRuleVersion{Current: next, Previous: site.Snapshot, ContextSHA: site.ReviewedFor, ReportSHA: reviewHash(raw), Report: string(raw), Action: "update"}) {
 		return nil, errors.New("Policy Review would not accept this change")
 	}
-	out := &platformPrepared{Directory: dir, RulesFile: "rules.bundle", RulesSHA: next.SHA, ReportFile: "replay-report.json", ReportSHA: reviewHash(raw), PreviousSHA: site.Snapshot.SHA, ChangedByRule: rep.Changed}
+	out := &platformPrepared{Directory: dir, RulesFile: "rules.bundle", RulesSHA: next.SHA, ReportFile: "replay-report.json", ReportSHA: reviewHash(raw), PreviousSHA: site.Snapshot.SHA, ChangedByRule: rep.Changed, NewlyBlocked: rep.Newly, NoLonger: rep.NoLonger}
 	return out, platformWriteNew(dir, map[string][]byte{out.RulesFile: []byte(next.Text), out.ReportFile: raw})
 }
 
@@ -1043,8 +1172,8 @@ func platformLoadSite(configPath, name, engineVersion string) (*platformSite, er
 			break
 		}
 	}
-	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, snap.SHA})
-	out := &platformSite{Snapshot: *snap, Directives: directives, Host: host, ConfigSHA: reviewHash(id), ReviewedFor: context}
+	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, platformSiteRulesSHA(*snap)})
+	out := &platformSite{Snapshot: *snap, Directives: directives, Host: host, ConfigSHA: reviewHash(id), ReviewedFor: context, Mode: mode}
 	if site.RuleVersion != nil {
 		out.Previous = site.RuleVersion.Previous.Text
 	}
@@ -1125,6 +1254,13 @@ func platformTLS(name, caFile string) (*tls.Config, error) {
 }
 
 func (c *platformClient) call(method, path string, body any, key string) (any, error) {
+	raw, e := c.send(method, path, body, key, platformMaxResponse)
+	if e != nil {
+		return nil, e
+	}
+	return platformDecode(raw)
+}
+func (c *platformClient) send(method, path string, body any, key string, limit int64) ([]byte, error) {
 	var payload io.Reader
 	if body != nil {
 		b, e := json.Marshal(body)
@@ -1154,20 +1290,27 @@ func (c *platformClient) call(method, path string, body any, key string) (any, e
 		return nil, fmt.Errorf("%s is not reachable: %w", c.name, e)
 	}
 	defer resp.Body.Close()
-	raw, e := io.ReadAll(io.LimitReader(resp.Body, platformMaxResponse+1))
-	if e != nil || len(raw) > platformMaxResponse {
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if e != nil || int64(len(raw)) > limit {
 		return nil, errors.New(c.name + " response could not be read or is too large")
 	}
-	v, e := platformDecode(raw)
 	if resp.StatusCode != http.StatusOK {
+		v, _ := platformDecode(raw)
 		msg, _ := platformRoot(v).m["error"].(string)
 		if strings.Contains(msg, c.token) || !utf8.ValidString(msg) {
 			msg = ""
 		}
-		return nil, fmt.Errorf("%s answered %d %.200q", c.name, resp.StatusCode, msg)
+		return nil, &platformStatusError{resp.StatusCode, fmt.Sprintf("%s answered %d %.200q", c.name, resp.StatusCode, msg)}
 	}
-	return v, e
+	return raw, nil
 }
+
+type platformStatusError struct {
+	code int
+	text string
+}
+
+func (e *platformStatusError) Error() string { return e.text }
 
 type platformReport struct {
 	Schema         string            `json:"schema"`
@@ -1183,6 +1326,7 @@ type platformReport struct {
 	EngineConfig   string            `json:"engine_config_sha256"`
 	ArtifactSHA    string            `json:"product_artifact_sha256"`
 	Rule           string            `json:"rule"`
+	Enforcement    string            `json:"enforcement"`
 	PathComparison string            `json:"path_comparison"`
 	Evidence       string            `json:"evidence_class"`
 	Results        map[string]string `json:"results"`
@@ -1194,6 +1338,7 @@ type platformReport struct {
 	Installed      int64             `json:"installed_version,omitempty"`
 	Prepared       *platformPrepared `json:"prepared,omitempty"`
 	Proof          *platformStage    `json:"rollback_proof,omitempty"`
+	Blocking       *platformBlocking `json:"blocking,omitempty"`
 }
 
 // platformSubmit sends the labelled complete run first. The older per-test
@@ -1207,6 +1352,9 @@ func platformSubmit(c *platformClient, p *platformPackage, corpus *platformCorpu
 	for k, v := range map[string]any{"validation_run_id": r.RunID, "engine_config_sha256": r.EngineConfig, "corpus_id": corpus.ID, "corpus_hash": corpus.SHA,
 		"evidence_class": r.Evidence, "harness_version": platformHarness, "environment_id": environment, "results": r.Results, "observed_at": at.Unix()} {
 		run[k] = v
+	}
+	if platformBlocks(r.Rule) {
+		run["enforcement"] = r.Enforcement // absent means log-only, also for a platform without this member
 	}
 	path := "/api/v1/detection/exports/" + p.ExportSHA
 	if _, e := c.call(http.MethodPost, path+"/validation-runs", run, r.RunID); e != nil {
@@ -1233,6 +1381,306 @@ func platformSubmit(c *platformClient, p *platformPackage, corpus *platformCorpu
 		}
 	}
 	return nil
+}
+
+// platformBlocking is what a person must know before a rule may block.
+type platformBlocking struct {
+	LiveSince string                `json:"log_only_unchanged_since,omitempty"`
+	Days      int                   `json:"days_checked"`
+	Logged    int                   `json:"real_requests_logged_by_rule"`
+	Newest    []platformSeenRequest `json:"newest_logged_requests"`
+	PermitID  string                `json:"permit_id,omitempty"`
+	Until     string                `json:"permit_expires_at,omitempty"`
+}
+type platformSeenRequest struct {
+	At        string `json:"at"`
+	RequestID string `json:"request_id"`
+	Method    string `json:"method,omitempty"`
+	Status    int    `json:"response_status,omitempty"`
+	Blocked   bool   `json:"already_blocked"`
+}
+
+// platformAsk reads one console view; the history answers 503 while it is busy.
+func platformAsk(admin *platformClient, path string, limit int64, out any) error {
+	for try := 0; ; try++ {
+		raw, e := admin.send(http.MethodGet, path, nil, "", limit)
+		if e == nil {
+			if json.Unmarshal(raw, out) != nil {
+				return errors.New("the WAF console answer could not be understood")
+			}
+			return nil
+		}
+		var status *platformStatusError
+		if errors.As(e, &status) && status.code == http.StatusForbidden {
+			return errors.New("the WAF console token must be from a signed-in reviewer, operator or administrator; the static token cannot read the history")
+		}
+		if !errors.As(e, &status) || status.code != http.StatusServiceUnavailable {
+			return e
+		}
+		if try == 10 {
+			return errors.New("the WAF's own history is off, unavailable or busy")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+}
+
+// platformSiteAt is one site in a recorded policy: its rules, and everything
+// that decides whether this rule inspects a request.
+type platformSiteAt struct {
+	sha, seen string
+	live      bool
+}
+
+func platformSiteState(policy reviewPolicySet, name, signatureID, rule string) platformSiteAt {
+	var out platformSiteAt
+	id := platformRuleID(rule)
+	for _, s := range policy.Sites {
+		if s.Name != name || s.RuleVersion == nil {
+			continue
+		}
+		mode := s.EngineMode
+		if mode == "" {
+			mode = policy.EngineMode
+		}
+		var unseen []PagePolicy // pages this rule does not look at
+		for _, p := range s.PagePolicies {
+			excluded := p.Mode == "Off"
+			for _, x := range p.ExcludeRuleIDs {
+				excluded = excluded || x == id
+			}
+			if excluded {
+				unseen = append(unseen, PagePolicy{Path: p.Path, Match: p.Match, Mode: p.Mode})
+			}
+		}
+		pages, _ := json.Marshal(unseen)
+		_, found, _, e := platformOwnBlock(s.RuleVersion.Current.Text, signatureID, id)
+		out = platformSiteAt{sha: s.RuleVersion.Current.SHA, seen: string(pages), live: e == nil && found == rule && (mode == "On" || mode == "DetectionOnly")}
+	}
+	return out
+}
+
+// platformLiveSince walks the WAF's own record of applied changes backwards and
+// requires this exact log-only rule to have inspected the same requests on this
+// site for the whole period. Every recorded change must lead to the next one, so
+// rules changed in any other way are noticed.
+func platformLiveSince(admin *platformClient, site *platformSite, name, signatureID, rule string, now time.Time) (time.Time, error) {
+	var none time.Time
+	var list struct {
+		Healthy  bool `json:"journal_healthy"`
+		Versions []struct {
+			Version string    `json:"version"`
+			State   string    `json:"state"`
+			At      time.Time `json:"at"`
+		} `json:"versions"`
+	}
+	if e := platformAsk(admin, "/api/policy-review/history", platformMaxResponse, &list); e != nil {
+		return none, e
+	}
+	if !list.Healthy {
+		return none, errors.New("the WAF's record of applied changes is not healthy")
+	}
+	sort.SliceStable(list.Versions, func(i, k int) bool { return list.Versions[i].At.After(list.Versions[k].At) })
+	days := fmt.Sprintf("the log-only rule must run unchanged on this site for %d days first", platformObserveDays)
+	cutoff, want, seen, since := now.Add(-platformObserveDays*24*time.Hour), site.Snapshot.SHA, "", now
+	for _, v := range list.Versions {
+		if v.State != "applied" {
+			continue
+		}
+		if v.At.After(now) {
+			return none, errors.New("the WAF's record of applied changes has a date in the future")
+		}
+		var got struct {
+			Snapshot struct {
+				Proposal policyReview `json:"proposal"`
+			} `json:"snapshot"`
+		}
+		if e := platformAsk(admin, "/api/policy-review/history?version="+url.QueryEscape(v.Version), 2*reviewHistoryMaxRecord, &got); e != nil {
+			return none, e
+		}
+		proposal := got.Snapshot.Proposal
+		if proposal.Account != nil {
+			continue // accounts only
+		}
+		var before, after reviewPolicySet
+		if proposal.Version != v.Version || json.Unmarshal(proposal.Before, &before) != nil || json.Unmarshal(proposal.After, &after) != nil {
+			return none, errors.New("the WAF's record of applied changes is incomplete")
+		}
+		new, old := platformSiteState(after, name, signatureID, rule), platformSiteState(before, name, signatureID, rule)
+		if new.sha != want {
+			return none, errors.New("this site's rules were changed outside Policy Review, so there is no record of how long the rule has run")
+		}
+		if !new.live || since != now && new.seen != seen {
+			return none, fmt.Errorf("%s; it has run only since %s", days, since.UTC().Format(time.RFC3339))
+		}
+		since = v.At
+		if !v.At.After(cutoff) {
+			return since, nil
+		}
+		if !old.live || old.seen != new.seen {
+			return none, fmt.Errorf("%s; it has run only since %s", days, since.UTC().Format(time.RFC3339))
+		}
+		want, seen = old.sha, old.seen
+	}
+	return none, fmt.Errorf("%s; the WAF has no record of when it was applied", days)
+}
+
+// platformRecorded checks that this site's history can show the rule at all. The
+// WAF records only the first rules each request matches, and a large rule set
+// can fill those places with its own, so "nothing logged" would prove nothing.
+func platformRecorded(site *platformSite, rule string, corpus *platformCorpus) error {
+	en, e := platformBuild(site.Snapshot.Text, "", site.Directives)
+	if e != nil {
+		return errors.New("the site's current rules do not compile")
+	}
+	id, matched := platformRuleID(rule), 0
+	for _, f := range corpus.Fixtures {
+		if f.Expected != "MATCH" {
+			continue
+		}
+		wire, why := platformWire(f.Request, site.Host)
+		if why != "" {
+			return errors.New(why)
+		}
+		if _, e = en.observe(wire, site.Host); e != nil {
+			return e
+		}
+		place := -1
+		for i, x := range en.order {
+			if x == id {
+				place = i
+			}
+		}
+		if place < 0 || place >= auditRequestRuleLimit {
+			return fmt.Errorf("the WAF's history keeps only the first %d rules each request matches, and this site's own rules fill them, so the requests this rule logged are not known", auditRequestRuleLimit)
+		}
+		matched++
+	}
+	if matched == 0 {
+		return errors.New("the package has no matching test request")
+	}
+	return nil
+}
+
+// platformLogged lists the real requests the log-only rule matched in the last
+// days: these are the ones that would now be blocked. A record that is off,
+// full, too young or has lost entries proves nothing.
+func platformLogged(admin *platformClient, name string, id int, out *platformBlocking) error {
+	var got auditSearchResult
+	query := "/api/audit/search?history=security&mask=metadata&site=" + url.QueryEscape(name)
+	if e := platformAsk(admin, query+"&kind=transaction_match&limit=20&rule_id="+strconv.Itoa(id), platformMaxResponse, &got); e != nil {
+		return e
+	}
+	h := got.SecurityHistory
+	switch {
+	case h == nil || h.State != "ready":
+		return errors.New("the WAF's security history is off or full, so the requests this rule logged are not known")
+	case h.ProcessDropped+h.ProcessRefused+h.ProcessAppendUncertain > 0:
+		return errors.New("the WAF's security history lost entries since the WAF started, so the requests this rule logged are not known")
+	case got.RetentionSeconds < platformObserveDays*24*3600 || h.ExpiredRows == 0:
+		return fmt.Errorf("the WAF's security history does not reach back %d days yet", platformObserveDays)
+	}
+	out.Logged = got.Matched
+	for _, m := range got.Events {
+		if m.OccurredAt == nil || m.RuleID != id || m.Site != name {
+			return errors.New("the WAF console answer could not be understood")
+		}
+		row := platformSeenRequest{At: m.OccurredAt.UTC().Format(time.RFC3339), RequestID: m.RequestID}
+		var access auditSearchResult
+		if m.RequestID != "" {
+			if e := platformAsk(admin, query+"&kind=access&limit=1&request_id="+url.QueryEscape(m.RequestID), platformMaxResponse, &access); e != nil {
+				return e
+			}
+		}
+		if len(access.Events) == 1 {
+			row.Method, row.Status, row.Blocked = access.Events[0].Method, access.Events[0].HTTPStatus, access.Events[0].SecurityBlock
+		}
+		out.Newest = append(out.Newest, row)
+	}
+	return nil
+}
+
+// platformPermit asks the platform whether this exact rule may block here now.
+// The signature shows who allowed what; only the fresh state shows that nobody
+// took it back. Switching a rule off never comes here.
+func platformPermit(c *platformClient, p *platformPackage, deployment, instance, site, artifact, config string, corpus *platformCorpus, pins map[string]bool, now time.Time) (id string, until time.Time, err error) {
+	v, e := c.call(http.MethodGet, "/api/v1/detection/product-deployments/"+url.PathEscape(deployment)+"/block-permit?product_instance_id="+url.QueryEscape(instance), nil, "")
+	if e != nil {
+		return "", until, e
+	}
+	return platformVerifyPermit(v, p, deployment, instance, site, artifact, config, corpus, pins, now)
+}
+func platformVerifyPermit(v any, p *platformPackage, deployment, instance, site, artifact, config string, corpus *platformCorpus, pins map[string]bool, now time.Time) (id string, until time.Time, err error) {
+	r := platformRoot(v)
+	if r.m["state"] != "VALID" {
+		var why []string
+		list, _ := r.m["reasons"].([]any)
+		for _, x := range list {
+			if s, ok := x.(string); ok {
+				why = append(why, fmt.Sprintf("%.300q", s))
+			}
+		}
+		return "", until, fmt.Errorf("the platform does not permit blocking: %s", strings.Join(why, "; "))
+	}
+	doc := r.obj("permit")
+	schema, text, sum, signing := doc.str("schema"), doc.str("canonical_json"), doc.sha("permit_sha256"), doc.obj("signing")
+	if *r.err != nil {
+		return "", until, fmt.Errorf("blocking permit: %w", *r.err)
+	}
+	if schema != platformPermitSchema || reviewHash([]byte(text)) != sum {
+		return "", until, errors.New("blocking permit: unknown kind or altered content")
+	}
+	if _, e := platformVerifySigned(signing, text, pins); e != nil {
+		return "", until, fmt.Errorf("blocking permit: %w", e)
+	}
+	value, e := platformDecode([]byte(text))
+	if e != nil {
+		return "", until, fmt.Errorf("blocking permit: %w", e)
+	}
+	if again, e := platformCanonicalSHA(value); e != nil || again != sum {
+		return "", until, errors.New("blocking permit: not canonical")
+	}
+	pay := platformRoot(value)
+	scope := pay.obj("scope")
+	ids, _ := scope.m["scope_ids"].([]any)
+	id = pay.str("permit_id")
+	version := pay.num("signature_version")
+	audience := pay.obj("audience").str("product_instance_id")
+	if *pay.err != nil {
+		return "", until, fmt.Errorf("blocking permit: %w", *pay.err)
+	}
+	if scope.m["scope_type"] != "APPLICATION" || len(ids) != 1 || ids[0] != site {
+		return "", until, fmt.Errorf("the blocking permit must cover exactly one application, named %q like this site", site)
+	}
+	for name, want := range map[string]string{"schema": platformPermitSchema, "deployment_id": deployment, "export_sha256": p.ExportSHA, "signature_id": p.SignatureID, "translation_id": p.TranslationID,
+		"target_engine": p.Engine, "target_engine_version": p.EngineVersion, "product_artifact_sha256": artifact, "engine_config_sha256": config, "corpus_id": corpus.ID, "corpus_hash": corpus.SHA} {
+		if pay.m[name] != want {
+			return "", until, fmt.Errorf("the blocking permit is for another %s", name)
+		}
+	}
+	state := pay.m["desired_state"]
+	if pay.m["blocking_authorization"] != true || state != "CANARY_BLOCK" && state != "ENABLED_BLOCK" || state != r.m["desired_state"] || audience != instance || version != p.SignatureVersion {
+		return "", until, errors.New("the blocking permit does not allow this rule to block on this WAF")
+	}
+	n, _ := pay.m["expires_at"].(json.Number)
+	at, e := n.Float64()
+	if e != nil || at < 1 || at > 1e11 {
+		return "", until, errors.New("the blocking permit has no valid expiry")
+	}
+	if until = time.Unix(int64(at), 0).UTC(); !now.Before(until) {
+		return "", until, errors.New("the blocking permit has expired")
+	}
+	return id, until, nil
+}
+
+// platformApplyBefore limits how long a prepared blocking change can be used:
+// to the end of the next day (UTC), or to the end of the permit. Everyone who
+// runs the command on the same day gets the same files.
+func platformApplyBefore(now, permit time.Time) string {
+	end := now.UTC().Truncate(24 * time.Hour).Add(48 * time.Hour)
+	if permit.Before(end) {
+		end = permit.UTC().Truncate(time.Second)
+	}
+	return end.Format(time.RFC3339)
 }
 
 // platformRemoval is the output of -remove, which needs no platform at all: a
@@ -1283,7 +1731,7 @@ func platformRemove(dir string, site *platformSite, signatureID string) (*platfo
 		return nil, 0, e
 	}
 	other, _ := platformWire(map[string]any{"path": "/"}, site.Host)
-	out, e := platformReview(dir, site, ruleSnapshot{SHA: reviewHash([]byte(clean)), Text: clean}, id, []string{match, other}, reviewHash([]byte(match+other)))
+	out, e := platformReview(dir, site, ruleSnapshot{SHA: reviewHash([]byte(clean)), Text: clean}, id, rule, "", []string{match, other}, reviewHash([]byte(match+other)))
 	return out, version, e
 }
 
@@ -1357,6 +1805,7 @@ type platformReadback struct {
 	RulesSHA    string `json:"running_rules_sha256"`
 	ArtifactSHA string `json:"product_artifact_sha256"`
 	Package     string `json:"package_note,omitempty"`
+	NoPermit    string `json:"blocking_without_permit,omitempty"`
 	Reported    bool   `json:"reported"`
 }
 
@@ -1381,8 +1830,16 @@ func platformActual(p *platformPackage, site *platformSite, rule string) (string
 			return "", 0, e
 		} else if i := sort.SearchInts(seen.IDs, id); i == len(seen.IDs) || seen.IDs[i] != id {
 			return "", 0, errors.New("the rule is installed but does not log a matching request")
+		} else if platformBlocks(rule) {
+			if !seen.Interrupted || seen.Phase != "request_headers" {
+				return "", 0, errors.New("the blocking rule is installed but does not block a matching request")
+			}
+			return "ENABLED_BLOCK", version, nil
 		}
 		return "ENABLED_DETECT", version, nil
+	case old != "" && old == platformCompileBlock(p):
+		return "", 0, errors.New("this rule is blocking on this site: add -block, and use the deployment that asked for blocking")
+	case old != "" && old == platformCompile(p): // asked about the blocking form, which only logs here
 	case version == p.SignatureVersion:
 		return "", 0, errors.New("the site has this version, but not this exact rule")
 	case version > p.SignatureVersion:
@@ -1426,7 +1883,7 @@ func platformDeployment(c *platformClient, p *platformPackage, id, instance, art
 
 func platformReportActual(c *platformClient, r *platformReadback, site *platformSite, rule string, key string) error {
 	body := map[string]any{"actual_state": r.Actual, "active_ruleset_sha256": r.RulesSHA, "engine_config_sha256": site.ConfigSHA}
-	if r.Actual == "ENABLED_DETECT" {
+	if r.Actual == "ENABLED_DETECT" || strings.HasSuffix(r.Actual, "_BLOCK") {
 		body["product_rule_id"] = strconv.Itoa(platformRuleID(rule))
 		body["actual_product_artifact_sha256"], body["actual_native_rule_sha256"] = r.ArtifactSHA, r.ArtifactSHA
 	}
@@ -1473,7 +1930,8 @@ func platformReadStage(dir, name string) (*platformStage, error) {
 // platformProve makes the next observation of a rollback proof: before the rule
 // is applied, while it is live, and after it was rolled back. The WAF itself is
 // changed only by people in Policy Review, between the runs.
-func platformProve(dir, probe, probeCA string, admin *platformClient, now *platformStage, site *platformSite, signatureID, rule string, corpus *platformCorpus) (*platformStage, error) {
+func platformProve(dir, probe, probeCA string, admin *platformClient, now *platformStage, site *platformSite, signatureID, rule, logOnly string, corpus *platformCorpus) (*platformStage, error) {
+	blocks := platformBlocks(rule)
 	before, e := platformReadStage(dir, "before")
 	if e != nil {
 		return nil, e
@@ -1518,7 +1976,11 @@ func platformProve(dir, probe, probeCA string, admin *platformClient, now *platf
 	switch {
 	case before == nil:
 		now.Stage = "before"
-		if version != 0 {
+		if blocks {
+			if old != logOnly {
+				return nil, errors.New("this exact rule must be live as log-only before its blocking form is proven")
+			}
+		} else if version != 0 {
 			return nil, fmt.Errorf("the site already has version %d of this signature; the proof must start before it is applied", version)
 		}
 	case live == nil:
@@ -1526,7 +1988,11 @@ func platformProve(dir, probe, probeCA string, admin *platformClient, now *platf
 		if old != rule {
 			return nil, errors.New("the rule is not live yet: apply it in Policy Review, then run this again")
 		}
-		if reviewHash([]byte(clean)) != before.RulesSHA {
+		start := clean
+		if blocks { // it replaced the log-only rule, which a rollback brings back
+			start = site.Previous
+		}
+		if reviewHash([]byte(start)) != before.RulesSHA {
 			return nil, errors.New("the site's other rules changed since the proof started; start again with a new folder")
 		}
 	default:
@@ -1546,13 +2012,23 @@ func platformProve(dir, probe, probeCA string, admin *platformClient, now *platf
 		return nil, e
 	}
 	now.RulesSHA = site.Snapshot.SHA
-	if before != nil && now.Status != before.Status {
+	if blocks && now.Stage == "live" {
+		if now.Status != http.StatusForbidden {
+			return nil, fmt.Errorf("the site answered the test request with %d, so the live rule did not block it; nothing was recorded", now.Status)
+		}
+	} else if before != nil && now.Status != before.Status {
 		return nil, fmt.Errorf("the site answered the test request with %d, but %d when the proof started; nothing was recorded", now.Status, before.Status)
 	}
 	switch now.Stage {
 	case "before":
-		if now.Logged {
+		if now.Logged != blocks {
+			if blocks {
+				return nil, errors.New("the log-only rule did not log the test request; nothing was recorded")
+			}
 			return nil, errors.New("the rule id already logs on this site; nothing was recorded")
+		}
+		if blocks && now.Status == http.StatusForbidden {
+			return nil, errors.New("the site already answers the test request with 403, so blocking could not be told apart; nothing was recorded")
 		}
 	case "live":
 		if !now.Logged {
@@ -1562,8 +2038,11 @@ func platformProve(dir, probe, probeCA string, admin *platformClient, now *platf
 		now.Result = platformPass
 		if now.RulesSHA != before.RulesSHA {
 			now.Result, now.Note = platformFail, "the rules after the rollback are not the original rules"
-		} else if now.Logged {
+		} else if now.Logged != blocks {
 			now.Result, now.Note = platformFail, "the rule still logs after the rollback"
+			if blocks {
+				now.Note = "the log-only rule does not log after the rollback"
+			}
 		}
 		if after != nil { // already recorded: checked again, for example to resend
 			if now.Result != platformPass {
@@ -1715,6 +2194,9 @@ func runPlatformContent(args []string) error {
 		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
 		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
 		prepare     = fs.String("prepare", "", "new folder for the two files to import in Policy Review")
+		block       = fs.Bool("block", false, "use the blocking form of the rule (answers 403) instead of the log-only one")
+		permit      = fs.String("permit", "", "platform deployment id whose permit allows -block -prepare; needs -admin")
+		accept      = fs.Int("accept-logged", 0, "with -block -prepare: the exact number of real requests the log-only rule logged, once you have checked them")
 		remove      = fs.String("remove", "", "signature id whose rule to take out; needs only -site, -prepare and -config")
 		deployment  = fs.String("deployment", "", "platform deployment id: report whether its rule is running; needs -admin")
 		proof       = fs.String("rollback-proof", "", "folder of a rollback proof on a test site; needs -admin and -probe")
@@ -1756,11 +2238,15 @@ func runPlatformContent(args []string) error {
 	if *deployment != "" && (*proof != "" || *prepare != "") || *proof != "" && *prepare != "" {
 		return errors.New("use only one of -prepare, -deployment and -rollback-proof")
 	}
-	if (*adminAddr != "") != (*deployment != "" || *proof != "") || (*probe != "") != (*proof != "") {
-		return errors.New("-deployment needs -admin; -rollback-proof needs -admin and -probe")
+	blockPrepare := *block && *prepare != ""
+	if blockPrepare != (*permit != "") || *accept != 0 && !blockPrepare || *accept < 0 || blockPrepare && *submit {
+		return errors.New("-block -prepare needs -permit and -admin and cannot be combined with -submit; -permit and -accept-logged are only for it")
 	}
-	if *deployment != "" && !platformLabel.MatchString(*deployment) {
-		return errors.New("-deployment is invalid")
+	if (*adminAddr != "") != (*deployment != "" || *proof != "" || blockPrepare) || (*probe != "") != (*proof != "") {
+		return errors.New("-deployment and -permit need -admin; -rollback-proof needs -admin and -probe")
+	}
+	if *deployment != "" && !platformLabel.MatchString(*deployment) || *permit != "" && !platformLabel.MatchString(*permit) {
+		return errors.New("-deployment or -permit is invalid")
 	}
 	for name, v := range map[string]string{"tenant": *tenant, "instance": *instance} {
 		if !platformLabel.MatchString(v) {
@@ -1832,7 +2318,7 @@ func runPlatformContent(args []string) error {
 	}
 	runID := "waf-" + hex.EncodeToString(nonce)
 	if *deployment != "" {
-		return platformRunReadback(client, admin, p, *config, *site, version, *instance, *deployment, runID, *submit)
+		return platformRunReadback(client, admin, p, *config, *site, version, *instance, *deployment, runID, *submit, *block)
 	}
 	if response, e = client.call(http.MethodGet, path+"/corpora"+query, nil, ""); e != nil {
 		return e
@@ -1846,9 +2332,16 @@ func runPlatformContent(args []string) error {
 		return e
 	}
 
-	rule := platformCompile(p)
+	logOnly, enforcement := platformCompile(p), "LOG"
+	rule := logOnly
+	if *block {
+		rule, enforcement = platformCompileBlock(p), "BLOCK"
+		if current.Mode != "On" {
+			return errors.New("this site only detects and never blocks, so a blocking rule cannot be tested or used on it")
+		}
+	}
 	// An approved earlier version of this rule is replaced, not added twice.
-	clean, _, installed, e := platformOwnBlock(current.Snapshot.Text, p.SignatureID, platformRuleID(rule))
+	clean, old, installed, e := platformOwnBlock(current.Snapshot.Text, p.SignatureID, platformRuleID(rule))
 	if e != nil {
 		return e
 	}
@@ -1856,7 +2349,7 @@ func runPlatformContent(args []string) error {
 	if *proof != "" {
 		stage = &platformStage{Schema: platformHarness, Site: *site, ExportSHA: p.ExportSHA, ArtifactSHA: reviewHash([]byte(rule)), Instance: *instance,
 			ContextSHA: current.ReviewedFor, Build: buildVersion + " " + buildCommit, At: time.Now().UTC().Format(time.RFC3339Nano)}
-		if stage, e = platformProve(*proof, *probe, *probeCA, admin, stage, current, p.SignatureID, rule, corpus); e != nil {
+		if stage, e = platformProve(*proof, *probe, *probeCA, admin, stage, current, p.SignatureID, rule, logOnly, corpus); e != nil {
 			return e
 		}
 		if *submit && stage.Stage != "after" {
@@ -1873,7 +2366,7 @@ func runPlatformContent(args []string) error {
 	}
 	report := &platformReport{Schema: platformHarness, Site: *site, ExportSHA: p.ExportSHA, SignatureID: p.SignatureID, Version: p.SignatureVersion,
 		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.Snapshot.SHA, EngineConfig: current.ConfigSHA,
-		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
+		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, Enforcement: enforcement, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
 		Results: results, Cases: cases, Note: note, Installed: installed, Proof: stage, RunID: runID}
 	var failed error
 	if *submit {
@@ -1881,7 +2374,15 @@ func runPlatformContent(args []string) error {
 		report.Submitted = failed == nil
 	}
 	if *prepare != "" && failed == nil {
-		if report.Prepared, failed = platformPrepare(*prepare, p, current, clean, installed, rule, corpus, results, cases); failed != nil {
+		until := ""
+		if *block {
+			report.Blocking = &platformBlocking{Days: platformObserveDays, Newest: []platformSeenRequest{}}
+			until, failed = platformMayBlock(client, admin, p, current, corpus, report, old, logOnly, *permit, *instance, *accept, pins)
+		}
+		if failed == nil {
+			report.Prepared, failed = platformPrepare(*prepare, p, current, clean, old, installed, rule, until, corpus, results, cases)
+		}
+		if failed != nil {
 			report.Prepared = nil
 			failed = fmt.Errorf("nothing was prepared: %w", failed)
 		}
@@ -1892,12 +2393,50 @@ func runPlatformContent(args []string) error {
 	return failed
 }
 
-func platformRunReadback(client, admin *platformClient, p *platformPackage, config, site, version, instance, deployment, key string, submit bool) error {
+// platformMayBlock decides whether the blocking rule may be prepared, and until
+// when it may be applied. The permit is asked for last, so it is fresh.
+func platformMayBlock(client, admin *platformClient, p *platformPackage, site *platformSite, corpus *platformCorpus, r *platformReport, old, logOnly, deployment, instance string, accept int, pins map[string]bool) (string, error) {
+	if old == r.Rule {
+		return "", errors.New("the site already has exactly this rule")
+	}
+	if old != logOnly {
+		return "", errors.New("this exact rule is not live as log-only on this site")
+	}
+	if e := platformRunningSite(admin, r.Site, site); e != nil {
+		return "", e
+	}
+	since, e := platformLiveSince(admin, site, r.Site, p.SignatureID, logOnly, time.Now())
+	if e != nil {
+		return "", e
+	}
+	r.Blocking.LiveSince = since.UTC().Format(time.RFC3339)
+	if e = platformRecorded(site, logOnly, corpus); e != nil {
+		return "", e
+	}
+	if e = platformLogged(admin, r.Site, platformRuleID(logOnly), r.Blocking); e != nil {
+		return "", e
+	}
+	if r.Blocking.Logged != accept {
+		return "", fmt.Errorf("the log-only rule logged %d real request(s) in the last %d days, and they would be blocked; check them, then add -accept-logged %d", r.Blocking.Logged, platformObserveDays, r.Blocking.Logged)
+	}
+	now := time.Now()
+	id, until, e := platformPermit(client, p, deployment, instance, r.Site, r.ArtifactSHA, r.EngineConfig, corpus, pins, now)
+	if e != nil {
+		return "", e
+	}
+	r.Blocking.PermitID, r.Blocking.Until = id, until.Format(time.RFC3339)
+	return platformApplyBefore(now, until), nil
+}
+
+func platformRunReadback(client, admin *platformClient, p *platformPackage, config, site, version, instance, deployment, key string, submit, block bool) error {
 	current, e := platformLoadSite(config, site, version)
 	if e != nil {
 		return e
 	}
 	rule := platformCompile(p)
+	if block {
+		rule = platformCompileBlock(p)
+	}
 	out := &platformReadback{Schema: platformHarness, Site: site, SignatureID: p.SignatureID, Version: p.SignatureVersion, Deployment: deployment,
 		RulesSHA: current.Snapshot.SHA, ArtifactSHA: reviewHash([]byte(rule)), Package: p.Ended}
 	if out.Desired, e = platformDeployment(client, p, deployment, instance, out.ArtifactSHA); e != nil {
@@ -1905,6 +2444,12 @@ func platformRunReadback(client, admin *platformClient, p *platformPackage, conf
 	}
 	if out.Actual, out.Installed, e = platformActual(p, current, rule); e != nil {
 		return e
+	}
+	if out.Actual == "ENABLED_BLOCK" {
+		if out.Desired == "CANARY_BLOCK" {
+			out.Actual = out.Desired // one rule on one site is all this WAF can limit a trial to
+		}
+		out.NoPermit = platformPermitProblem(client, deployment, instance)
 	}
 	// Last, so the answer is about what runs now.
 	if e = platformRunningSite(admin, site, current); e != nil {
@@ -1918,5 +2463,28 @@ func platformRunReadback(client, admin *platformClient, p *platformPackage, conf
 	if e = platformPrint(out); e != nil {
 		return e
 	}
+	if failed == nil && out.NoPermit != "" {
+		failed = errors.New("the rule is blocking without a valid permit: switch it back to log-only or remove it, or renew the approval")
+	}
 	return failed
+}
+
+// platformPermitProblem says why a rule that already blocks should no longer do
+// so. It never stands in the way of reporting that it does.
+func platformPermitProblem(c *platformClient, deployment, instance string) string {
+	v, e := c.call(http.MethodGet, "/api/v1/detection/product-deployments/"+url.PathEscape(deployment)+"/block-permit?product_instance_id="+url.QueryEscape(instance), nil, "")
+	if e != nil {
+		return "the permit could not be checked: " + e.Error()
+	}
+	r := platformRoot(v)
+	if r.m["state"] == "VALID" {
+		return ""
+	}
+	why := "the platform no longer permits it"
+	if list, _ := r.m["reasons"].([]any); len(list) > 0 {
+		if s, ok := list[0].(string); ok {
+			why = fmt.Sprintf("%.300q", s)
+		}
+	}
+	return why
 }

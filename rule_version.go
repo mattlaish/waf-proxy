@@ -394,6 +394,9 @@ func reviewRuleChanges(rt *runtimeState, candidate Config) error {
 			if !ok || live != v.Previous || v.ContextSHA != ruleContext(rt.cfg, old) || v.ContextSHA != ruleContext(candidate, next) {
 				return errors.New("active rule snapshot or context changed")
 			}
+			if err := platformSwitchesOnBlocking(live.Text, v.Current.Text, time.Now()); err != nil {
+				return err
+			}
 			if rulebundle.Is(v.Current.Text) {
 				rep, ok := parseRuleReplay(v.Report)
 				if !ok || rep.PolicySHA != reviewHash([]byte(ruleEffectiveDirectives(candidate, next))) {
