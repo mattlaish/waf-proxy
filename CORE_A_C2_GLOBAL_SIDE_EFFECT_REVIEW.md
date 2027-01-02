@@ -55,7 +55,7 @@ The question here is what each global action changes beyond the thing the caller
 | `POST /api/crawl` | Operator | GET requests to the named site's own configured backend, from this node, not inspected by the WAF | 1 crawl per site, ≤2,000 pages, depth ≤12, 2 min, 60 ms between requests, 2 MiB per page, same origin only, no redirects followed, no cookies or credentials | Links containing logout, signout, delete, destroy or remove are skipped; this is a name heuristic, so a backend that changes state on an ordinarily named GET link could still be hit. Seeds from live traffic are only paths that already passed the WAF and reached the backend (recorded in the response hook), re-sent without query or body, so a crawl never replays a blocked request. |
 | `POST /api/sitemap/clear` | Reviewer | The named site's map, signals and learning | Refused while a crawl runs; restored if saving fails | Site-local. An unknown site name changes nothing. |
 | `POST /api/learn/clear` | Reviewer | The named site's learning state | — | Site-local. An unknown site name changes nothing. |
-| `POST /api/notifications/{read,handle,dismiss}` | Reviewer (break-glass admitted for read and dismiss) | The shared notification state every console user sees | Identity re-checked after each wait, audit intent and outcome | Shared by design: one reviewer's dismissal hides the item for everyone. Break-glass admission still awaits owner confirmation (finding 3 of the route matrix). |
+| `POST /api/notifications/{read,handle,dismiss}` | Reviewer (break-glass admitted for read and dismiss) | The shared notification state every console user sees | Identity re-checked after each wait, audit intent and outcome | Shared by design: one reviewer's dismissal hides the item for everyone. Break-glass admission confirmed by the owner on 2027-01-02. |
 | `POST /api/notifications/test`, `POST /api/syslog/test` | Named operator | One message to the active configured destination | Pinned to the destination's generation and token, audit capacity reserved | No caller-supplied destination, so no open relay. |
 | `POST /api/ha/sync` | Named operator | Resumes peer synchronization, both nodes | Existing peer transaction checks | Intended to affect the peer. |
 | `POST /api/security/websocket-governance/terminate` | Named admin | One live WebSocket session selected by runtime epoch and session ID | Identity re-checked under the apply lock, audit reserved before acting | Only the named session. |
@@ -73,6 +73,6 @@ Site-scoped identities cannot reach any of these (`TestCoreC2ScopedReviewerNever
 
 Tests: `TestCoreOperationalActionsAdmitted` now blocks one IP on two sites, unblocks it on one, and checks the other stays blocked, that an empty site, a bad IP and a missing block are refused without changing anything, and that the audit records site, IP and count. Making unblock ignore the site fails it.
 
-Left open: finding 3 (break-glass notification read/dismiss) needs owner confirmation; the AI connector test has no rate limit; the crawler's destructive-link filter is a name heuristic.
+Left open: the AI connector test has no rate limit; the crawler's destructive-link filter is a name heuristic.
 
 <!-- documentation-review: 2027-01-02; classification: Convergence A C2 global handler side-effect review; current-authority: DOCUMENTATION_INDEX.md -->
