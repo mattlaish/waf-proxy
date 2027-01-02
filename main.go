@@ -1229,9 +1229,11 @@ type server struct {
 	tlsFrontend         *tlsFrontendPublisher
 	tlsTickets          *tlsSessionTicketManager
 	bootCfg             Config
-	dashboard           *owiConnector
-	scanner             *scannerAdapter // immutable local startup scanner, nil when OFF
-	uploadGate          *uploadScanGate // immutable eligible-site startup gate, nil when scanner OFF
+	// apiStateStartup is set once at startup, before the admin server runs.
+	apiStateStartup *apiStateStartupStatus
+	dashboard       *owiConnector
+	scanner         *scannerAdapter // immutable local startup scanner, nil when OFF
+	uploadGate      *uploadScanGate // immutable eligible-site startup gate, nil when scanner OFF
 }
 
 // Listener address/protocol changes reconcile live; immutable bound-server
@@ -2767,6 +2769,13 @@ func main() {
 		}
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "platform-readback" {
+		if err := runPlatformReadback(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "PLATFORM_READBACK_REFUSED:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "platform-content" {
 		if err := runPlatformContent(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "PLATFORM_CONTENT_REFUSED:", err)
@@ -3044,8 +3053,11 @@ func main() {
 		log.Error("invalid TLS session-ticket secret", "err", err)
 		os.Exit(1)
 	}
-	if cfg.HA.Enabled && !tlsTickets.enabled() {
-		log.Warn("HA TLS session resumption is process-local; configure the same purpose-separated WAF_TLS_SESSION_TICKET_SECRET on both nodes for cross-node/restart resumption")
+	// On an HA pair with a pinned peer lane and no shared secret, the active
+	// node generates ticket keys and the standby copies them (ha_ticket_sync.go).
+	useTicketRing := cfg.HA.Enabled && haPeerLaneConfig(cfg.HA) && !tlsTickets.enabled()
+	if cfg.HA.Enabled && !tlsTickets.enabled() && !useTicketRing {
+		log.Warn("HA TLS session resumption is process-local; configure the same purpose-separated WAF_TLS_SESSION_TICKET_SECRET on both nodes, or typed peer transactions with a pinned peer certificate for shared ticket keys")
 	}
 
 	root, err := filepath.Abs(*browseRoot)
@@ -3089,6 +3101,15 @@ func main() {
 		tlsFrontend:         newTLSFrontendPublisher(log),
 		tlsTickets:          tlsTickets,
 		bootCfg:             cfg,
+	}
+	if useTicketRing {
+		if err := tlsTickets.enableTicketRing(tlsTicketRingPath(*configPath), func() bool {
+			rt := s.rt.Load()
+			return rt != nil && rt.cfg.HA.Role == "primary"
+		}); err != nil {
+			log.Error("HA TLS ticket ring unavailable", "err", err)
+			os.Exit(1)
+		}
 	}
 	s.scanner, s.uploadGate, err = configuredUploadScanning(cfg)
 	if err != nil {
@@ -3164,10 +3185,12 @@ func main() {
 		log.Error("could not load saved GraphQL security state")
 		os.Exit(1)
 	}
-	if rep, err := verifyAPIStateManifest(*configPath); err != nil {
-		log.Warn("could not verify API state manifest", "err", err)
-	} else if rep.Present && !rep.Consistent {
-		log.Warn("API state manifest mismatch detected", "missing", rep.Missing, "mismatched", rep.Mismatched, "added", rep.Added)
+	apiStart := checkAPIStateAtStartup(*configPath, time.Now())
+	s.apiStateStartup = &apiStart
+	if apiStart.Error != "" {
+		log.Warn("could not verify API state manifest", "err", apiStart.Error)
+	} else if apiStart.MixedSet {
+		log.Warn("API state files are from different saves (crash during a save); they loaded and the next periodic save settles them", "missing", apiStart.Report.Missing, "mismatched", apiStart.Report.Mismatched, "added", apiStart.Report.Added)
 	}
 	if err := s.apply(cfg); err != nil {
 		log.Error("initial build failed", "err", err)
@@ -3255,6 +3278,9 @@ func main() {
 
 	// ── admin listener ──
 	admin := newAdminServer(s, *adminToken, *haPeerToken, log)
+	if apiStart.MixedSet {
+		admin.audit.add("system:startup", "api_state.mixed_set_detected", apiStart.detail())
+	}
 	admin.socDir = filepath.Join(filepath.Dir(outboxPath), "soc-workflow")
 	admin.socOutbox = outboxPath
 	adminSrv := &http.Server{
@@ -3327,6 +3353,12 @@ func main() {
 	go s.runWatchdog(wdStop) // opt-in hardware watchdog feeder (no-op unless configured)
 	<-ctx.Done()
 	log.Info("shutting down")
+	// One deadline for the whole stop, inside systemd's TimeoutStopSec.
+	drain, shutDeadline, drainCapped := shutdownPlan(time.Now(), drainDelay())
+	disarmWatchdog := armShutdownWatchdog(shutDeadline, os.Exit, func() {
+		log.Error("shutdown overran its deadline; exiting with retained state requiring review")
+	})
+	defer disarmWatchdog()
 	close(metricsStop)
 	close(debugStop)
 	// Managed service IPs intentionally survive a routine stop/restart. They are
@@ -3339,11 +3371,14 @@ func main() {
 		rt.wsLifecycle.drain(wsEndShutdown)
 	}
 	close(wdStop) // stop feeding the hardware watchdog on clean shutdown
-	if d := drainDelay(); d > 0 {
-		log.Info("draining", "seconds", int(d.Seconds()))
-		time.Sleep(d)
+	if drainCapped {
+		log.Warn("WAF_DRAIN_SECONDS shortened so shutdown finishes inside the service stop timeout", "seconds", int(drain.Seconds()))
 	}
-	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	if drain > 0 {
+		log.Info("draining", "seconds", int(drain.Seconds()))
+		time.Sleep(drain)
+	}
+	shutCtx, cancel := context.WithDeadline(context.Background(), shutDeadline)
 	defer cancel()
 	// Preserve the existing cleanup sequence even when an individual component
 	// cannot confirm shutdown. A completed wait is not a persistence receipt.
@@ -3360,29 +3395,31 @@ func main() {
 	}
 	recordShutdownResult("data-plane listeners", s.listenMgr.shutdown(shutCtx))
 	if s.dashboard != nil {
-		recordShutdownResult("dashboard final persistence", s.dashboard.close())
+		recordShutdownResult("dashboard final persistence", runBounded(shutCtx, s.dashboard.close))
 	}
 	close(tlsTicketStop)
 	if rt := s.rt.Load(); rt != nil {
-		rt.close()
+		recordShutdownResult("runtime close", runBounded(shutCtx, func() error { rt.close(); return nil }))
 	}
 	// Drain existing observation queues before the final persistence snapshots.
 	// If listener shutdown timed out, active producers may still exist; the
 	// incomplete outcome above must not be represented as a complete drain.
-	if s.observations != nil {
-		s.observations.stopAndDrain()
-	}
-	if s.sequence != nil {
-		s.sequence.stopAndDrain()
-	}
-	if s.graphql != nil {
-		s.graphql.stopAndDrain()
-	}
-	if s.objectRelationships != nil {
-		s.objectRelationships.stopAndDrain()
-	}
-	if s.matchLogs != nil {
-		s.matchLogs.stopAndDrain()
+	// Each drain is bounded: a worker stuck on disk is recorded, not waited on.
+	for _, d := range []struct {
+		name string
+		on   bool
+		fn   func()
+	}{
+		{"observation drain", s.observations != nil, func() { s.observations.stopAndDrain() }},
+		{"sequence drain", s.sequence != nil, func() { s.sequence.stopAndDrain() }},
+		{"GraphQL drain", s.graphql != nil, func() { s.graphql.stopAndDrain() }},
+		{"object relationship drain", s.objectRelationships != nil, func() { s.objectRelationships.stopAndDrain() }},
+		{"match log drain", s.matchLogs != nil, func() { s.matchLogs.stopAndDrain() }},
+	} {
+		if d.on {
+			fn := d.fn
+			recordShutdownResult(d.name, runBounded(shutCtx, func() error { fn(); return nil }))
+		}
 	}
 	close(sitemapStop)  // final site-map flush includes drained observations
 	close(apiStateStop) // final API intelligence flush includes drained observations

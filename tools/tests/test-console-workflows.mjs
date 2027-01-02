@@ -31,8 +31,11 @@ test('webhook removal is cancellable, undoable and draft-only until reviewed App
   await s.page.locator('#nt_clear_webhook').click();await choice(s.page,'stage');await s.page.locator('#nt_save').click();await s.page.locator('#ux_change_state').filter({hasText:'Draft saved'}).waitFor();
   const saved=writes(s.calls).find(c=>c.path==='/api/config?draft=1').body;assert.equal(saved.notify.clear_webhook,true);assert.equal(saved.notify.attack_threshold,25);assert.equal(saved.notify.webhook_url,'');
   assert.equal(writes(s.calls).some(c=>c.method==='DELETE'),false);
-  await s.page.locator('#ux_review').click();await choice(s.page,'apply');await s.page.locator('#ux_change_state').filter({hasText:'matches active settings'}).waitFor();
-  assert.equal(s.active.notify.webhook_url,'');assert.equal(s.active.notify.clear_webhook,undefined);assert.equal(s.active.notify.attack_threshold,25);assert.deepEqual(s.errors,[]);
+  await s.page.locator('#ux_review').click();await choice(s.page,'apply');await s.page.locator('#view-policy-review.sel').waitFor();
+  const prop=proposalOf(s.calls);assert.ok(prop,'Apply prepares a reviewed proposal');
+  const svc=prop.policy.service_settings;assert.equal(svc.notify.attack_threshold,25);assert.equal(svc.secret_fingerprints.find(f=>f.field==='notify.webhook_url').fingerprint,'');
+  assert.equal(writes(s.calls).some(c=>c.path==='/api/config'),false,'no direct activation');
+  assert.notEqual(s.active.notify.webhook_url,undefined,'active settings unchanged until the proposal is applied');assert.deepEqual(s.errors,[]);
  }finally{await s.close();}
 });
 
@@ -163,7 +166,7 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
       }
       if (method === 'PUT') {
         if (url.searchParams.has('draft')) draft = clone(body);
-        else { const applied=clone(body);if(applied.notify?.clear_webhook){applied.notify.webhook_url='';delete applied.notify.clear_webhook;}Object.assign(active, applied);draft = null;return send({config:clone(active),applied:true,apply_ready:true}); }
+        else { return send({ error: 'review_required: submit an exact policy proposal and confirm its version separately' }, 409); }
         return send({ config: clone(body), draft: url.searchParams.has('draft'), applied: !url.searchParams.has('draft'), apply_ready: true });
       }
       return send(clone(url.searchParams.has('draft') ? (draft || active) : active));
@@ -190,9 +193,12 @@ async function session({ failures = {}, holds = {}, role = 'admin', pagePolicies
       ] : []);
     }
     if (path.startsWith('/api/pagepolicy?')) return send(clone(active.sites[0].page_policies));
-    const projection=()=>({engine_mode:active.engine_mode,policies:clone(active.policies),sites:active.sites.map(s=>({name:s.name,policy:s.policy,engine_mode:s.engine_mode||'',page_policies:clone(s.page_policies||[]),...(s.temporary_exception?{temporary_exception:s.temporary_exception}:{})}))});
+    // Mirrors the server's reviewed scopes closely enough for the console:
+    // site inventory and service settings (secrets appear only as a marker).
+    const serviceOf=c=>{const n={...(c.notify||{})};const hook=n.clear_webhook?'':(n.webhook_url||'');delete n.webhook_url;delete n.clear_webhook;delete n.durable_ingress;return {notify:n,syslog:clone(c.syslog||{}),ai:{...(c.ai||{}),api_key:''},sites:c.sites.map(s=>({name:s.name,ai_mode:s.ai_mode||'',login_captcha:s.login_captcha||null})),secret_fingerprints:[{field:'notify.webhook_url',fingerprint:hook?'sha256:'+hook.length:''}]};};
+    const projection=(c=active)=>({engine_mode:c.engine_mode,policies:clone(c.policies),sites:c.sites.map(s=>({name:s.name,policy:s.policy,engine_mode:s.engine_mode||'',page_policies:clone(s.page_policies||[]),...(s.temporary_exception?{temporary_exception:s.temporary_exception}:{})})),site_inventory:{sites:c.sites.map(s=>({name:s.name,listen:s.listen,hostnames:clone(s.hostnames||[]),pool:s.pool,policy:s.policy,preserve_host:!!s.preserve_host}))},service_settings:serviceOf(c)});
     if(path==='/api/policy-review/history')return send({journal_healthy:true,versions:[]});
-    if(path==='/api/policy-review'&&method==='GET')return send({active:projection(),base_sha256:'base-'+policyRevision,review:proposal,authorization_mode:'single_actor'});
+    if(path==='/api/policy-review'&&method==='GET')return send({active:projection(),draft_projection:draft?projection(draft):null,base_sha256:'base-'+policyRevision,review:proposal,authorization_mode:'single_actor'});
     if(path==='/api/policy-review'&&method==='POST'){
       if(!['admin','operator'].includes(role)||body.base_sha256!=='base-'+policyRevision)return send({error:'forbidden or stale'},403);
       proposal={version:'version-'+policyRevision,author:'operator',base_sha256:body.base_sha256,target_sha256:'target-'+policyRevision,state:'pending',expires_at:new Date(Date.now()+60000).toISOString(),after:clone(body.policy)};
@@ -217,6 +223,7 @@ const tab = (page, name) => page.locator('.tab[data-view="' + name + '"]').click
 const choice = (page, value) => page.locator('#ux_dialog [data-dialog-choice="' + value + '"]').click();
 const submit = page => page.locator('#ux_form button[type="submit"]').click();
 const writes = calls => calls.filter(c => !['GET', 'HEAD'].includes(c.method));
+const proposalOf = calls => calls.filter(c => c.path === '/api/policy-review' && c.method === 'POST').at(-1)?.body;
 
 test('TOTP enrollment sends fresh proof and activates only after a confirmed code', async () => {
   const s = await session({ authMethod: 'password' }); const requests = [];
@@ -252,6 +259,43 @@ test('TOTP enrollment sends fresh proof and activates only after a confirmed cod
   } finally { await s.close(); }
 });
 
+test('new setting forms save into the draft and keep reviewed-elsewhere fields', async () => {
+  const s = await session();
+  try {
+    s.active.notify = { ...(s.active.notify || {}), durable_ingress: true };
+    await s.page.reload();await s.page.locator('#ux_change_state').filter({ hasText: 'matches active settings' }).waitFor();
+    await s.page.evaluate(() => {
+      const set = (id, v) => { const el = document.getElementById(id); if (el.type === 'checkbox') el.checked = v; else el.value = v; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); };
+      set('rules', '/etc/waf/rules/global.conf'); set('request_body_limit', '2097152');
+      set('ai_workers', '4'); set('ai_queue_size', '900');
+      set('ha_node_id', 'waf-a'); set('ha_peer_node_id', 'waf-b'); set('ha_peer_cert_sha256', 'AB'.repeat(32)); set('ha_peer_transactions', true);
+    });
+    await s.page.locator('#ux_save').click();
+    await s.page.locator('#ux_change_state').filter({ hasText: 'Draft saved' }).waitFor();
+    let body = writes(s.calls).filter(c => c.path === '/api/config?draft=1').at(-1).body;
+    assert.equal(body.rules, '/etc/waf/rules/global.conf'); assert.equal(body.request_body_limit, 2097152);
+    assert.equal(body.ai.workers, 4); assert.equal(body.ai.queue_size, 900);
+    assert.deepEqual([body.ha.node_id, body.ha.peer_node_id, body.ha.peer_cert_sha256, body.ha.peer_transactions], ['waf-a', 'waf-b', 'ab'.repeat(32), true]);
+    assert.equal(body.notify.durable_ingress, true, 'durable ingress is carried, not dropped');
+    // Login CAPTCHA is saved to the chosen site in the draft.
+    await tab(s.page, 'policy-review');await s.page.locator('#view-policy-review.sel').waitFor();
+    // The Policy Review view finishes loading asynchronously; open the
+    // enclosing sections until the form is visible.
+    await s.page.waitForFunction(() => { const el = document.getElementById('cfg_cap_site'); for (let d = el.closest('details'); d; d = d.parentElement?.closest('details')) d.open = true; return el.checkVisibility(); });
+    await s.page.locator('#cfg_cap_site').selectOption('shop');
+    await s.page.locator('#cfg_cap_enabled').check();
+    await s.page.locator('#cfg_cap_secret').fill('0123456789abcdef0123');
+    await s.page.locator('#cfg_cap_difficulty').fill('14');
+    await s.page.locator('#cfg_cap_save').click();
+    await s.page.locator('#toast').filter({ hasText: 'CAPTCHA saved' }).waitFor();
+    body = writes(s.calls).filter(c => c.path === '/api/config?draft=1').at(-1).body;
+    const lc = body.sites.find(x => x.name === 'shop').login_captcha;
+    assert.equal(lc.enabled, true); assert.equal(lc.provider, 'self'); assert.equal(lc.difficulty_bits, 14); assert.equal(lc.secret_key, '0123456789abcdef0123');
+    assert.equal(await s.page.locator('#cfg_cap_secret').inputValue(), '', 'secret cleared from the form after saving');
+    assert.deepEqual(s.errors, []);
+  } finally { await s.close(); }
+});
+
 test('browser startup, dashboard signals and responsive layout', async () => {
   const s = await session();
   try {
@@ -281,8 +325,10 @@ test('unsaved navigation cancel, draft save and apply cancellation do not activa
     assert.equal(writes(s.calls).filter(c => c.path === '/api/config').length, 0);
     await s.page.locator('#ux_review').click();
     await choice(s.page, 'apply');
-    await s.page.locator('#ux_change_state').filter({ hasText: 'matches active settings' }).waitFor();
-    assert.equal(writes(s.calls).filter(c => c.path === '/api/config').length, 1);
+    await s.page.locator('#view-policy-review.sel').waitFor();
+    // The server never activates a direct write; Apply prepares one isolated proposal.
+    assert.equal(writes(s.calls).filter(c => c.path === '/api/config').length, 0);
+    assert.equal(proposalOf(s.calls).policy.site_inventory.sites[0].name, 'renamed');
     assert.deepEqual(s.errors, []);
   } finally { await s.close(); }
 });
@@ -668,8 +714,8 @@ test('saved-draft controls hide when the server reports no saved draft and retur
     assert.equal(await s.page.locator('#ux_discard_draft').isVisible(), true);
     assert.equal(await s.page.locator('#ux_resume_draft').isVisible(), true);
     await s.page.locator('#ux_review').click();await choice(s.page, 'apply');
-    await s.page.locator('#ux_change_state').filter({ hasText: 'matches active settings' }).waitFor();
-    assert.equal(await s.page.locator('#ux_discard_draft').isHidden(), true);
+    await s.page.locator('#view-policy-review.sel').waitFor();
+    assert.equal(proposalOf(s.calls).policy.site_inventory.sites[0].listen, ':8081');
     assert.deepEqual(s.errors, []);
   } finally { await s.close(); }
 });

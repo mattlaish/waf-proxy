@@ -461,6 +461,26 @@ func cloneDiffsMap(in map[string][]ContractDiff) map[string][]ContractDiff {
 	return out
 }
 
+// apiStateSaveItem is one store in the periodic API state save cycle.
+type apiStateSaveItem struct {
+	name string
+	save func(string) error
+}
+
+// apiStateSaveItems lists the 11 stores the periodic save writes, in order.
+// Each file is written on its own; a crash part way leaves a mixed set, which
+// the stores tolerate (TestAPIStateMixedSetsLoadAndRecover).
+func apiStateSaveItems(ops *apiOperationStore, schema *schemaStore, contracts *contractStore, positive *positiveSchemaStore, identity *apiIdentityStore, sequence *sequenceStore, objectLocators *objectLocatorStore, objectRelationships *objectRelationshipStore, bolaCandidates *bolaDetectionStore, bolaPolicy *bolaPolicyStore, graphql *graphqlStore) []apiStateSaveItem {
+	return []apiStateSaveItem{
+		{"operation", ops.save}, {"schema", schema.save},
+		{"contract", contracts.save}, {"positive_schema", positive.save},
+		{"identity", identity.save}, {"sequence", sequence.save},
+		{"object_locator", objectLocators.save}, {"object_relationship", objectRelationships.save},
+		{"bola_candidate", bolaCandidates.save}, {"bola_policy", bolaPolicy.save},
+		{"graphql", graphql.save},
+	}
+}
+
 func startAPISecurityAutosave(configPath string, every time.Duration, stop <-chan struct{}, wg *sync.WaitGroup, ops *apiOperationStore, schema *schemaStore, contracts *contractStore, positive *positiveSchemaStore, identity *apiIdentityStore, sequence *sequenceStore, objectLocators *objectLocatorStore, objectRelationships *objectRelationshipStore, bolaCandidates *bolaDetectionStore, bolaPolicy *bolaPolicyStore, graphql *graphqlStore) <-chan error {
 	if every <= 0 {
 		every = time.Minute
@@ -476,17 +496,7 @@ func startAPISecurityAutosave(configPath string, every time.Duration, stop <-cha
 			beginAPIStateSaveCycle(configPath)
 			// Keep attempting every existing store even if an earlier store fails.
 			var errs []error
-			for _, item := range []struct {
-				name string
-				save func(string) error
-			}{
-				{"operation", ops.save}, {"schema", schema.save},
-				{"contract", contracts.save}, {"positive_schema", positive.save},
-				{"identity", identity.save}, {"sequence", sequence.save},
-				{"object_locator", objectLocators.save}, {"object_relationship", objectRelationships.save},
-				{"bola_candidate", bolaCandidates.save}, {"bola_policy", bolaPolicy.save},
-				{"graphql", graphql.save},
-			} {
+			for _, item := range apiStateSaveItems(ops, schema, contracts, positive, identity, sequence, objectLocators, objectRelationships, bolaCandidates, bolaPolicy, graphql) {
 				if err := item.save(configPath); err != nil {
 					errs = append(errs, fmt.Errorf("%s: %w", item.name, err))
 				}

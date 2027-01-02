@@ -41,16 +41,24 @@ type reviewPolicySet struct {
 	Topology         *reviewTopologyInventory `json:"topology,omitempty"`
 	SiteInventory    *reviewSiteInventory     `json:"site_inventory,omitempty"`
 	ProfileInventory *[]Profile               `json:"profile_inventory,omitempty"`
+	ServiceSettings  *reviewServiceSettings   `json:"service_settings,omitempty"`
 }
 
 func policyProjection(c Config) reviewPolicySet {
-	p := reviewPolicySet{EngineMode: c.EngineMode, Policies: c.Policies, Sites: make([]reviewSitePolicy, 0, len(c.Sites)), RuntimeSettings: reviewedRuntimeSettings(c), Routing: reviewedRouting(c), Topology: reviewedTopology(c), SiteInventory: reviewedSiteInventory(c), ProfileInventory: reviewedProfiles(c)}
+	p := reviewPolicySet{EngineMode: c.EngineMode, Policies: c.Policies, Sites: make([]reviewSitePolicy, 0, len(c.Sites)), RuntimeSettings: reviewedRuntimeSettings(c), Routing: reviewedRouting(c), Topology: reviewedTopology(c), SiteInventory: reviewedSiteInventory(c), ProfileInventory: reviewedProfiles(c), ServiceSettings: reviewedServiceSettings(c)}
 	for _, s := range c.Sites {
 		p.Sites = append(p.Sites, reviewSitePolicy{s.Name, s.Policy, s.EngineMode, s.PagePolicies, s.TemporaryException, s.RuleVersion, s.LoginObservation, s.SignalObservation, s.ThreatPolicy, s.CSRFContract, s.CookieContract, s.WebSocketProtocol, s.UploadPolicy})
 	}
 	return p
 }
 func reviewCandidate(current Config, p reviewPolicySet) (Config, error) {
+	return reviewCandidateWithDraft(current, p, nil)
+}
+
+// reviewCandidateWithDraft builds the candidate; draft may supply new secret
+// values for a reviewed service settings change (see reviewServiceSettings).
+func reviewCandidateWithDraft(current Config, p reviewPolicySet, draft *Config) (Config, error) {
+	serviceChanged := p.ServiceSettings != nil && !sameJSON(p.ServiceSettings, reviewedServiceSettings(current))
 	if p.RuntimeSettings != nil && p.RuntimeSettings.DurableSecurityHistoryIngress == nil {
 		settings := *p.RuntimeSettings
 		value := current.DurableSecurityHistoryIngress
@@ -62,6 +70,9 @@ func reviewCandidate(current Config, p reviewPolicySet) (Config, error) {
 		return Config{}, err
 	}
 	if changed, err := applyReviewedSiteInventory(current, &c, p); changed || err != nil {
+		if err == nil && serviceChanged {
+			err = serviceErr("service settings change must be reviewed on its own; apply the other changes first")
+		}
 		if err != nil {
 			return Config{}, err
 		}
@@ -74,6 +85,9 @@ func reviewCandidate(current Config, p reviewPolicySet) (Config, error) {
 		return c, nil
 	}
 	if changed, err := applyReviewedProfiles(current, &c, p); changed || err != nil {
+		if err == nil && serviceChanged {
+			err = serviceErr("service settings change must be reviewed on its own; apply the other changes first")
+		}
 		if err != nil {
 			return Config{}, err
 		}
@@ -89,6 +103,9 @@ func reviewCandidate(current Config, p reviewPolicySet) (Config, error) {
 		return Config{}, errors.New("complete policy projection required")
 	}
 	if err := applyReviewedRuntimeSettings(current, &c, p); err != nil {
+		return Config{}, err
+	}
+	if err := applyReviewedServiceSettings(current, &c, p, draft); err != nil {
 		return Config{}, err
 	}
 	topology, err := applyReviewedTopology(current, &c, p)
@@ -357,6 +374,19 @@ func reviewAuditDetail(p policyReview) string {
 func (a *adminServer) reviewAudit(id identity, action string, p policyReview) bool {
 	return a.audit != nil && a.audit.add(policyReviewActor(id), "policy_review."+action, reviewAuditDetail(p))
 }
+
+// policyReviewRuleBases is each site's running rule snapshot as Policy Review
+// shows it (also read back by platform-readback).
+func policyReviewRuleBases(rt *runtimeState) map[string]any {
+	ruleBases := map[string]any{}
+	for _, site := range rt.cfg.Sites {
+		if snap, ok := rt.ruleSnapshots[site.Name]; ok {
+			ruleBases[site.Name] = map[string]any{"snapshot": snap, "context_sha256": ruleContext(rt.cfg, site), "effective_directives": ruleEffectiveDirectives(rt.cfg, site), "effective_directives_sha256": reviewHash([]byte(ruleEffectiveDirectives(rt.cfg, site)))}
+		}
+	}
+	return ruleBases
+}
+
 func (a *adminServer) handlePolicyReview(w http.ResponseWriter, r *http.Request) {
 	oidcHeaders(w)
 	s := a.srv
@@ -389,12 +419,7 @@ func (a *adminServer) handlePolicyReview(w http.ResponseWriter, r *http.Request)
 			status[site.Name] = state
 		}
 	}
-	ruleBases := map[string]any{}
-	for _, site := range rt.cfg.Sites {
-		if snap, ok := rt.ruleSnapshots[site.Name]; ok {
-			ruleBases[site.Name] = map[string]any{"snapshot": snap, "context_sha256": ruleContext(rt.cfg, site), "effective_directives": ruleEffectiveDirectives(rt.cfg, site), "effective_directives_sha256": reviewHash([]byte(ruleEffectiveDirectives(rt.cfg, site)))}
-		}
-	}
+	ruleBases := policyReviewRuleBases(rt)
 	siteLifecycleAdmitted := a.policyReviewIdentity(r, roleAdmin) && !rt.cfg.HA.Enabled && nativeLifecycleAllowed(rt.cfg) && rt.cfg.reviewExceptionRuntimeAllowed() && validateSiteLifecycleState(rt.cfg) == nil
 	for _, site := range rt.cfg.Sites {
 		if site.TemporaryException != nil {
@@ -422,14 +447,27 @@ func (a *adminServer) handlePolicyReview(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "policy review authority changed", 403)
 		return
 	}
-	writeJSON(w, map[string]any{"site_lifecycle_admitted": siteLifecycleAdmitted, "site_lifecycle_choices": choices, "ha_policy_transfer": buildHAPolicyTransfer(rt, time.Now()), "rule_version_bases": ruleBases, "temporary_exception_status": status, "active": policyProjection(rt.cfg), "base_sha256": reviewHash(base), "review": a.review, "mandatory": false, "authorization_mode": "single_actor", "emergency_bypass": false})
+	// The saved draft's projection lets the console turn form edits into one
+	// isolated proposal per scope. Secrets appear only as fingerprints.
+	var draftProjection any
+	if s.configPath != "" {
+		if d, ok, err := loadDraftConfig(s.configPath); err == nil && ok {
+			draftProjection = policyProjection(d)
+		}
+	}
+	writeJSON(w, map[string]any{"draft_projection": draftProjection, "site_lifecycle_admitted": siteLifecycleAdmitted, "site_lifecycle_choices": choices, "ha_policy_transfer": buildHAPolicyTransfer(rt, time.Now()), "rule_version_bases": ruleBases, "temporary_exception_status": status, "active": policyProjection(rt.cfg), "base_sha256": reviewHash(base), "review": a.review, "mandatory": false, "authorization_mode": "single_actor", "emergency_bypass": false})
 }
 
 // Shared submission checks: preparation has no proposal or apply authority.
 func (a *adminServer) checkedReviewCandidate(w http.ResponseWriter, r *http.Request, rt *runtimeState, policy reviewPolicySet, emergency *reviewEmergency, now time.Time) (Config, bool) {
-	c, err := reviewCandidate(rt.cfg, policy)
+	c, err := reviewCandidateWithDraft(rt.cfg, policy, readConfigDraftForReview(a.srv.configPath))
 	if err != nil {
-		http.Error(w, "invalid or unsupported policy candidate", 422)
+		var se serviceSettingsError
+		if errors.As(err, &se) {
+			http.Error(w, "invalid or unsupported policy candidate: "+se.msg, 422)
+		} else {
+			http.Error(w, "invalid or unsupported policy candidate", 422)
+		}
 		return Config{}, false
 	}
 	if c.HA.Enabled && c.HA.SyncConfig && (!a.haPeerReady(c.HA) || c.HA.Role != "primary" || emergency != nil || !haPeerPolicyOnly(rt.cfg, c)) {
@@ -739,12 +777,16 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 			return
 		}
 	} else {
-		c, err = reviewCandidate(rt.cfg, proposal)
+		c, err = reviewCandidateWithDraft(rt.cfg, proposal, readConfigDraftForReview(s.configPath))
 	}
 	if err != nil {
 		http.Error(w, "candidate invalid", 409)
 		return
 	}
+	// A draft whose edits produced this change stays offered afterwards, so
+	// its remaining sections can be reviewed next.
+	freshDraft, hasFreshDraft, _ := loadDraftConfig(s.configPath)
+	keepDraft := !account && hasFreshDraft && draftCoversChange(rt.cfg, c, freshDraft)
 	if !account && in.Action == "apply" && !a.policyReviewIdentity(r, roleOperator) && !reviewPagePolicyOnlyChanged(rt.cfg, c) {
 		http.Error(w, "non-page-policy changes require operator or administrator", 403)
 		return
@@ -848,7 +890,8 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 		return
 	}
 	if peerApply {
-		if err := a.reserveHAPeerSender(journal, rt, c, *p, digest); err != nil {
+		prepare, err := a.reserveHAPeerSender(journal, rt, c, *p, digest)
+		if err != nil {
 			p.State = "apply_failed_or_uncertain"
 			http.Error(w, "HA reservation unavailable; original review held for reconciliation", 503)
 			return
@@ -866,6 +909,27 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 				return
 			}
 			http.Error(w, "review expired or session revoked before HA apply", 409)
+			return
+		}
+		// Two-phase commit (owner decision 2027-01-01): the standby must
+		// validate and prepare the exact change before this node commits.
+		// If it cannot, nothing is applied on either node.
+		if reason := a.haPeerPrepare(r.Context(), c.HA, prepare); reason != "" {
+			if a.audit != nil {
+				a.audit.add("system:ha_peer", "ha_peer.prepare_refused", "transaction="+p.Version+" reason="+reason)
+			}
+			if !a.reviewAudit(id, "intent_expired_or_session_revoked", *p) || journal.finish(p.Version, digest, "not_dispatched") != nil {
+				p.State = "apply_failed_or_uncertain"
+				http.Error(w, "HA cancellation uncertain", 503)
+				return
+			}
+			releaseUploadDrains(uploadDrains)
+			if a.cancelHAPeerSender(journal, rt, p.Version) != nil {
+				p.State = "apply_failed_or_uncertain"
+				http.Error(w, "local cancellation retained; HA reconciliation required", 503)
+				return
+			}
+			http.Error(w, "HA standby did not prepare this change ("+reason+"); nothing was applied on either node. Bring the standby back, then submit the change again.", 409)
 			return
 		}
 	}
@@ -943,6 +1007,9 @@ func (a *adminServer) handlePolicyReviewDecision(w http.ResponseWriter, r *http.
 	if account {
 		a.accountReviewResponse(w, *p)
 		return
+	}
+	if keepDraft {
+		keepDraftCurrent(s.configPath)
 	}
 	writeJSON(w, p)
 }

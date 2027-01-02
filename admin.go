@@ -519,6 +519,7 @@ func (a *adminServer) handler() http.Handler {
 	mux.HandleFunc("GET /api/ha/peer-status", a.haPeerAuth(a.handleHAPeerStatus))
 	mux.HandleFunc("GET /api/ha/peer-store", a.haPeerAuth(a.handleHAPeerStore))
 	mux.HandleFunc("POST /api/ha/peer-totp-state", a.haPeerAuth(a.handleHAPeerTOTPState))
+	mux.HandleFunc("GET /api/ha/peer-ticket-keys", a.haPeerAuth(a.handleHAPeerTicketKeys))
 	mux.HandleFunc("GET /api/pagepolicy", a.auth(a.handlePagePolicies))
 	mux.HandleFunc("GET /api/forms", a.auth(a.handleDiscoveredForms))
 	mux.HandleFunc("GET /api/security/contracts", a.auth(a.contractReadFence(a.handleContracts)))
@@ -691,6 +692,7 @@ func (a *adminServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"tls_acceleration":    rt.cfg.TLSAcceleration.Effective(),
 		"tls_frontend":        a.srv.tlsFrontend.status(),
 		"tls_session_tickets": a.srv.tlsTickets.status(),
+		"api_state_startup":   a.srv.apiStateStartup,
 		"match_count":         a.srv.matches.count(),
 		"restart_pending":     a.srv.restartPending(rt.cfg),
 		"rules_built_at":      rt.builtAt.Format(time.RFC3339),
@@ -1147,6 +1149,10 @@ func (a *adminServer) handleHASync(w http.ResponseWriter, r *http.Request) {
 	a.handleHAPeerResume(w, r)
 }
 func (a *adminServer) handleHAPeerConfig(w http.ResponseWriter, r *http.Request) {
+	if r.URL.RawQuery == "prepare=1" {
+		a.handleHAPeerPrepare(w, r)
+		return
+	}
 	a.handleHAPeerTransaction(w, r)
 }
 
@@ -1521,13 +1527,22 @@ func (a *adminServer) handleAIUnblock(w http.ResponseWriter, r *http.Request) {
 		IP   string `json:"ip"`
 		Site string `json:"site"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || req.IP == "" {
-		http.Error(w, "ip required", http.StatusBadRequest)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || net.ParseIP(req.IP) == nil {
+		http.Error(w, "a valid ip is required", http.StatusBadRequest)
 		return
 	}
-	a.srv.ai.unblock(req.Site, req.IP)
-	a.audit.add(who(r).user, "ai.unblock", "site="+req.Site)
-	writeJSON(w, map[string]any{"ok": true})
+	// One site per call: an empty site used to lift the block on every site.
+	if req.Site == "" || len(req.Site) > 256 || strings.ContainsAny(req.Site, "\r\n") {
+		http.Error(w, "site required", http.StatusBadRequest)
+		return
+	}
+	removed := a.srv.ai.unblock(req.Site, req.IP)
+	a.audit.add(who(r).user, "ai.unblock", fmt.Sprintf("site=%s ip=%s removed=%d", req.Site, req.IP, removed))
+	if removed == 0 {
+		http.Error(w, "no block for this IP on this site", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "removed": removed})
 }
 
 // handleAITest runs a canned malicious sample through the configured LLM to

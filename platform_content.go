@@ -536,8 +536,17 @@ func platformVerifyCorpus(v any, p *platformPackage, want string) (*platformCorp
 }
 
 // platformCompile turns the verified rule into SecLang. The id depends only on
-// the signature, so a new version replaces the old one; it only logs.
-func platformCompile(p *platformPackage) string {
+// the signature, so a new version replaces the old one; it only logs. It
+// re-checks every value it writes into the rule, so a caller that skipped
+// verification still cannot break out of the rule text.
+func platformCompile(p *platformPackage) (string, error) {
+	if p == nil || !platformSigID.MatchString(p.SignatureID) || p.SignatureVersion < 1 {
+		return "", errors.New("signature id cannot be used in a rule")
+	}
+	if p.Rule.Method != "" && !platformMethod.MatchString(p.Rule.Method) ||
+		len(p.Rule.Literal) > platformMaxLiteral || !platformLiteral.MatchString(p.Rule.Literal) || strings.ContainsAny(p.Rule.Literal, "?#+%") {
+		return "", errors.New("translated rule cannot be written safely")
+	}
 	sum := sha256.Sum256([]byte(p.SignatureID))
 	id := platformRuleIDBase + binary.BigEndian.Uint64(sum[:8])%platformRuleIDSpan
 	literal, tf := p.Rule.Literal, "t:none,t:urlDecodeUni,t:urlDecodeUni,t:normalizePath"
@@ -552,9 +561,9 @@ func platformCompile(p *platformPackage) string {
 	// the request in phase 2 cannot hide the match.
 	actions := fmt.Sprintf("id:%d,rev:%d,phase:1,pass,msg:'%s',log", id, p.SignatureVersion, p.SignatureID)
 	if p.Rule.Method == "" {
-		return fmt.Sprintf("SecRule REQUEST_FILENAME \"%s%s\" \"%s,%s\"\n", op, literal, actions, tf)
+		return fmt.Sprintf("SecRule REQUEST_FILENAME \"%s%s\" \"%s,%s\"\n", op, literal, actions, tf), nil
 	}
-	return fmt.Sprintf("SecRule REQUEST_METHOD \"@streq %s\" \"%s,chain\"\n    SecRule REQUEST_FILENAME \"%s%s\" \"%s\"\n", p.Rule.Method, actions, op, literal, tf)
+	return fmt.Sprintf("SecRule REQUEST_METHOD \"@streq %s\" \"%s,chain\"\n    SecRule REQUEST_FILENAME \"%s%s\" \"%s\"\n", p.Rule.Method, actions, op, literal, tf), nil
 }
 
 var platformIDOf = regexp.MustCompile(`id:([0-9]+),rev:`)
@@ -614,28 +623,37 @@ func (en *platformEngine) send(wire, host string) (passed bool, seen map[int]boo
 
 // platformWire builds the request a test case describes, or says why it cannot.
 func platformWire(req map[string]any, host string) (string, string) {
+	method, target, why := platformRequestLine(req)
+	if why != "" {
+		return "", why
+	}
+	return method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: waf-platform-content\r\nAccept: */*\r\n\r\n", ""
+}
+
+// platformRequestLine reads the only test request shape this command replays.
+func platformRequestLine(req map[string]any) (string, string, string) {
 	method, target := "GET", ""
 	for k, v := range req {
 		s, ok := v.(string)
 		switch {
 		case !ok:
-			return "", "test request member is not text: " + strconv.Quote(k)
+			return "", "", "test request member is not text: " + strconv.Quote(k)
 		case k == "protocol" && (strings.EqualFold(s, "HTTP") || strings.EqualFold(s, "HTTPS")):
 		case k == "method":
 			method = strings.ToUpper(s)
 		case k == "path" || k == "uri" || k == "request_uri":
 			if target != "" && target != s {
-				return "", "test request names two different paths"
+				return "", "", "test request names two different paths"
 			}
 			target = s
 		default:
-			return "", "test request uses a condition this command cannot replay: " + strconv.Quote(k)
+			return "", "", "test request uses a condition this command cannot replay: " + strconv.Quote(k)
 		}
 	}
-	if !platformMethod.MatchString(method) || !strings.HasPrefix(target, "/") || strings.ContainsFunc(target, func(r rune) bool { return r <= 0x20 || r == 0x7f }) {
-		return "", "test request cannot be sent as valid HTTP"
+	if !platformMethod.MatchString(method) || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || len(target) > 8192 || strings.ContainsFunc(target, func(r rune) bool { return r <= 0x20 || r == 0x7f }) {
+		return "", "", "test request cannot be sent as valid HTTP"
 	}
-	return method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: waf-platform-content\r\nAccept: */*\r\n\r\n", ""
+	return method, target, ""
 }
 
 type platformCase struct {
@@ -716,7 +734,7 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 }
 
 type platformSite struct {
-	Rules, Directives, Host, ConfigSHA, RulesSHA string
+	Rules, Directives, Host, ConfigSHA, RulesSHA, Context string
 }
 
 // platformLoadSite reads the site's current rules exactly as the WAF would pin
@@ -778,7 +796,7 @@ func platformLoadSite(configPath, name, engineVersion string) (*platformSite, er
 		}
 	}
 	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, snap.SHA})
-	return &platformSite{Rules: snap.Text, Directives: directives, Host: host, ConfigSHA: reviewHash(id), RulesSHA: snap.SHA}, nil
+	return &platformSite{Rules: snap.Text, Directives: directives, Host: host, ConfigSHA: reviewHash(id), RulesSHA: snap.SHA, Context: context}, nil
 }
 
 // platformEngineVersion reports the engine linked into this binary, not a claim.
@@ -901,7 +919,9 @@ type platformReport struct {
 	Note           string            `json:"note,omitempty"`
 	RunID          string            `json:"validation_run_id"`
 	Submitted      bool              `json:"submitted"`
-	LiveChanged    bool              `json:"live_traffic_changed"`
+	// ReviewHandoff: step 2 input files, written only with -review-out.
+	ReviewHandoff *platformReviewHandoff `json:"review_handoff,omitempty"`
+	LiveChanged   bool                   `json:"live_traffic_changed"`
 }
 
 // platformSubmit sends the labelled complete run first. The older per-test
@@ -959,6 +979,8 @@ func runPlatformContent(args []string) error {
 		evidence    = fs.String("evidence", "lab", "lab, or product (installed WAF only)")
 		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
 		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
+		reviewOut   = fs.String("review-out", "", "new directory for policy review input files (written only when every replay passed)")
+		rollbackDir = fs.String("rollback-evidence", "", "step 2 directory with finished platform-readback results; reports ROLLBACK_VERIFICATION")
 	)
 	if e := fs.Parse(args); e != nil {
 		return e
@@ -1011,9 +1033,6 @@ func runPlatformContent(args []string) error {
 	if e != nil {
 		return e
 	}
-	if !platformSigID.MatchString(p.SignatureID) {
-		return errors.New("signature id cannot be used in a rule")
-	}
 	if p.Engine != "coraza" || p.EngineVersion != version {
 		return fmt.Errorf("package targets %.40q %.40q but this WAF runs coraza %s", p.Engine, p.EngineVersion, version)
 	}
@@ -1029,10 +1048,20 @@ func runPlatformContent(args []string) error {
 		return e
 	}
 
-	rule := platformCompile(p)
+	rule, e := platformCompile(p)
+	if e != nil {
+		return e
+	}
 	results, cases, note, e := platformReplay(current.Rules, current.Directives, rule, current.Host, corpus.Fixtures)
 	if e != nil {
 		return e
+	}
+	if *rollbackDir != "" {
+		verdict, e := platformRollbackEvidence(*rollbackDir, *site, p, rule)
+		if e != nil {
+			return e
+		}
+		results["ROLLBACK_VERIFICATION"] = verdict
 	}
 	nonce := make([]byte, 16)
 	if _, e = rand.Read(nonce); e != nil {
@@ -1042,6 +1071,10 @@ func runPlatformContent(args []string) error {
 		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.RulesSHA, EngineConfig: current.ConfigSHA,
 		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
 		Results: results, Cases: cases, Note: note, RunID: "waf-" + hex.EncodeToString(nonce)}
+	var reviewErr error
+	if *reviewOut != "" {
+		report.ReviewHandoff, reviewErr = platformPrepareReview(*reviewOut, current, *site, p, corpus, rule, results)
+	}
 	var submitErr error
 	if *submit {
 		submitErr = platformSubmit(client, p, corpus, report, *instance, *environment, time.Now())
@@ -1053,5 +1086,5 @@ func runPlatformContent(args []string) error {
 	if e = out.Encode(report); e != nil {
 		return e
 	}
-	return submitErr
+	return errors.Join(submitErr, reviewErr)
 }

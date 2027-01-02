@@ -42,6 +42,15 @@ Files the configuration names (site `tls_cert`/`tls_key`, and `WAF_ADMIN_TLS_CER
 - `stage-restore` derives the same list from the backed-up config and env file. If it is not empty, staging refuses with the list until `--external-files-provided <digest>` matches that exact list, confirming the operator provides those files separately. Relative paths resolve under `/etc/waf` and are captured, so they never need acknowledging.
 - Tests: `tools/tests/test-c5-external-files.py` (listing, normalisation, exact acknowledgement, fingerprint report), run in CI; the existing offline maintenance suite still passes 41/41.
 
+## Cross-store consistency of the running API stores (2027-01-02)
+
+Owner decision: prove that mixed sets are safe rather than make the periodic save atomic. The periodic save writes the 11 API store files one by one (`apiStateSaveItems`), and each store's own reviewed changes write its file directly with their own crash recovery (C3). A crash during the periodic save therefore leaves files from different saves.
+
+- `TestAPIStateMixedSetsLoadAndRecover` builds two real generations; the newer adds operations, locator overrides, BOLA policies, an issuer, a sequence mode, an imported contract and a GraphQL contract and policy that refer to the newer operation. For each tested mix it restarts: all stores load, every decision is kept (held until the operation it refers to is observed; traffic recreates the operation with the same ID), the next periodic save succeeds without fencing a store, and the manifest is consistent again. The manifest report names exactly the files that came from the newer save.
+- CI runs the mixes a crash can leave in save order, every single-file swap and a fixed sample of 240 mixes in total. All 2,048 mixes passed once with `WAF_API_STATE_EXHAUSTIVE=1`.
+- Fixture limits: positive schema, object relationships and BOLA candidates are identical in both generations, so they are covered only as unchanged files.
+- Startup records a mixed set: admin status `api_state_startup` (time, report, `mixed_set`) and audit `api_state.mixed_set_detected` with file names only.
+
 ## Not covered here (qualification)
 
 Native DEB/RPM install, upgrade interruption, restore and rollback on real hosts; listen IP, permissions and backend flow after restore; independent generation lineage for whole-host loss (external custody).

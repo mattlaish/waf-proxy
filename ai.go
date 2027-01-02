@@ -374,18 +374,29 @@ func (e *aiEngine) addBlock(be blockEntry) {
 	}
 }
 
-func (e *aiEngine) unblock(site, ip string) {
+// unblock lifts the block on ip for one site and reports how many entries
+// were removed. An empty site matches nothing: lifting a block on every site
+// at once is not a console action.
+func (e *aiEngine) unblock(site, ip string) int {
+	if site == "" {
+		return 0
+	}
 	e.blockMu.Lock()
+	defer e.blockMu.Unlock()
 	current := e.loadBlocks()
 	next := make(blockSnapshot, len(current))
+	removed := 0
 	for key, be := range current {
-		remove := be.IP == ip && (site == "" || be.Site == site)
-		if !remove {
-			next[key] = be
+		if be.IP == ip && be.Site == site {
+			removed++
+			continue
 		}
+		next[key] = be
 	}
-	e.block.Store(&next)
-	e.blockMu.Unlock()
+	if removed > 0 {
+		e.block.Store(&next)
+	}
+	return removed
 }
 
 func (e *aiEngine) blocklist() []blockEntry {

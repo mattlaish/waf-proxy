@@ -27,6 +27,6 @@ Work package A remains PARTIAL. C1–C5 remain OPEN; this adds evidence, not clo
 
 ## What C2 still needs
 
-The matrix proves who can reach each route; the tests above prove site resource scoping for every scoped handler and global-only access for scoped identities. Side-effect review per global handler remains (who the change affects beyond its target). The C2 obligations are unchanged: per-handler resource and side-effect authorization, and no new privilege for scoped reviewers. Findings 1 and 2 are fixed; finding 3 needs owner confirmation.
+The matrix proves who can reach each route; the tests above prove site resource scoping for every scoped handler and global-only access for scoped identities. Side-effect review per global handler remains (who the change affects beyond its target). The C2 obligations are unchanged: per-handler resource and side-effect authorization, and no new privilege for scoped reviewers. Findings 1 and 2 are fixed. Finding 3: owner confirmed on 2027-01-02 that break-glass keeps marking notifications read or dismissed (audited intent and outcome).
 
 <!-- documentation-review: 2026-12-22; classification: Convergence A C2 evidence; current-authority: DOCUMENTATION_INDEX.md -->

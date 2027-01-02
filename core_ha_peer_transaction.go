@@ -990,15 +990,15 @@ func (a *adminServer) cancelHAPeerSender(j *reviewJournal, rt *runtimeState, id 
 	return e
 }
 
-func (a *adminServer) reserveHAPeerSender(j *reviewJournal, rt *runtimeState, c Config, p policyReview, intentSHA string) error {
+func (a *adminServer) reserveHAPeerSender(j *reviewJournal, rt *runtimeState, c Config, p policyReview, intentSHA string) (haPeerMessage, error) {
 	version := haPeerPolicyVersion(rt.cfg, c)
 	if !a.haPeerReady(c.HA) || version == 0 || !confirmReviewConfig(a.srv.configPath, rt.cfg, p.Base) {
-		return errHAPeerState
+		return haPeerMessage{}, errHAPeerState
 	}
 	var in reviewIntent
 	raw, e := reviewJournalRead(filepath.Join(j.dir, p.Version+".intent.json"), &in)
 	if e != nil || reviewHash(raw) != intentSHA {
-		return errHAPeerState
+		return haPeerMessage{}, errHAPeerState
 	}
 	ctx, pages := haPeerContext(rt, version), haPeerPagesFor(c, version)
 	basePages := haPeerPagesFor(rt.cfg, version)
@@ -1006,7 +1006,7 @@ func (a *adminServer) reserveHAPeerSender(j *reviewJournal, rt *runtimeState, c 
 		basePages = haPeerRulePages(rt, rt.cfg)
 		pages = haPeerRulePages(rt, c)
 		if len(basePages) == 0 || len(pages) == 0 {
-			return errHAPeerState
+			return haPeerMessage{}, errHAPeerState
 		}
 	}
 	proof := haPeerProof{Version: version, ID: p.Version, Source: c.HA.NodeID, Target: c.HA.PeerNodeID,
@@ -1015,14 +1015,16 @@ func (a *adminServer) reserveHAPeerSender(j *reviewJournal, rt *runtimeState, c 
 		BaseDigest: haPeerDigest(ctx, basePages), TargetDigest: haPeerDigest(ctx, pages), PayloadSHA: haPeerHash(pages)}
 	r := haPeerReservation{Direction: "sender", Proof: proof, LocalBase: p.Base, LocalTarget: p.Target, At: time.Now().UTC()}
 	if _, e = j.haPeerOriginal(r, pages, false); e != nil || !haPeerValidPages(proof, pages) {
-		return errHAPeerState
+		return haPeerMessage{}, errHAPeerState
 	}
 	// Reserve the full wire budget before local publication; outcome hash is
-	// fixed-width, but not asserted until the real terminal exists.
-	if !(haPeerMessage{proof, strings.Repeat("0", 64), pages}).valid() {
-		return errHAPeerState
+	// fixed-width, but not asserted until the real terminal exists. The same
+	// message, with the placeholder outcome, is what the standby prepares.
+	m := haPeerMessage{proof, strings.Repeat("0", 64), pages}
+	if !m.valid() {
+		return haPeerMessage{}, errHAPeerState
 	}
-	return j.reserveHAPeer(r, pages)
+	return m, j.reserveHAPeer(r, pages)
 }
 
 // This is a dedicated, local state observation, not a traffic/fencing proof.

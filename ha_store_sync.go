@@ -934,6 +934,13 @@ func (a *adminServer) haSyncStores(ctx context.Context) ([]string, error) {
 		}
 		changed = append(changed, st.name)
 	}
+	if ticketsChanged, err := a.haSyncTicketKeys(ctx, client, c); err != nil {
+		if firstErr == nil {
+			firstErr = err
+		}
+	} else if ticketsChanged {
+		changed = append(changed, "tls_ticket_keys")
+	}
 	if totpChanged, err := a.haSyncTOTPState(ctx, client, c); err != nil {
 		if firstErr == nil {
 			firstErr = err

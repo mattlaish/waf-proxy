@@ -106,6 +106,11 @@ type haTwoPair struct {
 	primary, secondary *haTwoNode
 	peer               *httptest.Server
 	peerDown           *atomic.Int32
+	// sendDown fails only non-prepare requests: the standby prepared, then
+	// became unreachable before the real transaction reached it.
+	sendDown *atomic.Int32
+	// lastPrepare holds the body of the latest prepare request.
+	lastPrepare *atomic.Value
 }
 
 func haTwoNodePair(t *testing.T, pinOverride string) haTwoPair {
@@ -122,13 +127,25 @@ func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTw
 	var secHandler http.Handler = http.NotFoundHandler()
 	// peerDown > 0 makes the secondary unreachable (503) for that many
 	// requests, to exercise the bounded dispatch retry.
-	peerDown := new(atomic.Int32)
+	peerDown, sendDown, lastPrepare := new(atomic.Int32), new(atomic.Int32), new(atomic.Value)
 	peer := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if peerDown.Add(-1) >= 0 {
 			http.Error(w, "peer unavailable", 503)
 			return
 		}
 		peerDown.Store(0)
+		if r.URL.RawQuery == "prepare=1" {
+			raw, _ := io.ReadAll(r.Body)
+			lastPrepare.Store(raw)
+			r.Body = io.NopCloser(bytes.NewReader(raw))
+		}
+		if r.URL.RawQuery != "prepare=1" && strings.HasPrefix(r.URL.Path, "/api/ha/peer-") {
+			if sendDown.Add(-1) >= 0 {
+				http.Error(w, "peer unavailable", 503)
+				return
+			}
+			sendDown.Store(0)
+		}
 		secHandler.ServeHTTP(w, r)
 	}))
 	peer.StartTLS()
@@ -165,7 +182,7 @@ func haTwoNodePairWith(t *testing.T, pinOverride string, opt func(*Config)) haTw
 	pri := haTwoNodeBuild(t, "primary", "10.0.2.10:8443", rules, backendPort, HAConfig{Enabled: true, SyncConfig: true, PeerTransactions: true,
 		PeerURL: peer.URL, PeerToken: secondaryToken, NodeID: haTwoPrimaryID, PeerNodeID: haTwoSecondaryID, PeerCertSHA256: pin}, primaryToken, opt)
 	priHandler = pri.a.handler()
-	return haTwoPair{primary: pri, secondary: sec, peer: peer, peerDown: peerDown}
+	return haTwoPair{primary: pri, secondary: sec, peer: peer, peerDown: peerDown, sendDown: sendDown, lastPrepare: lastPrepare}
 }
 
 func haTwoReq(t *testing.T, h http.Handler, method, path, token string, body any) *httptest.ResponseRecorder {
@@ -201,6 +218,24 @@ func haTwoPublishWith(t *testing.T, pri *haTwoNode, mutate func(*reviewPolicySet
 
 func haTwoPublishAs(t *testing.T, pri *haTwoNode, user string, mutate func(*reviewPolicySet)) string {
 	t.Helper()
+	id, code, body := haTwoTryPublishAs(t, pri, user, mutate)
+	if code != 200 {
+		t.Fatalf("apply %d %s", code, body)
+	}
+	return id
+}
+
+// haTwoTryPublish submits and applies one change and returns the apply
+// status instead of failing on a refusal.
+func haTwoTryPublish(t *testing.T, pri *haTwoNode, path string) (string, int, string) {
+	t.Helper()
+	return haTwoTryPublishAs(t, pri, "olivia", func(proj *reviewPolicySet) {
+		proj.Sites[0].PagePolicies = append(proj.Sites[0].PagePolicies, PagePolicy{Path: path, Match: "exact", Mode: "On", Source: "manual"})
+	})
+}
+
+func haTwoTryPublishAs(t *testing.T, pri *haTwoNode, user string, mutate func(*reviewPolicySet)) (string, int, string) {
+	t.Helper()
 	h := pri.a.handler()
 	w := haTwoReq(t, h, "POST", "/api/login", "", map[string]string{"username": user, "password": "TwoNodePass#2026"})
 	if w.Code != 200 {
@@ -223,10 +258,7 @@ func haTwoPublishAs(t *testing.T, pri *haTwoNode, user string, mutate func(*revi
 		t.Fatal(err)
 	}
 	w = haTwoReq(t, h, "POST", "/api/policy-review/decision", login.Token, map[string]string{"version": p.Version, "target_sha256": p.Target, "action": "apply"})
-	if w.Code != 200 {
-		t.Fatalf("apply %d %s", w.Code, w.Body)
-	}
-	return p.Version
+	return p.Version, w.Code, w.Body.String()
 }
 
 func haTwoHasPage(n *haTwoNode, path string) bool {
@@ -330,22 +362,27 @@ func TestR33HATwoNodeReviewedPublication(t *testing.T) {
 func TestR33HATwoNodeWrongPinNeverSends(t *testing.T) {
 	pair := haTwoNodePair(t, strings.Repeat("d", 64))
 	pri, sec := pair.primary, pair.secondary
-	id := haTwoPublish(t, pri, "/pinned-page")
-	time.Sleep(500 * time.Millisecond)
-	pri.a.dispatchHAPeer(id)
-	if haTwoHasPage(sec, "/pinned-page") {
-		t.Fatal("secondary changed through an unpinned TLS peer")
+	// Two-phase commit: an unpinned peer cannot prepare, so nothing commits.
+	id, code, body := haTwoTryPublish(t, pri, "/pinned-page")
+	if code != 409 || !strings.Contains(body, "did not prepare") {
+		t.Fatalf("apply against an unpinned peer: %d %s", code, body)
 	}
-	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") || st == "absent" {
+	if haTwoHasPage(pri, "/pinned-page") || haTwoHasPage(sec, "/pinned-page") {
+		t.Fatal("a node changed although the standby could not prepare")
+	}
+	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") || st == "uncertain" {
 		t.Fatalf("sender state %q after pin failure", st)
 	}
 	if haTwoAuditHas(sec, "ha_peer.intent") {
 		t.Fatal("secondary recorded an intent from an unpinned peer")
 	}
+	if !haTwoAuditHas(pri, "ha_peer.prepare_refused") {
+		t.Fatal("refused prepare not audited")
+	}
 }
 
-// A secondary that drifted from the shared base refuses; the primary keeps
-// the transaction unresolved rather than claiming success.
+// A secondary that drifted from the shared base refuses to prepare, so the
+// active node commits nothing.
 func TestR33HATwoNodeDriftedSecondaryRefuses(t *testing.T) {
 	pair := haTwoNodePair(t, "")
 	pri, sec := pair.primary, pair.secondary
@@ -353,23 +390,46 @@ func TestR33HATwoNodeDriftedSecondaryRefuses(t *testing.T) {
 	// Done before the secondary serves any request.
 	rt := sec.a.srv.rt.Load()
 	rt.cfg.Sites[0].PagePolicies = append(rt.cfg.Sites[0].PagePolicies, PagePolicy{Path: "/local-drift", Match: "exact", Mode: "On", Source: "manual"})
-	id := haTwoPublish(t, pri, "/after-drift")
-	time.Sleep(500 * time.Millisecond)
-	pri.a.dispatchHAPeer(id)
-	if haTwoHasPage(sec, "/after-drift") {
-		t.Fatal("drifted secondary applied the change")
+	_, code, body := haTwoTryPublish(t, pri, "/after-drift")
+	if code != 409 || !strings.Contains(body, "did not prepare") {
+		t.Fatalf("apply against a drifted standby: %d %s", code, body)
 	}
-	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") {
-		t.Fatal("primary confirmed against a drifted secondary")
+	if haTwoHasPage(pri, "/after-drift") || haTwoHasPage(sec, "/after-drift") {
+		t.Fatal("a node applied the change against a drifted standby")
 	}
 }
 
-// Owner decision: a failed send is retried automatically (bounded), so a
-// briefly unreachable peer still converges without a manual resume.
+// Owner decision 2027-01-01: while the standby is down, the active node
+// commits nothing; once it returns, the same change goes through.
+func TestR33HATwoNodeStandbyDownRefusesCommit(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	before, err := os.ReadFile(pri.cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair.peerDown.Store(1 << 20)
+	_, code, body := haTwoTryPublish(t, pri, "/while-down")
+	if code != 409 || !strings.Contains(body, "did not prepare") {
+		t.Fatalf("apply with the standby down: %d %s", code, body)
+	}
+	after, _ := os.ReadFile(pri.cfgPath)
+	if haTwoHasPage(pri, "/while-down") || !bytes.Equal(before, after) {
+		t.Fatal("active node committed while the standby was down")
+	}
+	pair.peerDown.Store(0)
+	id := haTwoPublish(t, pri, "/while-down")
+	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id) == "confirmed/v1" }) || !haTwoHasPage(sec, "/while-down") {
+		t.Fatalf("resubmitted change not confirmed: %q", haTwoSenderState(t, pri, id))
+	}
+}
+
+// Owner decision: a failed send after a successful prepare is retried
+// automatically (bounded), so a standby that drops out briefly converges.
 func TestR33HATwoNodeRetriesUntilPeerReturns(t *testing.T) {
 	pair := haTwoNodePair(t, "")
 	pri, sec := pair.primary, pair.secondary
-	pair.peerDown.Store(3) // first status queries fail; later attempts reach it
+	pair.sendDown.Store(3) // prepare succeeds; first sends fail
 	id := haTwoPublish(t, pri, "/retry-page")
 	if !haTwoWait(func() bool { return haTwoSenderState(t, pri, id) == "confirmed/v1" }) {
 		t.Fatalf("not confirmed after peer returned: %q", haTwoSenderState(t, pri, id))
@@ -377,22 +437,22 @@ func TestR33HATwoNodeRetriesUntilPeerReturns(t *testing.T) {
 	if !haTwoHasPage(sec, "/retry-page") {
 		t.Fatal("secondary did not receive the change after retry")
 	}
-	if pair.peerDown.Load() != 0 {
+	if pair.sendDown.Load() != 0 {
 		t.Fatal("outage was not consumed: retry did not reach the peer")
 	}
 }
 
-// The retry is bounded: a peer that never returns leaves the transaction
-// pending for manual resume, never confirmed.
+// The retry is bounded: a standby that prepared and then never returns
+// leaves the transaction pending for manual resume, never confirmed.
 func TestR33HATwoNodeRetryIsBounded(t *testing.T) {
 	pair := haTwoNodePair(t, "")
 	pri, sec := pair.primary, pair.secondary
-	pair.peerDown.Store(1 << 20)
+	pair.sendDown.Store(1 << 20)
 	id := haTwoPublish(t, pri, "/never-page")
 	time.Sleep(1500 * time.Millisecond) // longer than the fixture's retry schedule
-	before := pair.peerDown.Load()
+	before := pair.sendDown.Load()
 	time.Sleep(500 * time.Millisecond)
-	if after := pair.peerDown.Load(); after != before {
+	if after := pair.sendDown.Load(); after != before {
 		t.Fatalf("retry still running after its schedule (%d more requests)", before-after)
 	}
 	if st := haTwoSenderState(t, pri, id); strings.HasPrefix(st, "confirmed") || st == "absent" {
@@ -403,5 +463,64 @@ func TestR33HATwoNodeRetryIsBounded(t *testing.T) {
 	}
 	if n := (1 << 20) - before; n < 2 || n > 6 {
 		t.Fatalf("expected a bounded number of attempts, got %d requests", n)
+	}
+}
+
+// The standby's own prepare checks: it prepares the exact message, refuses a
+// tampered one, and the active node never prepares.
+func TestR33HATwoNodePrepareChecksOnStandby(t *testing.T) {
+	pair := haTwoNodePair(t, "")
+	pri, sec := pair.primary, pair.secondary
+	pair.sendDown.Store(1 << 20) // the commit never reaches the standby
+	haTwoPublish(t, pri, "/prepared-only")
+	raw, _ := pair.lastPrepare.Load().([]byte)
+	if len(raw) == 0 {
+		t.Fatal("no prepare request captured")
+	}
+	prepare := func(n *haTwoNode, body []byte) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		n.a.handleHAPeerPrepare(w, httptest.NewRequest(http.MethodPut, "/api/ha/peer-config?prepare=1", bytes.NewReader(body)))
+		return w
+	}
+	if w := prepare(sec, raw); w.Code != 200 || !strings.Contains(w.Body.String(), `"state":"prepared"`) {
+		t.Fatalf("standby did not prepare the exact message: %d %s", w.Code, w.Body)
+	}
+	// A standby whose shared state moved since the message was built
+	// refuses it: its candidate check binds the prepare to its own base.
+	rt := sec.a.srv.rt.Load()
+	saved := rt.cfg.Sites[0].PagePolicies
+	rt.cfg.Sites[0].PagePolicies = append(append([]PagePolicy(nil), saved...), PagePolicy{Path: "/local-drift", Match: "exact", Mode: "On", Source: "manual"})
+	if err := saveConfig(sec.cfgPath, rt.cfg); err != nil { // disk and runtime agree
+		t.Fatal(err)
+	}
+	if w := prepare(sec, raw); w.Code != 409 {
+		t.Fatalf("drifted standby prepared: %d %s", w.Code, w.Body)
+	}
+	rt.cfg.Sites[0].PagePolicies = saved
+	if err := saveConfig(sec.cfgPath, rt.cfg); err != nil {
+		t.Fatal(err)
+	}
+	if w := prepare(sec, raw); w.Code != 200 {
+		t.Fatalf("restored standby did not prepare: %d %s", w.Code, w.Body)
+	}
+	// A malformed message is refused before any check.
+	if w := prepare(sec, raw[:len(raw)/2]); w.Code != 400 {
+		t.Fatalf("truncated prepare: %d", w.Code)
+	}
+	if w := prepare(pri, raw); w.Code != 409 {
+		t.Fatalf("active node prepared a peer transaction: %d %s", w.Code, w.Body)
+	}
+	if haTwoHasPage(sec, "/prepared-only") || haTwoAuditHas(sec, "ha_peer.intent") {
+		t.Fatal("prepare changed the standby")
+	}
+	// Let the background send retry finish before the fixture is torn down.
+	deadline := time.Now().Add(10 * time.Second)
+	for last := pair.sendDown.Load(); time.Now().Before(deadline); {
+		time.Sleep(700 * time.Millisecond)
+		now := pair.sendDown.Load()
+		if now == last {
+			break
+		}
+		last = now
 	}
 }

@@ -95,7 +95,7 @@ func TestPlatformContentAcceptsRealPlatformPackage(t *testing.T) {
 	if e != nil || len(c.Fixtures) != 3 {
 		t.Fatal(e)
 	}
-	results, cases, _, e := platformReplay(platformTestRules, "", platformCompile(p), "localhost", c.Fixtures)
+	results, cases, _, e := platformReplay(platformTestRules, "", platformMustCompile(t, p), "localhost", c.Fixtures)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -279,7 +279,7 @@ func TestPlatformContentReplayMatching(t *testing.T) {
 	replay := func(r platformRule, rows ...[3]string) []platformCase {
 		t.Helper()
 		p := &platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: r}
-		_, cases, _, e := platformReplay(platformTestRules, "", platformCompile(p), "localhost", platformCases(rows...))
+		_, cases, _, e := platformReplay(platformTestRules, "", platformMustCompile(t, p), "localhost", platformCases(rows...))
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -303,7 +303,7 @@ func TestPlatformContentReplayMatching(t *testing.T) {
 }
 
 func TestPlatformContentReplayNeverGuesses(t *testing.T) {
-	rule := platformCompile(&platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Literal: "/A", CaseSens: true}})
+	rule := platformMustCompile(t, &platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Literal: "/A", CaseSens: true}})
 	run := func(rules, directives string, f ...platformFixture) (map[string]string, []platformCase, string) {
 		t.Helper()
 		r, c, note, e := platformReplay(rules, directives, rule, "localhost", f)
@@ -355,7 +355,7 @@ func TestPlatformContentReplaysCapturedBundle(t *testing.T) {
 	if snap == nil || !rulebundle.Is(snap.Text) {
 		t.Fatal("expected a captured bundle")
 	}
-	rule := platformCompile(&platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Method: "GET", Literal: "/A"}})
+	rule := platformMustCompile(t, &platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Method: "GET", Literal: "/A"}})
 	r, c, _, e := platformReplay(snap.Text, "SecRuleEngine DetectionOnly\n", rule, "localhost", platformCases([3]string{"POSITIVE", "MATCH", "GET /a?q=evil"}, [3]string{"NEGATIVE", "NO_MATCH", "GET /"}))
 	if e != nil || r["POSITIVE_REPLAY"] != platformPass || r["NEGATIVE_REPLAY"] != platformPass || c[0].SiteBlocks {
 		t.Fatal(r, c, e)
@@ -499,5 +499,43 @@ func TestPlatformContentCommand(t *testing.T) {
 	c.base = redirect.URL
 	if _, e = c.call("GET", "/", nil, ""); e == nil {
 		t.Error("redirect followed")
+	}
+}
+
+func platformMustCompile(t *testing.T, p *platformPackage) string {
+	t.Helper()
+	rule, e := platformCompile(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return rule
+}
+
+// platformCompile refuses values that could break out of the rule text even
+// when the caller skipped verification.
+func TestPlatformContentCompileRefusesUnsafeValues(t *testing.T) {
+	ok := platformPackage{SignatureID: "SIG-1", SignatureVersion: 1, Rule: platformRule{Method: "GET", Literal: "/A"}}
+	if _, e := platformCompile(&ok); e != nil {
+		t.Fatal(e)
+	}
+	for name, edit := range map[string]func(*platformPackage){
+		"quote in id":   func(p *platformPackage) { p.SignatureID = "SIG',deny,id:1" },
+		"space in id":   func(p *platformPackage) { p.SignatureID = "SIG 1" },
+		"zero version":  func(p *platformPackage) { p.SignatureVersion = 0 },
+		"quote in path": func(p *platformPackage) { p.Rule.Literal = `/a" "id:1,deny` },
+		"backslash":     func(p *platformPackage) { p.Rule.Literal = `/a\` },
+		"space in path": func(p *platformPackage) { p.Rule.Literal = "/a b" },
+		"percent":       func(p *platformPackage) { p.Rule.Literal = "/a%22" },
+		"bad method":    func(p *platformPackage) { p.Rule.Method = "GET\"" },
+		"empty path":    func(p *platformPackage) { p.Rule.Literal = "" },
+	} {
+		p := ok
+		edit(&p)
+		if _, e := platformCompile(&p); e == nil {
+			t.Errorf("%s: compiled", name)
+		}
+	}
+	if _, e := platformCompile(nil); e == nil {
+		t.Error("nil package compiled")
 	}
 }
