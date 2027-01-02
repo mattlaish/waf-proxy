@@ -188,3 +188,4 @@ or release qualification. See the newest AI_HANDOFF.md continuation point.
 ## 2027-01-01 — Signature Platform integration guide
 
 - `PLATFORM_INTEGRATION.md` — guide for the on-demand `platform-content` command (step 1 of 3).
+- `STAGE3_DAY0.md` — operator checklist for day 0 of the blocking trial on one test site (documentation only; not run on a real WAF).
