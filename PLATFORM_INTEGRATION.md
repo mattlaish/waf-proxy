@@ -169,7 +169,8 @@ rule is missing from those records. The command cannot recognise such records: i
 would count them as "nothing logged". If the log-only rule was applied under an
 older version, take it out and apply it again after the update.
 
-Rules with a message are now recorded first. If 16 other rules with a message
+Rules with a message are now recorded first, and rules without a message that do
+not log are not recorded at all unless they stopped the request. If 16 other rules with a message
 match a test request before this one, `-block -prepare` refuses.
 
 ### Switch it off
@@ -197,6 +198,10 @@ platform asks for this proof before `ENABLED_BLOCK`.
   not held to these checks. The time limit is not signed.
 - A permit cancelled between preparing and applying is noticed only by the next
   `-block -deployment`.
+- The history holds 200,000 rows for all sites of a WAF and never frees any. A
+  normal request on a site with CRS 4.7.0 takes about 4, so it is full after
+  about 50,000 requests, and blocking can then not be prepared. Plan the 7 days
+  on a WAF with little traffic.
 - The history's counters of lost records start again with each WAF start.
 - `CANARY_BLOCK` and `ENABLED_BLOCK` are the same rule on one site.
 - With two nodes, each needs its own record of 7 days to prepare a change, and a

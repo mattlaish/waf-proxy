@@ -70,6 +70,14 @@ func auditRuleOrder(matches []types.MatchedRule) []types.MatchedRule {
 	return out
 }
 
+// auditRuleSilent tells a rule that only sets something up (no message and no
+// logging) from one worth recording. The history never frees a row, and a large
+// rule set has far more silent matches than others on every request.
+func auditRuleSilent(m types.MatchedRule) bool {
+	l, ok := m.(interface{ Log() bool }) // not yet in Coraza's public interface
+	return m.Message() == "" && ok && !l.Log()
+}
+
 type observedCorazaTx struct {
 	types.Transaction
 	plan   *vectoraccel.SitePlan
@@ -83,7 +91,8 @@ func (t *observedCorazaTx) observe() {
 	t.once.Do(func() {
 		// Use the authoritative interruption, not response status: an application
 		// 403 is not a WAF block; response-phase denies count as well as requests.
-		if in := t.Transaction.Interruption(); in != nil && t.attack != nil && (in.Action == "deny" || in.Action == "drop") {
+		in := t.Transaction.Interruption()
+		if in != nil && t.attack != nil && (in.Action == "deny" || in.Action == "drop") {
 			t.attack.mu.Lock()
 			t.attack.blocked = true
 			t.attack.mu.Unlock()
@@ -94,6 +103,9 @@ func (t *observedCorazaTx) observe() {
 			observedAt := time.Now().UTC()
 			for _, m := range auditRuleOrder(matches) {
 				t.attack.noteSeverity(m.Rule().Severity().String())
+				if auditRuleSilent(m) && (in == nil || in.RuleID != m.Rule().ID()) {
+					continue // but the rule that stopped the request is always recorded
+				}
 				t.attack.noteAuditRule(m.Rule().ID(), m.Rule().Severity().String(), observedAt)
 			}
 		}

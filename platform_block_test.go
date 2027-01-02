@@ -857,15 +857,39 @@ func TestPlatformBlockHistoryRoom(t *testing.T) {
 		r, signals := requestAttackSignals(httptest.NewRequest("GET", "http://localhost/a", nil))
 		txhttp.WrapHandler(observeCorazaWAF(waf, nil), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
 		got := signals.auditEvidence("")
-		found, silent := false, 0
+		found := false
 		for _, x := range got.Rules[:got.RuleCount] {
 			found = found || x.ID == platformRuleID(rule)
 			if x.ID < 200 {
-				silent++
+				t.Errorf("silent rule %d recorded", x.ID)
 			}
 		}
-		if found != recorded || got.RuleCount != auditRequestRuleLimit || !got.RulesTruncated || silent != max(0, auditRequestRuleLimit-own-1) {
-			t.Errorf("%d other logged rules: recorded %v, %d rules, %d silent", own, found, got.RuleCount, silent)
+		if found != recorded || got.RuleCount != min(own+1, auditRequestRuleLimit) || got.RulesTruncated == recorded {
+			t.Errorf("%d other logged rules: recorded %v, %d rules, truncated %v", own, found, got.RuleCount, got.RulesTruncated)
+		}
+	}
+}
+
+// The history keeps every rule that logs or stops a request, and no other.
+func TestPlatformBlockHistoryKeeps(t *testing.T) {
+	waf, e := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(`SecRuleEngine On
+SecAction "id:1,phase:1,pass,nolog"
+SecAction "id:2,phase:1,pass,log"
+SecAction "id:3,phase:1,pass,nolog,msg:'x'"
+SecAction "id:4,phase:1,pass,log,msg:'x'"
+SecRule REQUEST_URI "@streq /stop" "id:5,phase:1,deny,status:403,nolog"`))
+	if e != nil {
+		t.Fatal(e)
+	}
+	for path, want := range map[string]string{"/": "[3 4 2]", "/stop": "[3 4 2 5]"} {
+		r, signals := requestAttackSignals(httptest.NewRequest("GET", path, nil))
+		txhttp.WrapHandler(observeCorazaWAF(waf, nil), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
+		got, ids := signals.auditEvidence(""), []int{}
+		for _, x := range got.Rules[:got.RuleCount] {
+			ids = append(ids, x.ID)
+		}
+		if fmt.Sprint(ids) != want || got.Blocked != (path == "/stop") || got.RulesTruncated {
+			t.Errorf("%s: recorded %v, want %s", path, ids, want)
 		}
 	}
 }
