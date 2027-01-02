@@ -692,6 +692,7 @@ func (a *adminServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 		"tls_acceleration":    rt.cfg.TLSAcceleration.Effective(),
 		"tls_frontend":        a.srv.tlsFrontend.status(),
 		"tls_session_tickets": a.srv.tlsTickets.status(),
+		"api_state_startup":   a.srv.apiStateStartup,
 		"match_count":         a.srv.matches.count(),
 		"restart_pending":     a.srv.restartPending(rt.cfg),
 		"rules_built_at":      rt.builtAt.Format(time.RFC3339),

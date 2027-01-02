@@ -1229,9 +1229,11 @@ type server struct {
 	tlsFrontend         *tlsFrontendPublisher
 	tlsTickets          *tlsSessionTicketManager
 	bootCfg             Config
-	dashboard           *owiConnector
-	scanner             *scannerAdapter // immutable local startup scanner, nil when OFF
-	uploadGate          *uploadScanGate // immutable eligible-site startup gate, nil when scanner OFF
+	// apiStateStartup is set once at startup, before the admin server runs.
+	apiStateStartup *apiStateStartupStatus
+	dashboard       *owiConnector
+	scanner         *scannerAdapter // immutable local startup scanner, nil when OFF
+	uploadGate      *uploadScanGate // immutable eligible-site startup gate, nil when scanner OFF
 }
 
 // Listener address/protocol changes reconcile live; immutable bound-server
@@ -3176,10 +3178,12 @@ func main() {
 		log.Error("could not load saved GraphQL security state")
 		os.Exit(1)
 	}
-	if rep, err := verifyAPIStateManifest(*configPath); err != nil {
-		log.Warn("could not verify API state manifest", "err", err)
-	} else if rep.Present && !rep.Consistent {
-		log.Warn("API state manifest mismatch detected", "missing", rep.Missing, "mismatched", rep.Mismatched, "added", rep.Added)
+	apiStart := checkAPIStateAtStartup(*configPath, time.Now())
+	s.apiStateStartup = &apiStart
+	if apiStart.Error != "" {
+		log.Warn("could not verify API state manifest", "err", apiStart.Error)
+	} else if apiStart.MixedSet {
+		log.Warn("API state files are from different saves (crash during a save); they loaded and the next periodic save settles them", "missing", apiStart.Report.Missing, "mismatched", apiStart.Report.Mismatched, "added", apiStart.Report.Added)
 	}
 	if err := s.apply(cfg); err != nil {
 		log.Error("initial build failed", "err", err)
@@ -3267,6 +3271,9 @@ func main() {
 
 	// ── admin listener ──
 	admin := newAdminServer(s, *adminToken, *haPeerToken, log)
+	if apiStart.MixedSet {
+		admin.audit.add("system:startup", "api_state.mixed_set_detected", apiStart.detail())
+	}
 	admin.socDir = filepath.Join(filepath.Dir(outboxPath), "soc-workflow")
 	admin.socOutbox = outboxPath
 	adminSrv := &http.Server{

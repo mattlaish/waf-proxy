@@ -194,3 +194,30 @@ func verifyAPIStateManifest(configPath string) (apiStateManifestReport, error) {
 	rep.Consistent = len(rep.Missing) == 0 && len(rep.Mismatched) == 0 && len(rep.Added) == 0
 	return rep, nil
 }
+
+// apiStateStartupStatus is what startup found when it compared the API state
+// files with the manifest. A mixed set (a crash during a periodic save) loads
+// and settles on the next save (TestAPIStateMixedSetsLoadAndRecover); this
+// records that it happened so the operator can see it.
+type apiStateStartupStatus struct {
+	CheckedAt time.Time              `json:"checked_at"`
+	Report    apiStateManifestReport `json:"report"`
+	Error     string                 `json:"error,omitempty"`
+	MixedSet  bool                   `json:"mixed_set"`
+}
+
+func checkAPIStateAtStartup(configPath string, now time.Time) apiStateStartupStatus {
+	rep, err := verifyAPIStateManifest(configPath)
+	st := apiStateStartupStatus{CheckedAt: now.UTC(), Report: rep}
+	if err != nil {
+		st.Error = err.Error()
+		return st
+	}
+	st.MixedSet = rep.Present && !rep.Consistent
+	return st
+}
+
+// detail is the audit text for a mixed set (file names only, no content).
+func (st apiStateStartupStatus) detail() string {
+	return fmt.Sprintf("missing=%v mismatched=%v added=%v settled_by=next_periodic_save", st.Report.Missing, st.Report.Mismatched, st.Report.Added)
+}
