@@ -1527,13 +1527,22 @@ func (a *adminServer) handleAIUnblock(w http.ResponseWriter, r *http.Request) {
 		IP   string `json:"ip"`
 		Site string `json:"site"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || req.IP == "" {
-		http.Error(w, "ip required", http.StatusBadRequest)
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req); err != nil || net.ParseIP(req.IP) == nil {
+		http.Error(w, "a valid ip is required", http.StatusBadRequest)
 		return
 	}
-	a.srv.ai.unblock(req.Site, req.IP)
-	a.audit.add(who(r).user, "ai.unblock", "site="+req.Site)
-	writeJSON(w, map[string]any{"ok": true})
+	// One site per call: an empty site used to lift the block on every site.
+	if req.Site == "" || len(req.Site) > 256 || strings.ContainsAny(req.Site, "\r\n") {
+		http.Error(w, "site required", http.StatusBadRequest)
+		return
+	}
+	removed := a.srv.ai.unblock(req.Site, req.IP)
+	a.audit.add(who(r).user, "ai.unblock", fmt.Sprintf("site=%s ip=%s removed=%d", req.Site, req.IP, removed))
+	if removed == 0 {
+		http.Error(w, "no block for this IP on this site", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, map[string]any{"ok": true, "removed": removed})
 }
 
 // handleAITest runs a canned malicious sample through the configured LLM to
