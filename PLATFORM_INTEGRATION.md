@@ -1,6 +1,6 @@
 # Signature Platform integration
 
-Status: step 1 of 3 implemented. Nothing here enables or changes a live rule.
+Status: steps 1 and 2 of 3 implemented. Nothing here enables or changes a live rule.
 
 `waf-proxy platform-content` checks one reviewed detection package from the
 Signature Platform against one site's current rules, in this WAF's own engine,
@@ -39,6 +39,46 @@ HTTP is accepted only for a loopback IP address.
 Exit status 1 means the command refused, or could not send, the results. Exit
 status 0 means the check finished, which is not the same as passing: read
 `results` in the report.
+
+## Hand a rule to policy review (step 2)
+
+Add `-review-out <new directory>` to prepare the rule for the existing policy
+review. Files are written only when `COMPILE`, `POSITIVE_REPLAY` and
+`NEGATIVE_REPLAY` all passed and `EVASION_REPLAY` passed or was not run, and
+only for a site whose rules are a captured rule bundle. The directory must not
+exist; files are created with mode 0600.
+
+| File | Contents |
+|---|---|
+| `active-rules.snapshot` | The site's current rules, the same bytes the WAF pins |
+| `candidate-rules.snapshot` | The same bundle with one marked, log-only block for this signature at the end of the entry file |
+| `effective-site.conf` | The site's effective policy directives |
+| `corpus.jsonl` | The package's test requests in `wafqualify` format |
+| `handoff.json` | Package identity, every file's SHA-256, the compare command and the next steps |
+
+Then:
+
+1. In Policy Review, check that the site's active snapshot and context SHA-256
+   match `handoff.json`. If they differ, the running WAF is not using the saved
+   configuration and the proposal will be refused.
+2. Run `compare_command` from `handoff.json`. This is the existing
+   `wafqualify compare`, unchanged; it writes `replay-report.json`.
+3. In Policy Review, Rule version: choose the candidate and the report with
+   their SHA-256 pins, prepare, and submit the proposal.
+4. A second named reviewer approves or rejects it. Until then nothing changes.
+
+The block is marked `# BEGIN Signature Platform <id> version <n>` ... `# END
+Signature Platform <id>` and records the export SHA-256 and signer. A newer
+version of the same signature replaces the block. If the rule id is used
+anywhere else in the site's rules, the command refuses.
+
+`wafqualify compare` needs a response for every sample in an effective
+comparison. The rule only reads the request, so each sample carries a plain
+200 response with no body. Test requests this command cannot replay are left
+out of the corpus and listed in `corpus_skipped`.
+
+Sites still on the old single-file rule format are refused; capture them as a
+bundle first (see `INSTALL.md`, reviewed rule versions).
 
 ## What it checks
 
@@ -92,15 +132,19 @@ command ran; it is not proof against someone who controls the host.
 
 ## Not built yet
 
-- Step 2: hand the rule change to the existing policy review screen.
-- Step 3: readback and a proven rollback on one test site.
+- Step 3: readback and a proven rollback on one test site. The uploaded
+  `platform_rollout.go` was not ported: it records canary, readback and
+  rollback values supplied by the caller, which proves none of them.
 
 ## Tests
 
 `go test -run PlatformContent .` covers a package captured from the platform,
 altered packages, test-set binding, matching, inconclusive cases, audit log
-isolation, and what is and is not sent. `platformCompile` re-checks every value
+isolation, and what is and is not sent. `go test -run PlatformReview .` covers
+step 2; its end-to-end test builds `wafqualify`, runs the printed compare
+command, and passes the result through the same rule-version checks a proposal
+meets. `platformCompile` re-checks every value
 it writes into the rule (signature id, version, method, path), so a caller that
 skips verification still cannot break out of the rule text.
 
-<!-- documentation-review: 2027-01-01; classification: integration guide; current-authority: DOCUMENTATION_INDEX.md -->
+<!-- documentation-review: 2027-01-02; classification: integration guide; current-authority: DOCUMENTATION_INDEX.md -->

@@ -623,28 +623,37 @@ func (en *platformEngine) send(wire, host string) (passed bool, seen map[int]boo
 
 // platformWire builds the request a test case describes, or says why it cannot.
 func platformWire(req map[string]any, host string) (string, string) {
+	method, target, why := platformRequestLine(req)
+	if why != "" {
+		return "", why
+	}
+	return method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: waf-platform-content\r\nAccept: */*\r\n\r\n", ""
+}
+
+// platformRequestLine reads the only test request shape this command replays.
+func platformRequestLine(req map[string]any) (string, string, string) {
 	method, target := "GET", ""
 	for k, v := range req {
 		s, ok := v.(string)
 		switch {
 		case !ok:
-			return "", "test request member is not text: " + strconv.Quote(k)
+			return "", "", "test request member is not text: " + strconv.Quote(k)
 		case k == "protocol" && (strings.EqualFold(s, "HTTP") || strings.EqualFold(s, "HTTPS")):
 		case k == "method":
 			method = strings.ToUpper(s)
 		case k == "path" || k == "uri" || k == "request_uri":
 			if target != "" && target != s {
-				return "", "test request names two different paths"
+				return "", "", "test request names two different paths"
 			}
 			target = s
 		default:
-			return "", "test request uses a condition this command cannot replay: " + strconv.Quote(k)
+			return "", "", "test request uses a condition this command cannot replay: " + strconv.Quote(k)
 		}
 	}
-	if !platformMethod.MatchString(method) || !strings.HasPrefix(target, "/") || strings.ContainsFunc(target, func(r rune) bool { return r <= 0x20 || r == 0x7f }) {
-		return "", "test request cannot be sent as valid HTTP"
+	if !platformMethod.MatchString(method) || !strings.HasPrefix(target, "/") || strings.HasPrefix(target, "//") || len(target) > 8192 || strings.ContainsFunc(target, func(r rune) bool { return r <= 0x20 || r == 0x7f }) {
+		return "", "", "test request cannot be sent as valid HTTP"
 	}
-	return method + " " + target + " HTTP/1.1\r\nHost: " + host + "\r\nUser-Agent: waf-platform-content\r\nAccept: */*\r\n\r\n", ""
+	return method, target, ""
 }
 
 type platformCase struct {
@@ -725,7 +734,7 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 }
 
 type platformSite struct {
-	Rules, Directives, Host, ConfigSHA, RulesSHA string
+	Rules, Directives, Host, ConfigSHA, RulesSHA, Context string
 }
 
 // platformLoadSite reads the site's current rules exactly as the WAF would pin
@@ -787,7 +796,7 @@ func platformLoadSite(configPath, name, engineVersion string) (*platformSite, er
 		}
 	}
 	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, snap.SHA})
-	return &platformSite{Rules: snap.Text, Directives: directives, Host: host, ConfigSHA: reviewHash(id), RulesSHA: snap.SHA}, nil
+	return &platformSite{Rules: snap.Text, Directives: directives, Host: host, ConfigSHA: reviewHash(id), RulesSHA: snap.SHA, Context: context}, nil
 }
 
 // platformEngineVersion reports the engine linked into this binary, not a claim.
@@ -910,7 +919,9 @@ type platformReport struct {
 	Note           string            `json:"note,omitempty"`
 	RunID          string            `json:"validation_run_id"`
 	Submitted      bool              `json:"submitted"`
-	LiveChanged    bool              `json:"live_traffic_changed"`
+	// ReviewHandoff: step 2 input files, written only with -review-out.
+	ReviewHandoff *platformReviewHandoff `json:"review_handoff,omitempty"`
+	LiveChanged   bool                   `json:"live_traffic_changed"`
 }
 
 // platformSubmit sends the labelled complete run first. The older per-test
@@ -968,6 +979,7 @@ func runPlatformContent(args []string) error {
 		evidence    = fs.String("evidence", "lab", "lab, or product (installed WAF only)")
 		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
 		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
+		reviewOut   = fs.String("review-out", "", "new directory for policy review input files (written only when every replay passed)")
 	)
 	if e := fs.Parse(args); e != nil {
 		return e
@@ -1051,6 +1063,10 @@ func runPlatformContent(args []string) error {
 		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.RulesSHA, EngineConfig: current.ConfigSHA,
 		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
 		Results: results, Cases: cases, Note: note, RunID: "waf-" + hex.EncodeToString(nonce)}
+	var reviewErr error
+	if *reviewOut != "" {
+		report.ReviewHandoff, reviewErr = platformPrepareReview(*reviewOut, current, *site, p, corpus, rule, results)
+	}
 	var submitErr error
 	if *submit {
 		submitErr = platformSubmit(client, p, corpus, report, *instance, *environment, time.Now())
@@ -1062,5 +1078,5 @@ func runPlatformContent(args []string) error {
 	if e = out.Encode(report); e != nil {
 		return e
 	}
-	return submitErr
+	return errors.Join(submitErr, reviewErr)
 }
