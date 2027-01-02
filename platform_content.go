@@ -46,6 +46,7 @@ import (
 
 const (
 	platformTokenEnv        = "WAF_PLATFORM_TOKEN"
+	platformAdminTokenEnv   = "WAF_ADMIN_TOKEN"
 	platformHarness         = "waf-platform-content/1"
 	platformMaxResponse     = 8 << 20
 	platformMaxFixtures     = 2000
@@ -257,6 +258,9 @@ type platformPackage struct {
 	ExportSHA, SignatureID, TranslationID, Engine, EngineVersion, Signer string
 	SignatureVersion                                                     int64
 	Rule                                                                 platformRule
+	// Ended is why the package can no longer be checked or installed. Only a
+	// report about what is running may continue with such a package.
+	Ended string
 }
 type platformRule struct {
 	Method, Literal string
@@ -266,6 +270,13 @@ type platformRule struct {
 // platformVerifyExport accepts only an unaltered, unexpired package that was
 // signed by a pinned key for this exact product instance.
 func platformVerifyExport(v any, wantSHA, instance string, pins map[string]bool, now time.Time) (*platformPackage, error) {
+	p, e := platformVerifyPackage(v, wantSHA, instance, pins, now)
+	if e == nil && p.Ended != "" {
+		return nil, errors.New(p.Ended)
+	}
+	return p, e
+}
+func platformVerifyPackage(v any, wantSHA, instance string, pins map[string]bool, now time.Time) (*platformPackage, error) {
 	r := platformRoot(v)
 	export, envelope, lifecycle := r.obj("export"), r.obj("envelope"), r.obj("lifecycle")
 	p := &platformPackage{ExportSHA: r.sha("export_sha256"), SignatureID: r.str("signature_id"), SignatureVersion: r.num("signature_version"),
@@ -284,7 +295,7 @@ func platformVerifyExport(v any, wantSHA, instance string, pins map[string]bool,
 		return nil, errors.New("package is for another product instance")
 	}
 	if state != "PUBLISHED" {
-		return nil, fmt.Errorf("package is not published (%.32q)", state)
+		p.Ended = fmt.Sprintf("package is not published (%.32q)", state)
 	}
 	if schema != platformExportSchema {
 		return nil, errors.New("package is not a WAF export")
@@ -334,8 +345,11 @@ func platformVerifyExport(v any, wantSHA, instance string, pins map[string]bool,
 	} else if exp != nil {
 		n, _ := exp.(json.Number)
 		at, err := n.Float64()
-		if err != nil || at <= float64(now.UnixNano())/1e9 {
-			return nil, errors.New("package has expired")
+		if err != nil {
+			return nil, errors.New("signed envelope expiry is invalid")
+		}
+		if at <= float64(now.UnixNano())/1e9 && p.Ended == "" {
+			p.Ended = "package has expired"
 		}
 	}
 
@@ -540,8 +554,7 @@ func platformVerifyCorpus(v any, p *platformPackage, want string) (*platformCorp
 // platformCompile turns the verified rule into SecLang. The id depends only on
 // the signature, so a new version replaces the old one; it only logs.
 func platformCompile(p *platformPackage) string {
-	sum := sha256.Sum256([]byte(p.SignatureID))
-	id := platformRuleIDBase + binary.BigEndian.Uint64(sum[:8])%platformRuleIDSpan
+	id := platformSignatureRuleID(p.SignatureID)
 	literal, tf := p.Rule.Literal, "t:none,t:urlDecodeUni,t:urlDecodeUni,t:normalizePath"
 	if !p.Rule.CaseSens {
 		literal, tf = strings.ToLower(literal), tf+",t:lowercase"
@@ -559,6 +572,11 @@ func platformCompile(p *platformPackage) string {
 	return fmt.Sprintf("SecRule REQUEST_METHOD \"@streq %s\" \"%s,chain\"\n    SecRule REQUEST_FILENAME \"%s%s\" \"%s\"\n", p.Rule.Method, actions, op, literal, tf)
 }
 
+func platformSignatureRuleID(signatureID string) int {
+	sum := sha256.Sum256([]byte(signatureID))
+	return int(platformRuleIDBase + binary.BigEndian.Uint64(sum[:8])%platformRuleIDSpan)
+}
+
 var platformIDOf = regexp.MustCompile(`id:([0-9]+),rev:`)
 
 func platformRuleID(rule string) int {
@@ -567,33 +585,36 @@ func platformRuleID(rule string) int {
 }
 
 // platformOwnBlock finds the block an earlier approved version of this signature
-// left at the end of the site's entry file, and returns the rules without it.
-// Joining the returned rules and the same block restores the exact bytes.
-func platformOwnBlock(rules, signatureID string, id int) (clean string, version int64, err error) {
+// left in the site's entry file, and returns the rules without it, the rule and
+// its version. Other rules, before or after the block, keep their exact bytes.
+func platformOwnBlock(rules, signatureID string, id int) (clean, rule string, version int64, err error) {
 	if !rulebundle.Is(rules) {
-		return rules, 0, nil
+		return rules, "", 0, nil
 	}
 	b, e := rulebundle.Decode(rules)
 	if e != nil {
-		return "", 0, e
+		return "", "", 0, e
 	}
 	begin, end := platformMarkers(id)
 	text := string(b.Files[b.Entry])
 	if !strings.Contains(text, strings.TrimSpace(begin)) && !strings.Contains(text, strings.TrimSpace(end)) {
-		return rules, 0, nil
+		return rules, "", 0, nil
 	}
 	before, rest, hasBegin := strings.Cut(text, begin)
-	rule, after, hasEnd := strings.Cut(rest, end)
-	own := regexp.MustCompile(`^SecRule [^\n]* "id:` + strconv.Itoa(id) + `,rev:([1-9][0-9]{0,9}),phase:1,pass,msg:'` + regexp.QuoteMeta(signatureID) + `',log[^\n]*\n(?:    SecRule [^\n]*\n)?$`).FindStringSubmatch(rule)
+	found, after, hasEnd := strings.Cut(rest, end)
+	own := regexp.MustCompile(`^SecRule [^\n]* "id:` + strconv.Itoa(id) + `,rev:([1-9][0-9]{0,9}),phase:1,pass,msg:'` + regexp.QuoteMeta(signatureID) + `',log[^\n]*\n(?:    SecRule [^\n]*\n)?$`).FindStringSubmatch(found)
 	if !hasBegin || !hasEnd || own == nil || strings.Contains(before+after, strings.TrimSpace(begin)) || strings.Contains(before+after, strings.TrimSpace(end)) {
-		return "", 0, errors.New("an earlier platform rule in this site's rules was edited by hand")
+		return "", "", 0, errors.New("an earlier platform rule in this site's rules was edited by hand")
 	}
 	if version, e = strconv.ParseInt(own[1], 10, 64); e != nil {
-		return "", 0, e
+		return "", "", 0, e
+	}
+	if before != "" && after != "" && !strings.HasSuffix(before, "\n") {
+		before += "\n" // the block's own line break also separated its neighbours
 	}
 	b.Files[b.Entry] = []byte(before + after)
 	clean, e = rulebundle.Encode(b)
-	return clean, version, e
+	return clean, found, version, e
 }
 func platformMarkers(id int) (begin, end string) {
 	return fmt.Sprintf("\n# platform-content begin %d\n", id), fmt.Sprintf("# platform-content end %d\n", id)
@@ -823,6 +844,7 @@ func platformReplay(rules, directives, candidate, host string, fixtures []platfo
 type platformSite struct {
 	Snapshot                                 ruleSnapshot
 	Directives, Host, ConfigSHA, ReviewedFor string
+	Previous                                 string // rules before the last approved change
 }
 
 type platformPrepared struct {
@@ -861,22 +883,31 @@ func platformPrepare(dir string, p *platformPackage, site *platformSite, clean s
 	if next == site.Snapshot {
 		return nil, errors.New("the site already has exactly this rule")
 	}
-	before, e := platformBuild(site.Snapshot.Text, "", site.Directives)
-	if e != nil {
-		return nil, errors.New("the site's current rules do not compile")
-	}
-	after, e := platformBuild(text, "", site.Directives)
-	if e != nil {
-		return nil, errors.New("the combined rules do not compile")
-	}
-	id := platformRuleID(rule)
-	rep := ruleReplayEvidence{Schema: "waf-e012-effective-replay-v2", Status: "COMPARED_NOT_APPROVED", Baseline: site.Snapshot.SHA, Candidate: next.SHA, Corpus: corpus.SHA,
-		Generated: time.Now().UTC().Format(time.RFC3339Nano), PolicySHA: reviewHash([]byte(site.Directives)), Samples: len(corpus.Fixtures), Details: []ruleReplayDelta{}}
-	for i, f := range corpus.Fixtures {
+	var wires []string
+	for _, f := range corpus.Fixtures {
 		wire, why := platformWire(f.Request, site.Host)
 		if why != "" {
 			return nil, errors.New(why)
 		}
+		wires = append(wires, wire)
+	}
+	return platformReview(dir, site, next, platformRuleID(rule), wires, corpus.SHA)
+}
+
+// platformReview writes one rule change for Policy Review after proving that
+// nothing but rule id differs for the given requests.
+func platformReview(dir string, site *platformSite, next ruleSnapshot, id int, wires []string, corpusSHA string) (*platformPrepared, error) {
+	before, e := platformBuild(site.Snapshot.Text, "", site.Directives)
+	if e != nil {
+		return nil, errors.New("the site's current rules do not compile")
+	}
+	after, e := platformBuild(next.Text, "", site.Directives)
+	if e != nil {
+		return nil, errors.New("the changed rules do not compile")
+	}
+	rep := ruleReplayEvidence{Schema: "waf-e012-effective-replay-v2", Status: "COMPARED_NOT_APPROVED", Baseline: site.Snapshot.SHA, Candidate: next.SHA, Corpus: corpusSHA,
+		Generated: time.Now().UTC().Format(time.RFC3339Nano), PolicySHA: reviewHash([]byte(site.Directives)), Samples: len(wires), Details: []ruleReplayDelta{}}
+	for i, wire := range wires {
 		d := ruleReplayDelta{Sample: i + 1}
 		if d.Baseline, e = before.observe(wire, site.Host); e == nil {
 			d.Candidate, e = after.observe(wire, site.Host)
@@ -885,12 +916,12 @@ func platformPrepare(dir string, p *platformPackage, site *platformSite, clean s
 			return nil, e
 		}
 		if d.Baseline.Interrupted != d.Candidate.Interrupted || d.Baseline.Phase != d.Candidate.Phase {
-			return nil, errors.New("adding the rule changed a blocking decision; nothing was written")
+			return nil, errors.New("the change would alter a blocking decision; nothing was written")
 		}
 		d.Added, d.Removed = replayDifference(d.Baseline.IDs, d.Candidate.IDs), replayDifference(d.Candidate.IDs, d.Baseline.IDs)
 		for _, changed := range append(append([]int{}, d.Added...), d.Removed...) {
 			if changed != id {
-				return nil, fmt.Errorf("adding the rule also changed rule %d; nothing was written", changed)
+				return nil, fmt.Errorf("the change would also affect rule %d; nothing was written", changed)
 			}
 		}
 		if len(d.Added)+len(d.Removed) > 0 {
@@ -908,29 +939,36 @@ func platformPrepare(dir string, p *platformPackage, site *platformSite, clean s
 		return nil, errors.New("Policy Review would not accept this change")
 	}
 	out := &platformPrepared{Directory: dir, RulesFile: "rules.bundle", RulesSHA: next.SHA, ReportFile: "replay-report.json", ReportSHA: reviewHash(raw), PreviousSHA: site.Snapshot.SHA, ChangedByRule: rep.Changed}
-	return out, platformWriteNew(dir, map[string][]byte{out.RulesFile: []byte(text), out.ReportFile: raw})
+	return out, platformWriteNew(dir, map[string][]byte{out.RulesFile: []byte(next.Text), out.ReportFile: raw})
 }
 
 // platformWriteNew creates a new private folder, so nothing can be overwritten,
 // and removes only what it created if a write fails.
 func platformWriteNew(dir string, files map[string][]byte) (err error) {
 	if e := os.Mkdir(dir, 0700); e != nil {
-		return fmt.Errorf("-prepare needs a new folder inside an existing one: %w", e)
+		return fmt.Errorf("a new folder inside an existing one is needed: %w", e)
 	}
+	if err = platformWriteFiles(dir, files); err != nil {
+		_ = os.Remove(dir)
+	}
+	return err
+}
+
+// platformWriteFiles adds new private files; it never replaces one.
+func platformWriteFiles(dir string, files map[string][]byte) (err error) {
 	var made []string
 	defer func() {
 		if err != nil {
 			for _, name := range made {
 				_ = os.Remove(name)
 			}
-			_ = os.Remove(dir)
 		}
 	}()
 	for name, b := range files {
 		path := filepath.Join(dir, name)
 		f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if e != nil {
-			return errors.New("prepared file could not be created")
+			return errors.New("a file could not be created")
 		}
 		made = append(made, path)
 		_, e = f.Write(b)
@@ -941,7 +979,7 @@ func platformWriteNew(dir string, files map[string][]byte) (err error) {
 			e = ce
 		}
 		if e != nil {
-			return errors.New("prepared file could not be written")
+			return errors.New("a file could not be written")
 		}
 	}
 	return nil
@@ -1006,7 +1044,11 @@ func platformLoadSite(configPath, name, engineVersion string) (*platformSite, er
 		}
 	}
 	id, _ := json.Marshal([]string{platformHarness, "coraza", engineVersion, buildVersion, buildCommit, context, snap.SHA})
-	return &platformSite{Snapshot: *snap, Directives: directives, Host: host, ConfigSHA: reviewHash(id), ReviewedFor: context}, nil
+	out := &platformSite{Snapshot: *snap, Directives: directives, Host: host, ConfigSHA: reviewHash(id), ReviewedFor: context}
+	if site.RuleVersion != nil {
+		out.Previous = site.RuleVersion.Previous.Text
+	}
+	return out, nil
 }
 
 // platformEngineVersion reports the engine linked into this binary, not a claim.
@@ -1021,6 +1063,8 @@ func platformEngineVersion() (string, error) {
 	return "", errors.New("this binary does not identify its engine version")
 }
 
+var platformIsInstalled = platformInstalled // replaced only by tests
+
 // platformInstalled: only a released binary at its installed path, reading the
 // installed configuration, may label results as product evidence.
 func platformInstalled(configPath string) bool {
@@ -1033,36 +1077,51 @@ func platformInstalled(configPath string) bool {
 }
 
 type platformClient struct {
-	base, token, tenant, principal string
-	http                           *http.Client
+	name, base, token, tenant, principal string
+	http                                 *http.Client
 }
 
 func newPlatformClient(raw, token, tenant, principal, caFile string) (*platformClient, error) {
+	c, e := newPlatformHTTP("platform", platformTokenEnv, raw, token, caFile)
+	if e == nil {
+		c.tenant, c.principal = tenant, principal
+	}
+	return c, e
+}
+func newPlatformHTTP(name, tokenEnv, raw, token, caFile string) (*platformClient, error) {
 	u, e := url.Parse(raw)
 	if e != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return nil, errors.New("platform address must be a plain https origin")
+		return nil, errors.New(name + " address must be a plain https origin")
 	}
 	ip := net.ParseIP(u.Hostname())
 	if u.Scheme != "https" && !(u.Scheme == "http" && ip != nil && ip.IsLoopback()) {
-		return nil, errors.New("platform address must use https (http is allowed only to a loopback address)")
+		return nil, errors.New(name + " address must use https (http is allowed only to a loopback address)")
 	}
 	if len(token) > 4096 || !platformToken.MatchString(token) {
-		return nil, errors.New("set the platform token in " + platformTokenEnv)
+		return nil, errors.New("set the " + name + " token in " + tokenEnv)
 	}
-	tlsConfig := &tls.Config{MinVersion: tls.VersionTLS12}
-	if caFile != "" {
-		b, e := os.ReadFile(caFile)
-		pool := x509.NewCertPool()
-		if e != nil || !pool.AppendCertsFromPEM(b) {
-			return nil, errors.New("platform CA file cannot be used")
-		}
-		tlsConfig.RootCAs = pool
+	tlsConfig, e := platformTLS(name, caFile)
+	if e != nil {
+		return nil, e
 	}
-	return &platformClient{base: u.Scheme + "://" + u.Host, token: token, tenant: tenant, principal: principal, http: &http.Client{
+	return &platformClient{name: name, base: u.Scheme + "://" + u.Host, token: token, http: &http.Client{
 		Timeout:       20 * time.Second,
 		Transport:     &http.Transport{TLSClientConfig: tlsConfig, DisableCompression: true, MaxResponseHeaderBytes: 32 << 10, DisableKeepAlives: true},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, // never forward the token
 	}}, nil
+}
+
+func platformTLS(name, caFile string) (*tls.Config, error) {
+	c := &tls.Config{MinVersion: tls.VersionTLS12}
+	if caFile != "" {
+		b, e := os.ReadFile(caFile)
+		pool := x509.NewCertPool()
+		if e != nil || !pool.AppendCertsFromPEM(b) {
+			return nil, errors.New(name + " CA file cannot be used")
+		}
+		c.RootCAs = pool
+	}
+	return c, nil
 }
 
 func (c *platformClient) call(method, path string, body any, key string) (any, error) {
@@ -1076,10 +1135,12 @@ func (c *platformClient) call(method, path string, body any, key string) (any, e
 	}
 	req, e := http.NewRequest(method, c.base+path, payload)
 	if e != nil {
-		return nil, errors.New("platform request refused")
+		return nil, errors.New(c.name + " request refused")
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("X-Platform-Tenant", c.tenant)
+	if c.tenant != "" {
+		req.Header.Set("X-Platform-Tenant", c.tenant)
+	}
 	req.Header.Set("Accept", "application/json")
 	if c.principal != "" {
 		req.Header.Set("X-Platform-Service-Principal", c.principal)
@@ -1090,12 +1151,12 @@ func (c *platformClient) call(method, path string, body any, key string) (any, e
 	}
 	resp, e := c.http.Do(req)
 	if e != nil {
-		return nil, fmt.Errorf("platform is not reachable: %w", e)
+		return nil, fmt.Errorf("%s is not reachable: %w", c.name, e)
 	}
 	defer resp.Body.Close()
 	raw, e := io.ReadAll(io.LimitReader(resp.Body, platformMaxResponse+1))
 	if e != nil || len(raw) > platformMaxResponse {
-		return nil, errors.New("platform response could not be read or is too large")
+		return nil, errors.New(c.name + " response could not be read or is too large")
 	}
 	v, e := platformDecode(raw)
 	if resp.StatusCode != http.StatusOK {
@@ -1103,7 +1164,7 @@ func (c *platformClient) call(method, path string, body any, key string) (any, e
 		if strings.Contains(msg, c.token) || !utf8.ValidString(msg) {
 			msg = ""
 		}
-		return nil, fmt.Errorf("platform answered %d %.200q", resp.StatusCode, msg)
+		return nil, fmt.Errorf("%s answered %d %.200q", c.name, resp.StatusCode, msg)
 	}
 	return v, e
 }
@@ -1132,6 +1193,7 @@ type platformReport struct {
 	LiveChanged    bool              `json:"live_traffic_changed"`
 	Installed      int64             `json:"installed_version,omitempty"`
 	Prepared       *platformPrepared `json:"prepared,omitempty"`
+	Proof          *platformStage    `json:"rollback_proof,omitempty"`
 }
 
 // platformSubmit sends the labelled complete run first. The older per-test
@@ -1173,6 +1235,469 @@ func platformSubmit(c *platformClient, p *platformPackage, corpus *platformCorpu
 	return nil
 }
 
+// platformRemoval is the output of -remove, which needs no platform at all: a
+// withdrawn or unreachable signature must still be removable.
+type platformRemoval struct {
+	Schema      string            `json:"schema"`
+	Site        string            `json:"site"`
+	SignatureID string            `json:"signature_id"`
+	Removed     int64             `json:"version_to_remove"`
+	LiveChanged bool              `json:"live_traffic_changed"`
+	Prepared    *platformPrepared `json:"prepared"`
+}
+
+var platformPathOf = regexp.MustCompile(`SecRule REQUEST_FILENAME "@(?:streq|contains) ([^"]+)" `)
+var platformMethodOf = regexp.MustCompile(`^SecRule REQUEST_METHOD "@streq ([^"]+)" `)
+
+// platformOwnRequest builds a request that an installed platform rule matches.
+func platformOwnRequest(rule, host string) (string, error) {
+	path := platformPathOf.FindStringSubmatch(rule)
+	if path == nil {
+		return "", errors.New("the installed platform rule has an unknown shape")
+	}
+	req := map[string]any{"path": path[1]}
+	if !strings.HasPrefix(path[1], "/") {
+		req["path"] = "/" + path[1]
+	}
+	if m := platformMethodOf.FindStringSubmatch(rule); m != nil {
+		req["method"] = m[1]
+	}
+	wire, why := platformWire(req, host)
+	if why != "" {
+		return "", errors.New(why)
+	}
+	return wire, nil
+}
+
+func platformRemove(dir string, site *platformSite, signatureID string) (*platformPrepared, int64, error) {
+	id := platformSignatureRuleID(signatureID)
+	clean, rule, version, e := platformOwnBlock(site.Snapshot.Text, signatureID, id)
+	if e != nil {
+		return nil, 0, e
+	}
+	if version == 0 {
+		return nil, 0, errors.New("this site has no platform rule for that signature")
+	}
+	match, e := platformOwnRequest(rule, site.Host)
+	if e != nil {
+		return nil, 0, e
+	}
+	other, _ := platformWire(map[string]any{"path": "/"}, site.Host)
+	out, e := platformReview(dir, site, ruleSnapshot{SHA: reviewHash([]byte(clean)), Text: clean}, id, []string{match, other}, reviewHash([]byte(match+other)))
+	return out, version, e
+}
+
+// platformLive is what the running WAF says about one site.
+type platformLive struct{ RulesSHA, Engine string }
+
+// platformRunning asks the running WAF, because the saved configuration only
+// says what should be running.
+func platformRunning(admin *platformClient, name string) (*platformLive, error) {
+	v, e := admin.call(http.MethodGet, "/api/status", nil, "")
+	if e != nil {
+		return nil, e
+	}
+	r := platformRoot(v)
+	version, commit := r.str("version"), r.str("commit")
+	sites, _ := r.m["sites"].([]any)
+	if *r.err != nil {
+		return nil, *r.err
+	}
+	if version != buildVersion || commit != buildCommit {
+		return nil, errors.New("the running WAF is a different build from this command")
+	}
+	var out *platformLive
+	for _, x := range sites {
+		site := platformRoot(x)
+		if site.m["name"] != name {
+			continue
+		}
+		if out != nil {
+			return nil, errors.New("site name is not unique in the running WAF")
+		}
+		sha, _ := site.m["rules_sha256"].(string)
+		engine, _ := site.m["engine"].(string)
+		out = &platformLive{RulesSHA: sha, Engine: engine}
+	}
+	if out == nil {
+		return nil, errors.New("the running WAF does not have this site")
+	}
+	if !platformSHA.MatchString(out.RulesSHA) {
+		return nil, errors.New("the running WAF cannot identify this site's rules")
+	}
+	if out.Engine != "On" && out.Engine != "DetectionOnly" {
+		return nil, errors.New("inspection is off for this site in the running WAF")
+	}
+	return out, nil
+}
+
+// platformRunningSite is platformRunning plus the requirement that the saved
+// rules, which this command can read, are the ones in use.
+func platformRunningSite(admin *platformClient, name string, site *platformSite) error {
+	live, e := platformRunning(admin, name)
+	if e != nil {
+		return e
+	}
+	if live.RulesSHA != site.Snapshot.SHA {
+		return errors.New("the running rules are not the saved rules; nothing was concluded")
+	}
+	return nil
+}
+
+// platformReadback is the output of -deployment.
+type platformReadback struct {
+	Schema      string `json:"schema"`
+	Site        string `json:"site"`
+	SignatureID string `json:"signature_id"`
+	Version     int64  `json:"signature_version"`
+	Deployment  string `json:"deployment_id"`
+	Desired     string `json:"desired_state"`
+	Actual      string `json:"actual_state"`
+	Installed   int64  `json:"installed_version,omitempty"`
+	RulesSHA    string `json:"running_rules_sha256"`
+	ArtifactSHA string `json:"product_artifact_sha256"`
+	Package     string `json:"package_note,omitempty"`
+	Reported    bool   `json:"reported"`
+}
+
+// platformActual names the state of this exact rule in the running rules.
+func platformActual(p *platformPackage, site *platformSite, rule string) (string, int64, error) {
+	id := platformRuleID(rule)
+	_, old, version, e := platformOwnBlock(site.Snapshot.Text, p.SignatureID, id)
+	if e != nil {
+		return "", 0, e
+	}
+	switch {
+	case old == rule:
+		wire, e := platformOwnRequest(rule, site.Host)
+		if e != nil {
+			return "", 0, e
+		}
+		engine, e := platformBuild(site.Snapshot.Text, "", site.Directives)
+		if e != nil {
+			return "", 0, errors.New("the site's current rules do not compile")
+		}
+		if seen, e := engine.observe(wire, site.Host); e != nil {
+			return "", 0, e
+		} else if i := sort.SearchInts(seen.IDs, id); i == len(seen.IDs) || seen.IDs[i] != id {
+			return "", 0, errors.New("the rule is installed but does not log a matching request")
+		}
+		return "ENABLED_DETECT", version, nil
+	case version == p.SignatureVersion:
+		return "", 0, errors.New("the site has this version, but not this exact rule")
+	case version > p.SignatureVersion:
+		return "DISABLED", version, nil // replaced by a newer version
+	}
+	if site.Previous != "" {
+		if _, before, _, e := platformOwnBlock(site.Previous, p.SignatureID, id); e == nil && before == rule {
+			return "ROLLED_BACK", version, nil
+		}
+	}
+	return "NOT_IMPORTED", version, nil
+}
+
+// platformDeployment reads the deployment first, so a wrong id is refused
+// before anything is reported against it.
+func platformDeployment(c *platformClient, p *platformPackage, id, instance, artifact string) (desired string, err error) {
+	v, e := c.call(http.MethodGet, "/api/v1/detection/signatures/"+url.PathEscape(p.SignatureID), nil, "")
+	if e != nil {
+		return "", e
+	}
+	list, _ := platformRoot(v).m["deployments"].([]any)
+	for _, x := range list {
+		d := platformRoot(x)
+		if d.m["deployment_id"] != id {
+			continue
+		}
+		version, target := d.num("signature_version"), d.str("product_instance_id")
+		desired = d.str("desired_state")
+		bound := d.obj("product_binding")
+		export, rule := bound.str("export_sha256"), bound.str("product_artifact_sha256")
+		if *d.err != nil {
+			return "", *d.err
+		}
+		if target != instance || version != p.SignatureVersion || export != p.ExportSHA || rule != artifact {
+			return "", errors.New("that deployment is for another WAF, package or rule")
+		}
+		return desired, nil
+	}
+	return "", errors.New("the platform has no such deployment for this signature")
+}
+
+func platformReportActual(c *platformClient, r *platformReadback, site *platformSite, rule string, key string) error {
+	body := map[string]any{"actual_state": r.Actual, "active_ruleset_sha256": r.RulesSHA, "engine_config_sha256": site.ConfigSHA}
+	if r.Actual == "ENABLED_DETECT" {
+		body["product_rule_id"] = strconv.Itoa(platformRuleID(rule))
+		body["actual_product_artifact_sha256"], body["actual_native_rule_sha256"] = r.ArtifactSHA, r.ArtifactSHA
+	}
+	_, e := c.call(http.MethodPost, "/api/v1/detection/deployments/"+url.PathEscape(r.Deployment)+"/actual", body, key)
+	return e
+}
+
+// platformStage is one of the three observations of a rollback proof.
+type platformStage struct {
+	Schema      string `json:"schema"`
+	Stage       string `json:"stage"`
+	Site        string `json:"site"`
+	ExportSHA   string `json:"export_sha256"`
+	ArtifactSHA string `json:"product_artifact_sha256"`
+	Instance    string `json:"product_instance_id"`
+	ContextSHA  string `json:"site_context_sha256"`
+	Build       string `json:"waf_build"`
+	RulesSHA    string `json:"running_rules_sha256"`
+	Request     string `json:"test_request"`
+	Status      int    `json:"response_status"`
+	Logged      bool   `json:"request_logged_by_rule"`
+	Result      string `json:"result,omitempty"`
+	Note        string `json:"note,omitempty"`
+	At          string `json:"observed_at"`
+}
+
+func (s *platformStage) same(o *platformStage) bool {
+	return s.Schema == o.Schema && s.Site == o.Site && s.ExportSHA == o.ExportSHA && s.ArtifactSHA == o.ArtifactSHA && s.Instance == o.Instance &&
+		s.ContextSHA == o.ContextSHA && s.Build == o.Build && s.Request == o.Request
+}
+
+func platformReadStage(dir, name string) (*platformStage, error) {
+	b, e := os.ReadFile(filepath.Join(dir, name+".json"))
+	if errors.Is(e, os.ErrNotExist) {
+		return nil, nil
+	}
+	s := new(platformStage)
+	if e != nil || len(b) > 64<<10 || json.Unmarshal(b, s) != nil || s.Stage != name {
+		return nil, errors.New("the rollback proof folder is damaged; start again with a new one")
+	}
+	return s, nil
+}
+
+// platformProve makes the next observation of a rollback proof: before the rule
+// is applied, while it is live, and after it was rolled back. The WAF itself is
+// changed only by people in Policy Review, between the runs.
+func platformProve(dir, probe, probeCA string, admin *platformClient, now *platformStage, site *platformSite, signatureID, rule string, corpus *platformCorpus) (*platformStage, error) {
+	before, e := platformReadStage(dir, "before")
+	if e != nil {
+		return nil, e
+	}
+	live, e := platformReadStage(dir, "live")
+	if e != nil {
+		return nil, e
+	}
+	after, e := platformReadStage(dir, "after")
+	if e != nil {
+		return nil, e
+	}
+	if before == nil && (live != nil || after != nil) || live == nil && after != nil {
+		return nil, errors.New("the rollback proof folder is damaged; start again with a new one")
+	}
+	if after != nil && after.Result != platformPass {
+		return nil, errors.New("this rollback proof already failed; start again with a new folder")
+	}
+	wire := ""
+	for _, f := range corpus.Fixtures {
+		if f.Type == "POSITIVE" && f.Expected == "MATCH" {
+			if w, why := platformWire(f.Request, site.Host); why == "" && (strings.HasPrefix(w, "GET ") || strings.HasPrefix(w, "HEAD ")) {
+				wire = w
+				break
+			}
+		}
+	}
+	if wire == "" {
+		return nil, errors.New("the package has no matching GET or HEAD test request, and no other kind is sent to a site")
+	}
+	now.Request, _, _ = strings.Cut(wire, " HTTP/1.1")
+	for _, s := range []*platformStage{before, live, after} {
+		if s != nil && !s.same(now) {
+			return nil, errors.New("the rollback proof was started for another package, site, setting or WAF build")
+		}
+	}
+	id := platformRuleID(rule)
+	clean, old, version, e := platformOwnBlock(site.Snapshot.Text, signatureID, id)
+	if e != nil {
+		return nil, e
+	}
+	switch {
+	case before == nil:
+		now.Stage = "before"
+		if version != 0 {
+			return nil, fmt.Errorf("the site already has version %d of this signature; the proof must start before it is applied", version)
+		}
+	case live == nil:
+		now.Stage = "live"
+		if old != rule {
+			return nil, errors.New("the rule is not live yet: apply it in Policy Review, then run this again")
+		}
+		if reviewHash([]byte(clean)) != before.RulesSHA {
+			return nil, errors.New("the site's other rules changed since the proof started; start again with a new folder")
+		}
+	default:
+		now.Stage = "after"
+		if old == rule {
+			return nil, errors.New("the rule is still live: roll it back in Policy Review, then run this again")
+		}
+	}
+	// Ask before and after the request, so a change in between is noticed.
+	if e = platformRunningSite(admin, now.Site, site); e != nil {
+		return nil, e
+	}
+	if now.Status, now.Logged, e = platformProbeSite(probe, probeCA, admin, now.Site, site.Host, wire, id); e != nil {
+		return nil, e
+	}
+	if e = platformRunningSite(admin, now.Site, site); e != nil {
+		return nil, e
+	}
+	now.RulesSHA = site.Snapshot.SHA
+	if before != nil && now.Status != before.Status {
+		return nil, fmt.Errorf("the site answered the test request with %d, but %d when the proof started; nothing was recorded", now.Status, before.Status)
+	}
+	switch now.Stage {
+	case "before":
+		if now.Logged {
+			return nil, errors.New("the rule id already logs on this site; nothing was recorded")
+		}
+	case "live":
+		if !now.Logged {
+			return nil, errors.New("the live rule did not log the test request; nothing was recorded")
+		}
+	case "after":
+		now.Result = platformPass
+		if now.RulesSHA != before.RulesSHA {
+			now.Result, now.Note = platformFail, "the rules after the rollback are not the original rules"
+		} else if now.Logged {
+			now.Result, now.Note = platformFail, "the rule still logs after the rollback"
+		}
+		if after != nil { // already recorded: checked again, for example to resend
+			if now.Result != platformPass {
+				return nil, errors.New("the site changed after the rollback was proven; start again with a new folder")
+			}
+			return now, nil
+		}
+	}
+	b, e := json.MarshalIndent(now, "", "  ")
+	if e != nil {
+		return nil, e
+	}
+	files := map[string][]byte{now.Stage + ".json": append(b, '\n')}
+	if before == nil {
+		return now, platformWriteNew(dir, files)
+	}
+	return now, platformWriteFiles(dir, files)
+}
+
+// platformProbeSite sends the test request to the real site and reads from the
+// WAF's own logs whether this rule logged it. A control request with a unique
+// path goes first on the same address: seeing it in the access log proves that
+// the address leads to this site, so "not logged" is never "not reached".
+func platformProbeSite(address, caFile string, admin *platformClient, site, host, wire string, id int) (int, bool, error) {
+	u, e := url.Parse(address)
+	if e != nil || u.Hostname() == "" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") || (u.Scheme != "https" && u.Scheme != "http") {
+		return 0, false, errors.New("-probe must be the test site's own address with a port, for example http://192.0.2.10:80")
+	}
+	tlsConfig, e := platformTLS("test site", caFile)
+	if e != nil {
+		return 0, false, e
+	}
+	tlsConfig.ServerName = host
+	raw := make([]byte, 16)
+	if _, e = rand.Read(raw); e != nil {
+		return 0, false, e
+	}
+	nonce := "waf-proof-" + hex.EncodeToString(raw)
+	send := func(wire string) (int, error) {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		var conn net.Conn
+		var e error
+		if u.Scheme == "https" {
+			conn, e = tls.DialWithDialer(dialer, "tcp", u.Host, tlsConfig)
+		} else {
+			conn, e = dialer.Dial("tcp", u.Host)
+		}
+		if e != nil {
+			return 0, fmt.Errorf("the test site is not reachable: %w", e)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+		if _, e = io.WriteString(conn, strings.Replace(wire, "\r\n\r\n", "\r\nConnection: close\r\n\r\n", 1)); e != nil {
+			return 0, errors.New("the test request could not be sent")
+		}
+		method, _, _ := strings.Cut(wire, " ")
+		resp, e := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: method})
+		if e != nil {
+			return 0, errors.New("the test site did not answer the test request")
+		}
+		defer resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+	control, _ := platformWire(map[string]any{"method": "HEAD", "path": "/" + nonce}, host)
+	if _, e = send(control); e != nil {
+		return 0, false, e
+	}
+	// The query string marks the request; the rule ignores query strings.
+	line, rest, _ := strings.Cut(wire, " HTTP/1.1")
+	method, target, _ := strings.Cut(line, " ")
+	sep := "?"
+	if strings.Contains(target, "?") {
+		sep = "&"
+	}
+	status, e := send(line + sep + nonce + "=1 HTTP/1.1" + rest)
+	if e != nil {
+		return 0, false, e
+	}
+	reached := func() (bool, error) { // newest first: the test request, then the control
+		v, e := admin.call(http.MethodGet, "/api/access?limit=1000", nil, "")
+		if e != nil {
+			return false, e
+		}
+		rows, _ := v.([]any)
+		found := false
+		for _, x := range rows {
+			r := platformRoot(x)
+			if r.m["site"] != site {
+				continue
+			}
+			if r.m["path"] == "/"+nonce {
+				return found, nil
+			}
+			n, _ := r.m["status"].(json.Number)
+			found = found || r.m["method"] == method && n.String() == strconv.Itoa(status)
+		}
+		return false, nil
+	}
+	for try := 0; ; try++ {
+		ok, e := reached()
+		if e != nil {
+			return 0, false, e
+		}
+		if ok {
+			break
+		}
+		if try == 20 {
+			return 0, false, errors.New("the test request did not reach this site; check -probe")
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	v, e := admin.call(http.MethodGet, "/api/matches?limit=250", nil, "")
+	if e != nil {
+		return 0, false, e
+	}
+	rows, _ := v.([]any)
+	for _, x := range rows {
+		r := platformRoot(x)
+		n, _ := r.m["rule_id"].(json.Number)
+		uri, _ := r.m["uri"].(string)
+		if r.m["site"] == site && n.String() == strconv.Itoa(id) && strings.Contains(uri, nonce) {
+			return status, true, nil
+		}
+	}
+	return status, false, nil
+}
+
+func platformPrint(v any) error {
+	out := json.NewEncoder(os.Stdout)
+	out.SetEscapeHTML(false)
+	out.SetIndent("", "  ")
+	return out.Encode(v)
+}
+
 func runPlatformContent(args []string) error {
 	fs := flag.NewFlagSet("platform-content", flag.ContinueOnError)
 	var (
@@ -1190,12 +1715,52 @@ func runPlatformContent(args []string) error {
 		environment = fs.String("environment", "", "label for where this ran; needed with -submit")
 		submit      = fs.Bool("submit", false, "send the results to the platform; without it they are only printed")
 		prepare     = fs.String("prepare", "", "new folder for the two files to import in Policy Review")
+		remove      = fs.String("remove", "", "signature id whose rule to take out; needs only -site, -prepare and -config")
+		deployment  = fs.String("deployment", "", "platform deployment id: report whether its rule is running; needs -admin")
+		proof       = fs.String("rollback-proof", "", "folder of a rollback proof on a test site; needs -admin and -probe")
+		adminAddr   = fs.String("admin", "", "this WAF's console address, for example https://127.0.0.1:9090")
+		adminCA     = fs.String("admin-ca", "", "PEM file with the only CA trusted for the console")
+		probe       = fs.String("probe", "", "test site's own address with port; receives two real requests")
+		probeCA     = fs.String("probe-ca", "", "PEM file with the only CA trusted for the test site")
 	)
 	if e := fs.Parse(args); e != nil {
 		return e
 	}
 	if fs.NArg() != 0 {
 		return errors.New("unexpected argument")
+	}
+	if *remove != "" {
+		var extra []string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name != "remove" && f.Name != "site" && f.Name != "prepare" && f.Name != "config" {
+				extra = append(extra, "-"+f.Name)
+			}
+		})
+		if len(extra) > 0 || *site == "" || *prepare == "" || !platformSigID.MatchString(*remove) {
+			return errors.New("-remove takes a signature id with -site and -prepare, and nothing else except -config")
+		}
+		version, e := platformEngineVersion()
+		if e != nil {
+			return e
+		}
+		current, e := platformLoadSite(*config, *site, version)
+		if e != nil {
+			return e
+		}
+		prepared, old, e := platformRemove(*prepare, current, *remove)
+		if e != nil {
+			return fmt.Errorf("nothing was prepared: %w", e)
+		}
+		return platformPrint(platformRemoval{Schema: platformHarness, Site: *site, SignatureID: *remove, Removed: old, Prepared: prepared})
+	}
+	if *deployment != "" && (*proof != "" || *prepare != "") || *proof != "" && *prepare != "" {
+		return errors.New("use only one of -prepare, -deployment and -rollback-proof")
+	}
+	if (*adminAddr != "") != (*deployment != "" || *proof != "") || (*probe != "") != (*proof != "") {
+		return errors.New("-deployment needs -admin; -rollback-proof needs -admin and -probe")
+	}
+	if *deployment != "" && !platformLabel.MatchString(*deployment) {
+		return errors.New("-deployment is invalid")
 	}
 	for name, v := range map[string]string{"tenant": *tenant, "instance": *instance} {
 		if !platformLabel.MatchString(v) {
@@ -1205,7 +1770,7 @@ func runPlatformContent(args []string) error {
 	if *site == "" || !platformSHA.MatchString(*export) {
 		return errors.New("-site and -export (a lowercase SHA-256) are required")
 	}
-	if *principal != "" && !platformLabel.MatchString(*principal) || *submit && !platformLabel.MatchString(*environment) {
+	if *principal != "" && !platformLabel.MatchString(*principal) || *submit && *deployment == "" && !platformLabel.MatchString(*environment) {
 		return errors.New("-principal or -environment is missing or invalid")
 	}
 	pins := map[string]bool{}
@@ -1217,16 +1782,25 @@ func runPlatformContent(args []string) error {
 	}
 	class := platformEvidenceLab
 	if *evidence == "product" {
-		if !platformInstalled(*config) {
+		if !platformIsInstalled(*config) {
 			return errors.New("product evidence needs the installed WAF binary and " + platformInstalledConfig + "; use -evidence lab")
 		}
 		class = platformEvidenceProduct
 	} else if *evidence != "lab" {
 		return errors.New("-evidence must be lab or product")
 	}
+	if *deployment != "" && *submit && class != platformEvidenceProduct {
+		return errors.New("only the installed WAF may report a deployment: add -evidence product, or leave out -submit to just look")
+	}
 	version, e := platformEngineVersion()
 	if e != nil {
 		return e
+	}
+	var admin *platformClient
+	if *adminAddr != "" {
+		if admin, e = newPlatformHTTP("WAF console", platformAdminTokenEnv, *adminAddr, os.Getenv(platformAdminTokenEnv), *adminCA); e != nil {
+			return e
+		}
 	}
 	client, e := newPlatformClient(*platform, os.Getenv(platformTokenEnv), *tenant, *principal, *caFile)
 	if e != nil {
@@ -1238,7 +1812,11 @@ func runPlatformContent(args []string) error {
 	if e != nil {
 		return e
 	}
-	p, e := platformVerifyExport(response, *export, *instance, pins, time.Now())
+	verify := platformVerifyExport
+	if *deployment != "" { // a withdrawn rule may still be running: that is worth reporting
+		verify = platformVerifyPackage
+	}
+	p, e := verify(response, *export, *instance, pins, time.Now())
 	if e != nil {
 		return e
 	}
@@ -1247,6 +1825,14 @@ func runPlatformContent(args []string) error {
 	}
 	if p.Engine != "coraza" || p.EngineVersion != version {
 		return fmt.Errorf("package targets %.40q %.40q but this WAF runs coraza %s", p.Engine, p.EngineVersion, version)
+	}
+	nonce := make([]byte, 16)
+	if _, e = rand.Read(nonce); e != nil {
+		return e
+	}
+	runID := "waf-" + hex.EncodeToString(nonce)
+	if *deployment != "" {
+		return platformRunReadback(client, admin, p, *config, *site, version, *instance, *deployment, runID, *submit)
 	}
 	if response, e = client.call(http.MethodGet, path+"/corpora"+query, nil, ""); e != nil {
 		return e
@@ -1262,22 +1848,33 @@ func runPlatformContent(args []string) error {
 
 	rule := platformCompile(p)
 	// An approved earlier version of this rule is replaced, not added twice.
-	clean, installed, e := platformOwnBlock(current.Snapshot.Text, p.SignatureID, platformRuleID(rule))
+	clean, _, installed, e := platformOwnBlock(current.Snapshot.Text, p.SignatureID, platformRuleID(rule))
 	if e != nil {
 		return e
+	}
+	var stage *platformStage
+	if *proof != "" {
+		stage = &platformStage{Schema: platformHarness, Site: *site, ExportSHA: p.ExportSHA, ArtifactSHA: reviewHash([]byte(rule)), Instance: *instance,
+			ContextSHA: current.ReviewedFor, Build: buildVersion + " " + buildCommit, At: time.Now().UTC().Format(time.RFC3339Nano)}
+		if stage, e = platformProve(*proof, *probe, *probeCA, admin, stage, current, p.SignatureID, rule, corpus); e != nil {
+			return e
+		}
+		if *submit && stage.Stage != "after" {
+			_ = platformPrint(stage)
+			return fmt.Errorf("the %q step was recorded; there is nothing to send until the rollback is checked", stage.Stage)
+		}
 	}
 	results, cases, note, e := platformReplay(clean, current.Directives, rule, current.Host, corpus.Fixtures)
 	if e != nil {
 		return e
 	}
-	nonce := make([]byte, 16)
-	if _, e = rand.Read(nonce); e != nil {
-		return e
+	if stage != nil && stage.Stage == "after" {
+		results["ROLLBACK_VERIFICATION"] = stage.Result
 	}
 	report := &platformReport{Schema: platformHarness, Site: *site, ExportSHA: p.ExportSHA, SignatureID: p.SignatureID, Version: p.SignatureVersion,
 		Signer: p.Signer, CorpusID: corpus.ID, Engine: p.Engine, EngineVersion: version, SiteRulesSHA: current.Snapshot.SHA, EngineConfig: current.ConfigSHA,
 		ArtifactSHA: reviewHash([]byte(rule)), Rule: rule, PathComparison: "decoded twice, normalized, query string excluded", Evidence: class,
-		Results: results, Cases: cases, Note: note, Installed: installed, RunID: "waf-" + hex.EncodeToString(nonce)}
+		Results: results, Cases: cases, Note: note, Installed: installed, Proof: stage, RunID: runID}
 	var failed error
 	if *submit {
 		failed = platformSubmit(client, p, corpus, report, *instance, *environment, time.Now())
@@ -1289,10 +1886,36 @@ func runPlatformContent(args []string) error {
 			failed = fmt.Errorf("nothing was prepared: %w", failed)
 		}
 	}
-	out := json.NewEncoder(os.Stdout)
-	out.SetEscapeHTML(false)
-	out.SetIndent("", "  ")
-	if e = out.Encode(report); e != nil {
+	if e = platformPrint(report); e != nil {
+		return e
+	}
+	return failed
+}
+
+func platformRunReadback(client, admin *platformClient, p *platformPackage, config, site, version, instance, deployment, key string, submit bool) error {
+	current, e := platformLoadSite(config, site, version)
+	if e != nil {
+		return e
+	}
+	rule := platformCompile(p)
+	out := &platformReadback{Schema: platformHarness, Site: site, SignatureID: p.SignatureID, Version: p.SignatureVersion, Deployment: deployment,
+		RulesSHA: current.Snapshot.SHA, ArtifactSHA: reviewHash([]byte(rule)), Package: p.Ended}
+	if out.Desired, e = platformDeployment(client, p, deployment, instance, out.ArtifactSHA); e != nil {
+		return e
+	}
+	if out.Actual, out.Installed, e = platformActual(p, current, rule); e != nil {
+		return e
+	}
+	// Last, so the answer is about what runs now.
+	if e = platformRunningSite(admin, site, current); e != nil {
+		return e
+	}
+	var failed error
+	if submit {
+		failed = platformReportActual(client, out, current, rule, key)
+		out.Reported = failed == nil
+	}
+	if e = platformPrint(out); e != nil {
 		return e
 	}
 	return failed

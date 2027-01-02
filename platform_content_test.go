@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/ed25519"
 	"crypto/x509"
 	"encoding/base64"
@@ -577,19 +578,24 @@ func platformNodeConfig(t *testing.T, rules map[string]string) string {
 
 func platformRun(t *testing.T, f *platformForge, cfgPath, base string, extra ...string) (platformReport, error) {
 	t.Helper()
-	t.Setenv(platformTokenEnv, "token")
 	_, sha := f.export(t)
+	var report platformReport
+	e := platformCommand(t, &report, append([]string{"-config", cfgPath, "-site", "s", "-platform", base, "-tenant", "t1", "-instance", "waf-1", "-signer", f.pin(), "-export", sha}, extra...)...)
+	return report, e
+}
+func platformCommand(t *testing.T, out any, args ...string) error {
+	t.Helper()
+	t.Setenv(platformTokenEnv, "token")
 	r, w, _ := os.Pipe()
 	old := os.Stdout
 	os.Stdout = w
 	done := make(chan []byte)
 	go func() { b, _ := io.ReadAll(r); done <- b }()
-	e := runPlatformContent(append([]string{"-config", cfgPath, "-site", "s", "-platform", base, "-tenant", "t1", "-instance", "waf-1", "-signer", f.pin(), "-export", sha}, extra...))
+	e := runPlatformContent(args)
 	os.Stdout = old
 	_ = w.Close()
-	var report platformReport
-	_ = json.Unmarshal(<-done, &report)
-	return report, e
+	_ = json.Unmarshal(<-done, out)
+	return e
 }
 
 // platformImport does what the Policy Review screen does with the two files.
@@ -755,10 +761,10 @@ func TestPlatformContentPrepareRefusals(t *testing.T) {
 	if e != nil || snap.SHA != site.Snapshot.SHA {
 		t.Fatal(e)
 	}
-	if clean, v, e := platformOwnBlock(with, "SIG-1", id); e != nil || v != 4 || clean != snap.Text {
+	if clean, old, v, e := platformOwnBlock(with, "SIG-1", id); e != nil || v != 4 || old != rule || clean != snap.Text {
 		t.Fatal(v, e, "rules not restored exactly")
 	}
-	if _, _, e = platformOwnBlock(with, "SIG-2", id); e == nil {
+	if _, _, _, e = platformOwnBlock(with, "SIG-2", id); e == nil {
 		t.Error("another signature's block replaced")
 	}
 	for name, edit := range map[string][2]string{"blocking": {",pass,", ",deny,"}, "extra rule": {"# platform-content end", "SecAction \"id:9,phase:1,pass,nolog\"\n# platform-content end"}, "no end": {"# platform-content end", "# removed"}} {
@@ -768,8 +774,296 @@ func TestPlatformContentPrepareRefusals(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if _, _, e = platformOwnBlock(text, "SIG-1", id); e == nil {
+		if _, _, _, e = platformOwnBlock(text, "SIG-1", id); e == nil {
 			t.Errorf("%s accepted", name)
 		}
 	}
+}
+
+func platformRollback(p *reviewPolicySet) {
+	prior := *p.Sites[0].RuleVersion
+	prior.Current, prior.Previous, prior.Action = prior.Previous, prior.Current, "rollback"
+	p.Sites[0].RuleVersion = &prior
+}
+
+// Report back, rollback proof and removal against a listening WAF, its real
+// console routes, and a platform that records what it is told.
+func TestPlatformContentReadbackProofAndRemoval(t *testing.T) {
+	version, e := platformEngineVersion()
+	if e != nil {
+		t.Fatal(e)
+	}
+	f := newPlatformForge()
+	f.engine = version
+	artifact := func() string {
+		p, e := f.verify(t, f.pin())
+		if e != nil {
+			t.Fatal(e)
+		}
+		return reviewHash([]byte(platformCompile(p)))
+	}
+	var posts []string
+	var last map[string]any
+	ended, bound := "", ""
+	platform := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pkg, sha := f.export(t)
+		var out any = pkg
+		switch {
+		case r.Method == http.MethodPost:
+			last = nil
+			_ = json.NewDecoder(r.Body).Decode(&last)
+			posts = append(posts, r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:])
+			out = map[string]any{}
+		case strings.HasSuffix(r.URL.Path, "/corpora"):
+			out = f.corpora(sha)
+		case strings.HasSuffix(r.URL.Path, "/signatures/SIG-1"):
+			row := func(id, instance, export string) map[string]any {
+				return map[string]any{"deployment_id": id, "signature_version": f.version, "product_instance_id": instance, "desired_state": "ENABLED_DETECT",
+					"product_binding": map[string]any{"export_sha256": export, "product_artifact_sha256": bound}}
+			}
+			out = map[string]any{"deployments": []any{row("DEP-1", "waf-1", sha), row("DEP-other-waf", "waf-2", sha), row("DEP-other-package", "waf-1", strings.Repeat("0", 64)),
+				map[string]any{"deployment_id": "DEP-unbound", "signature_version": f.version, "product_instance_id": "waf-1", "desired_state": "STAGED", "product_binding": nil}}}
+		case ended != "":
+			pkg["lifecycle"] = map[string]any{"state": ended}
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	}))
+	defer platform.Close()
+	bound = artifact()
+
+	cfgPath := platformNodeConfig(t, map[string]string{"main.conf": "SecRequestBodyAccess On\nInclude extra.conf", "extra.conf": "SecRule ARGS \"@contains evil\" \"id:6,phase:2,deny,status:403,log\"\n"})
+	free, e := net.Listen("tcp", "127.0.0.1:0")
+	if e != nil {
+		t.Fatal(e)
+	}
+	listen := free.Addr().String()
+	_ = free.Close()
+	cfg, e := loadConfig(cfgPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg.Sites[0].Listen = listen
+	if e = saveConfig(cfgPath, cfg); e != nil {
+		t.Fatal(e)
+	}
+	n := platformNode(t, cfgPath)
+	n.a.srv.listenMgr = newListenerManager(n.a.srv, n.a.srv.log)
+	n.a.srv.listenMgr.startAll(n.a.srv.rt.Load().cfg)
+	t.Cleanup(func() { _ = n.a.srv.listenMgr.shutdown(context.Background()) })
+	console := httptest.NewTLSServer(n.a.handler())
+	defer console.Close()
+	ca := filepath.Join(t.TempDir(), "ca.pem")
+	if e = os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: console.Certificate().Raw}), 0600); e != nil {
+		t.Fatal(e)
+	}
+	t.Setenv(platformAdminTokenEnv, n.a.token)
+	old := platformIsInstalled
+	platformIsInstalled = func(string) bool { return true }
+	t.Cleanup(func() { platformIsInstalled = old })
+
+	original := n.a.srv.rt.Load().ruleSnapshots["s"]
+	out := func(name string) string { return filepath.Join(t.TempDir(), name) }
+	readback := func(id string, extra ...string) (platformReadback, error) {
+		t.Helper()
+		posts = nil
+		_, sha := f.export(t)
+		var got platformReadback
+		e := platformCommand(t, &got, append([]string{"-config", cfgPath, "-site", "s", "-platform", platform.URL, "-tenant", "t1", "-instance", "waf-1", "-signer", f.pin(), "-export", sha,
+			"-deployment", id, "-admin", console.URL, "-admin-ca", ca}, extra...)...)
+		return got, e
+	}
+	send := []string{"-submit", "-evidence", "product"}
+	prove := func(dir string, extra ...string) (platformReport, error) {
+		t.Helper()
+		posts = nil
+		return platformRun(t, f, cfgPath, platform.URL, append([]string{"-rollback-proof", dir, "-probe", "http://" + listen, "-admin", console.URL, "-admin-ca", ca}, extra...)...)
+	}
+	refused := func(name string, e error, want string) {
+		t.Helper()
+		if e == nil || !strings.Contains(e.Error(), want) || len(posts) != 0 {
+			t.Errorf("%s: %v (sent %v)", name, e, posts)
+		}
+	}
+
+	// Before the rule is applied.
+	got, e := readback("DEP-1", send...)
+	if e != nil || got.Actual != "NOT_IMPORTED" || !got.Reported || last["actual_state"] != "NOT_IMPORTED" || last["actual_product_artifact_sha256"] != nil {
+		t.Fatalf("%v %+v %v", e, got, last)
+	}
+	for id, want := range map[string]string{"DEP-none": "no such deployment", "DEP-other-waf": "another WAF, package or rule", "DEP-other-package": "another WAF, package or rule", "DEP-unbound": "product_binding"} {
+		_, e = readback(id, send...)
+		refused(id, e, want)
+	}
+	_, e = readback("DEP-1", "-submit")
+	refused("lab report", e, "only the installed WAF")
+	proof := filepath.Join(t.TempDir(), "proof")
+	rep, e := prove(proof)
+	if e != nil || rep.Proof == nil || rep.Proof.Stage != "before" || rep.Proof.Logged || rep.Results["ROLLBACK_VERIFICATION"] != platformNotRun {
+		t.Fatalf("%v %+v", e, rep)
+	}
+	_, e = prove(proof)
+	refused("rule not applied yet", e, "not live yet")
+
+	// Apply it.
+	rep, e = platformRun(t, f, cfgPath, platform.URL, "-prepare", out("a"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) { p.Sites[0].RuleVersion = platformImport(t, n, rep.Prepared) })
+	if got, e = readback("DEP-1"); e != nil || got.Actual != "ENABLED_DETECT" || got.Reported || len(posts) != 0 {
+		t.Fatalf("%v %+v %v", e, got, posts)
+	}
+	if got, e = readback("DEP-1", send...); e != nil || !got.Reported || strings.Join(posts, " ") != "actual" || last["actual_state"] != "ENABLED_DETECT" ||
+		last["actual_product_artifact_sha256"] != bound || last["active_ruleset_sha256"] != n.a.srv.rt.Load().ruleSnapshots["s"].SHA {
+		t.Fatalf("%v %+v %v", e, got, last)
+	}
+	_, e = prove(out("late"))
+	refused("proof started late", e, "must start before")
+	_, e = prove(proof, "-submit", "-environment", "test-1")
+	refused("nothing to send yet", e, "nothing to send")
+	if st, _ := platformReadStage(proof, "live"); st == nil || !st.Logged {
+		t.Fatalf("live step not recorded: %+v", st)
+	}
+	_, e = prove(proof)
+	refused("still live", e, "still live")
+
+	// A withdrawn package can no longer be checked, but what runs is still reported.
+	ended = "REVOKED"
+	if got, e = readback("DEP-1", send...); e != nil || got.Actual != "ENABLED_DETECT" || !strings.Contains(got.Package, "REVOKED") {
+		t.Fatalf("%v %+v", e, got)
+	}
+	posts = nil
+	_, e = platformRun(t, f, cfgPath, platform.URL)
+	refused("withdrawn package", e, "not published")
+	ended = ""
+
+	// Saved rules that the running WAF has not loaded prove nothing.
+	disk, e := os.ReadFile(cfgPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg, _ = loadConfig(cfgPath)
+	swapped := *cfg.Sites[0].RuleVersion
+	swapped.Current, swapped.Previous, swapped.Action = swapped.Previous, swapped.Current, "rollback"
+	cfg.Sites[0].RuleVersion = &swapped
+	if e = saveConfig(cfgPath, cfg); e != nil {
+		t.Fatal(e)
+	}
+	_, e = readback("DEP-1", send...)
+	refused("saved but not running", e, "not the saved rules")
+	_, e = prove(proof)
+	refused("rolled back only on disk", e, "not the saved rules")
+	if e = os.WriteFile(cfgPath, disk, 0600); e != nil {
+		t.Fatal(e)
+	}
+
+	// Roll back, restart state from the same config, and finish the proof.
+	haTwoPublishAs(t, n, "adele", platformRollback)
+	if got, e = readback("DEP-1", send...); e != nil || got.Actual != "ROLLED_BACK" || last["actual_state"] != "ROLLED_BACK" {
+		t.Fatalf("%v %+v", e, got)
+	}
+	other := httptest.NewServer(http.NotFoundHandler())
+	defer other.Close()
+	_, e = prove(proof, "-probe", other.URL)
+	refused("request went somewhere else", e, "did not reach this site")
+	for range 2 { // a second run only checks again and resends
+		rep, e = prove(proof, "-submit", "-environment", "test-1")
+		if e != nil || rep.Proof.Stage != "after" || rep.Proof.Result != platformPass || rep.Results["ROLLBACK_VERIFICATION"] != platformPass || posts[0] != "validation-runs" {
+			t.Fatalf("%v %+v %v", e, rep, posts)
+		}
+	}
+	if n.a.srv.rt.Load().ruleSnapshots["s"] != original {
+		t.Fatal("original rules not restored")
+	}
+	_, e = prove(proof, "-evidence", "lab", "-probe", "ftp://x:1")
+	refused("bad probe address", e, "-probe must be")
+	f.version = 3
+	_, e = prove(proof)
+	refused("another package", e, "another package")
+	f.version = 2
+
+	// A rollback that does not restore the original rules fails, for good.
+	failed := filepath.Join(t.TempDir(), "failed")
+	if _, e = prove(failed); e != nil {
+		t.Fatal(e)
+	}
+	rep, e = platformRun(t, f, cfgPath, platform.URL, "-prepare", out("b"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) { p.Sites[0].RuleVersion = platformImport(t, n, rep.Prepared) })
+	if _, e = prove(failed); e != nil {
+		t.Fatal(e)
+	}
+	installed := n.a.srv.rt.Load().ruleSnapshots["s"]
+
+	// A newer, unrelated change lands after the platform rule.
+	edit := func(text string, change func(string) string) *siteRuleVersion {
+		t.Helper()
+		b, e := rulebundle.Decode(text)
+		if e != nil {
+			t.Fatal(e)
+		}
+		b.Files[b.Entry] = []byte(change(string(b.Files[b.Entry])))
+		next, e := rulebundle.Encode(b)
+		if e != nil {
+			t.Fatal(e)
+		}
+		site, e := platformLoadSite(cfgPath, "s", version)
+		if e != nil {
+			t.Fatal(e)
+		}
+		wire, _ := platformWire(map[string]any{"path": "/"}, site.Host)
+		prepared, e := platformReview(out("edit"), site, ruleSnapshot{SHA: reviewHash([]byte(next)), Text: next}, 77, []string{wire}, strings.Repeat("a", 64))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return platformImport(t, n, prepared)
+	}
+	tail := "SecRule ARGS:x \"@streq y\" \"id:77,phase:1,pass,log\"\n"
+	change := edit(installed.Text, func(s string) string { return s + tail })
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) { p.Sites[0].RuleVersion = change })
+	if got, e = readback("DEP-1"); e != nil || got.Actual != "ENABLED_DETECT" {
+		t.Fatalf("under a newer change: %v %+v", e, got)
+	}
+
+	// Take out just that rule, without the platform.
+	var removal platformRemoval
+	posts = nil
+	remove := func(id, dir string, extra ...string) error {
+		return platformCommand(t, &removal, append([]string{"-config", cfgPath, "-site", "s", "-remove", id, "-prepare", dir}, extra...)...)
+	}
+	refused("another signature", remove("SIG-2", out("x")), "no platform rule")
+	refused("mixed options", remove("SIG-1", out("x"), "-submit"), "nothing else")
+	if e = remove("SIG-1", out("c")); e != nil || removal.Removed != 2 || removal.Prepared.ChangedByRule != 1 {
+		t.Fatalf("%v %+v", e, removal)
+	}
+	haTwoPublishAs(t, n, "adele", func(p *reviewPolicySet) { p.Sites[0].RuleVersion = platformImport(t, n, removal.Prepared) })
+	now, _ := rulebundle.Decode(n.a.srv.rt.Load().ruleSnapshots["s"].Text)
+	first, _ := rulebundle.Decode(original.Text)
+	if string(now.Files[now.Entry]) != string(first.Files[first.Entry])+"\n"+tail {
+		t.Fatalf("removal touched other rules: %q", now.Files[now.Entry])
+	}
+	if got, e = readback("DEP-1"); e != nil || got.Actual != "ROLLED_BACK" {
+		t.Fatalf("after removal: %v %+v", e, got)
+	}
+	rep, e = prove(failed, "-submit", "-environment", "test-1")
+	if e != nil || rep.Results["ROLLBACK_VERIFICATION"] != platformFail || last == nil {
+		t.Fatalf("%v %+v", e, rep)
+	}
+	_, e = prove(failed)
+	refused("failed proof reused", e, "already failed")
+
+	// Consoles that cannot be believed.
+	t.Setenv(platformAdminTokenEnv, "wrong")
+	_, e = readback("DEP-1", send...)
+	refused("wrong console token", e, "WAF console answered 401")
+	t.Setenv(platformAdminTokenEnv, n.a.token)
+	was := buildCommit
+	status := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": buildVersion, "commit": was + "x", "sites": []any{}})
+	}))
+	defer status.Close()
+	_, e = readback("DEP-1", append(send, "-admin", status.URL, "-admin-ca", "")...)
+	refused("another build", e, "different build")
 }

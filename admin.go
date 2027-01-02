@@ -672,6 +672,8 @@ func (a *adminServer) handleStatus(w http.ResponseWriter, _ *http.Request) {
 			"tls":              siteTLSEnabled(sc),
 			"tls_key_provider": hsmStatusLabel(sc),
 		}
+		// The rules this process is enforcing, not the ones saved on disk.
+		siteStatus["rules_sha256"] = rt.ruleSnapshots[sc.Name].SHA
 		siteStatus["tls_certificate_expires_at"] = runtimeCertificateExpiry(rt, sc.Name)
 		sites = append(sites, siteStatus)
 	}

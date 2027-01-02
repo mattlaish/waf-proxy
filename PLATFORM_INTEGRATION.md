@@ -1,12 +1,13 @@
 # Signature Platform integration
 
-Status: steps 1 and 2 of 3 implemented. Nothing here enables or changes a live
+Status: steps 1 to 3 implemented, checked in a lab only. Nothing here enables or changes a live
 rule; only a person can, in Policy Review.
 
 `waf-proxy platform-content` checks one reviewed detection package from the
 Signature Platform against one site's current rules, in this WAF's own engine,
-can send the results back, and can prepare the change for Policy Review. It runs only when someone starts it: there is no
-background job, listener, console change or configuration change.
+can send the results back, can prepare the change for Policy Review, and can
+report what is running. It runs only when someone starts it: there is no
+background job, listener or configuration change.
 
 ## Run it
 
@@ -31,10 +32,16 @@ to send the results.
 | `-principal` | Service principal; omit it when using a personal access token |
 | `-evidence` | `lab` (default) or `product` |
 | `-prepare` | New folder for the two files to import in Policy Review |
+| `-remove` | Signature id whose rule to take out. Used with `-site` and `-prepare`; does not contact the platform |
+| `-deployment` | Platform deployment id to report on. Needs `-admin` |
+| `-rollback-proof` | Folder of a rollback proof. Needs `-admin` and `-probe` |
+| `-admin`, `-admin-ca` | This WAF's console address, and a PEM file with the only CA trusted for it. The token is read from `WAF_ADMIN_TOKEN` |
+| `-probe`, `-probe-ca` | The test site's own address with port, and its CA |
 
 The token needs `detection.signature.export` read and, to submit,
-`detection.signature.validation` write, both scoped to this product instance. It
-is read only from the environment, never printed, and never sent to a redirect.
+`detection.signature.validation` write, both scoped to this product instance.
+`-deployment` also needs `detection.signature` read for the tenant and, to send,
+`detection.signature.deployment` write for this instance. The token is read only from the environment, never printed, and never sent to a redirect.
 The connection is direct (proxy variables are ignored) and uses HTTPS; plain
 HTTP is accepted only for a loopback IP address.
 
@@ -59,7 +66,8 @@ status 0 means the check finished, which is not the same as passing: read
 
 Results are `PASS`, `FAIL`, `INCONCLUSIVE`, `UNSUPPORTED` or `NOT_RUN`. If the
 site's own rules stop a request before the new rule is reached, the result is
-`INCONCLUSIVE`, never "no match". `ROLLBACK_VERIFICATION` is always `NOT_RUN`.
+`INCONCLUSIVE`, never "no match". `ROLLBACK_VERIFICATION` is `NOT_RUN` unless a
+rollback proof was finished in the same run.
 
 Generated rules use ids 870000000-879999999, derived from the signature id so a
 new version replaces the old one. Id 880000000 is used only inside a replay. Do
@@ -99,9 +107,76 @@ Before you apply, know that:
   updates (`WAF_UPDATE_INSTALL_DIR`).
 - Each site stores its current and previous rules in the configuration, about
   2.2 MB with CRS 4.7.0. The limit is 32 MB in total, about 15 such sites.
-- Rollback goes back one change. Taking out an older platform rule from under a
-  newer change is not supported yet.
+- Rollback goes back one change. To take out a platform rule from under a newer
+  change, use `-remove`.
 - One person may both submit and apply; that is how Policy Review works today.
+
+## Remove one rule
+
+```sh
+waf-proxy platform-content -site shop -remove <signature id> -prepare <new folder>
+```
+
+This prepares the same two files for Policy Review, with only that rule taken
+out. Changes made after it stay. It works without the platform, so a withdrawn
+signature can still be removed. A rule edited by hand is refused.
+
+## Report what is running
+
+A person first creates the deployment on the platform. Then, on the WAF:
+
+```sh
+read -rs WAF_ADMIN_TOKEN && export WAF_ADMIN_TOKEN
+waf-proxy platform-content <the usual options> \
+  -deployment <deployment id> -admin https://127.0.0.1:9090 \
+  -evidence product -submit
+```
+
+Leave out `-submit` to only look. The command asks the running WAF for the hash
+of each site's rules (`rules_sha256` in `/api/status`) and refuses if they are
+not the saved ones, if the running WAF is another build, or if the deployment is
+for another WAF, package or rule. Only the installed WAF may send a report.
+
+| Reported | Meaning |
+|---|---|
+| `ENABLED_DETECT` | This exact rule is in the running rules and logs a matching request |
+| `ROLLED_BACK` | It was in the previous approved rules and is gone |
+| `DISABLED` | A newer version replaced it |
+| `NOT_IMPORTED` | It is not there, and the previous rules did not have it |
+
+A withdrawn or expired package can still be reported on, because its rule may
+still be running. The platform shows a finished rollback as in sync only with the
+matching platform fix of 2027-01-01.
+
+## Prove a rollback on a test site
+
+Run the same command three times with the same proof folder:
+
+```sh
+waf-proxy platform-content <the usual options> \
+  -rollback-proof <folder> -admin https://127.0.0.1:9090 \
+  -probe http://<test site address>:<port>
+```
+
+1. Before the rule is applied. The folder must not exist yet.
+2. After applying it in Policy Review.
+3. After **Prepare previous version** and applying that. Add
+   `-submit -environment <label>` here to send the result.
+
+Each run sends two real requests to the site, and they reach its backend: a
+`HEAD` for a unique path, which proves the address leads to this site, and the
+package's first matching GET or HEAD test request. Use a test site. Packages
+with only other methods are refused.
+
+`ROLLBACK_VERIFICATION` is `PASS` only if the running rules are byte for byte the
+original ones and the request was logged by this rule only while it was live. If
+the rule is gone but the rules differ or still log, it is `FAIL`, and that folder
+cannot be used again. Anything else, such as a changed answer, another build or
+saved rules that are not running, stops without a result.
+
+The platform uses the newest complete run. Send the finished proof last: a later
+run without it reports `NOT_RUN` for rollback again. Repeating the third step
+checks the site again and sends a new run.
 
 ## Evidence labels
 
@@ -116,7 +191,11 @@ command ran; it is not proof against someone who controls the host.
 
 ## Limits
 
-- It reads the saved configuration, not the memory of the running process.
+- Checking and preparing read the saved configuration. Only `-deployment` and
+  `-rollback-proof` ask the running WAF.
+- The proof folder is protected by file permissions, not signed.
+- On a very busy site the test request can drop out of the recent logs before it is
+  read; the live step then stops and can be repeated.
 - Not replayed: vector acceleration, temporary exceptions, AI decisions, login,
   CSRF, upload and WebSocket handling, and response rules.
 - Test requests with headers, a body or other conditions are `UNSUPPORTED`.
@@ -127,14 +206,15 @@ command ran; it is not proof against someone who controls the host.
 
 ## Not built yet
 
-- Step 3: readback to the platform, a proven rollback on one test site, and
-  removal of any single platform rule.
+- Blocking rules. Everything here only logs.
+- Automatic or scheduled reporting.
 
 ## Tests
 
 `go test -run PlatformContent .` covers a package captured from the platform,
 altered packages, test-set binding, matching, inconclusive cases, audit log
 isolation, what is and is not sent, and the full prepare, submit, apply, restart,
-update and rollback cycle through the admin API.
+update and rollback cycle through the admin API. Report back, rollback proof and
+removal run against a listening WAF with its console routes.
 
 <!-- documentation-review: 2027-01-01; classification: integration guide; current-authority: DOCUMENTATION_INDEX.md -->
