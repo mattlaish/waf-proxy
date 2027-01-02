@@ -735,7 +735,7 @@ type platformEngine struct {
 	handler http.Handler
 	passed  bool
 	seen    map[int]bool
-	order   []int // rules the last observed request matched, in the engine's order
+	order   []int // rules the last observed request matched, in the order the WAF records them
 }
 
 func platformBuild(rules, candidate, directives string) (*platformEngine, error) {
@@ -828,7 +828,7 @@ func (en *platformEngine) observe(wire, host string) (ruleReplayObservation, err
 	}
 	tx.ProcessLogging()
 	seen := map[int]bool{}
-	for _, m := range tx.MatchedRules() {
+	for _, m := range auditRuleOrder(tx.MatchedRules()) {
 		if id := m.Rule().ID(); !seen[id] {
 			seen[id] = true
 			out.IDs = append(out.IDs, id)
@@ -1525,8 +1525,8 @@ func platformLiveSince(admin *platformClient, site *platformSite, name, signatur
 }
 
 // platformRecorded checks that this site's history can show the rule at all. The
-// WAF records only the first rules each request matches, and a large rule set
-// can fill those places with its own, so "nothing logged" would prove nothing.
+// WAF records only some of the rules each request matches, and the site's other
+// logged rules can fill those places, so "nothing logged" would prove nothing.
 func platformRecorded(site *platformSite, rule string, corpus *platformCorpus) error {
 	en, e := platformBuild(site.Snapshot.Text, "", site.Directives)
 	if e != nil {
@@ -1551,7 +1551,7 @@ func platformRecorded(site *platformSite, rule string, corpus *platformCorpus) e
 			}
 		}
 		if place < 0 || place >= auditRequestRuleLimit {
-			return fmt.Errorf("the WAF's history keeps only the first %d rules each request matches, and this site's own rules fill them, so the requests this rule logged are not known", auditRequestRuleLimit)
+			return fmt.Errorf("the WAF's history keeps only %d rules for each request, and other logged rules of this site fill them, so the requests this rule logged are not known", auditRequestRuleLimit)
 		}
 		matched++
 	}

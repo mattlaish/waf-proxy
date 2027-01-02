@@ -2,8 +2,7 @@
 
 Status: steps 1 to 3 and blocking stage 2 implemented, checked in a lab only. Nothing here enables
 or changes a live rule; only a person can, in Policy Review. Rules are log-only unless `-block` is
-given. **Blocking is not available yet on sites with CRS**; see
-[Block with a checked rule](#block-with-a-checked-rule).
+given.
 
 `waf-proxy platform-content` checks one reviewed detection package from the
 Signature Platform against one site's current rules, in this WAF's own engine,
@@ -163,10 +162,15 @@ expiry if that is sooner. The WAF refuses to submit or apply the change later,
 and also refuses a return to an earlier version that switches blocking on again.
 A rule that already runs is not affected, and a restart does not check the limit.
 
-**Blocking is not available yet on sites with CRS.** For each request the WAF's
-history keeps the first 16 rules that matched, and the silent setup rules of CRS
-fill all 16. The history would show nothing for this rule, whatever it logged, so
-`-block -prepare` refuses. Log-only rules, tests and rollback proofs work there.
+**The 7 days must start after this WAF version is installed on the site.** For
+each request the history keeps 16 rules. Older versions kept the first 16 that
+matched, and on a site with CRS its silent setup rules filled them all, so this
+rule is missing from those records. The command cannot recognise such records: it
+would count them as "nothing logged". If the log-only rule was applied under an
+older version, take it out and apply it again after the update.
+
+Rules with a message are now recorded first. If 16 other rules with a message
+match a test request before this one, `-block -prepare` refuses.
 
 ### Switch it off
 
@@ -299,8 +303,6 @@ test and prove again.
 
 ## Not built yet
 
-- Blocking on sites with CRS: the WAF history must first record rules that log
-  before silent setup rules.
 - Automatic or scheduled reporting.
 
 ## Tests

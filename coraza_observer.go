@@ -55,6 +55,21 @@ func (w *observedCorazaWAF) wrap(tx types.Transaction, ctx context.Context) type
 	return &observedCorazaTx{Transaction: tx, plan: w.plan, obs: vectoraccel.ObservationFromContext(ctx), debug: dc, attack: attack}
 }
 
+// auditRuleOrder is the order in which a request's matched rules are recorded.
+// The record has few places, and the silent setup rules of a large rule set
+// match first and would fill them all. Rules with a message come first.
+func auditRuleOrder(matches []types.MatchedRule) []types.MatchedRule {
+	out := make([]types.MatchedRule, 0, len(matches))
+	for _, silent := range []bool{false, true} {
+		for _, m := range matches {
+			if (m.Message() == "") == silent {
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
 type observedCorazaTx struct {
 	types.Transaction
 	plan   *vectoraccel.SitePlan
@@ -77,7 +92,7 @@ func (t *observedCorazaTx) observe() {
 		if t.attack != nil {
 			t.attack.noteAuditTransaction()
 			observedAt := time.Now().UTC()
-			for _, m := range matches {
+			for _, m := range auditRuleOrder(matches) {
 				t.attack.noteSeverity(m.Rule().Severity().String())
 				t.attack.noteAuditRule(m.Rule().ID(), m.Rule().Severity().String(), observedAt)
 			}

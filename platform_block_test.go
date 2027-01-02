@@ -15,6 +15,9 @@ import (
 	"time"
 
 	"waf-proxy/internal/rulebundle"
+
+	"github.com/corazawaf/coraza/v3"
+	txhttp "github.com/corazawaf/coraza/v3/http"
 )
 
 func platformBlockPackage() *platformPackage {
@@ -821,11 +824,19 @@ func TestPlatformBlockHistoryRoom(t *testing.T) {
 	p := platformBlockPackage()
 	rule := platformCompile(p)
 	corpus := &platformCorpus{Fixtures: platformCases([3]string{"POSITIVE", "MATCH", "GET /a"}, [3]string{"NEGATIVE", "NO_MATCH", "GET /b"})}
-	try := func(own int, corpus *platformCorpus) error {
+	// The silent rules stand for the setup rules of a large rule set.
+	rules := func(own int) string {
 		text := "SecRuleEngine On\n"
-		for i := range own {
+		for i := range 3 * auditRequestRuleLimit {
 			text += fmt.Sprintf("SecAction \"id:%d,phase:1,pass,nolog\"\n", 100+i)
 		}
+		for i := range own {
+			text += fmt.Sprintf("SecAction \"id:%d,phase:1,pass,log,msg:'own'\"\n", 200+i)
+		}
+		return text
+	}
+	try := func(own int, corpus *platformCorpus) error {
+		text := rules(own)
 		return platformRecorded(&platformSite{Snapshot: ruleSnapshot{Text: text + rule}, Host: "localhost"}, rule, corpus)
 	}
 	if e := try(auditRequestRuleLimit-1, corpus); e != nil {
@@ -836,5 +847,25 @@ func TestPlatformBlockHistoryRoom(t *testing.T) {
 	}
 	if try(0, &platformCorpus{Fixtures: platformCases([3]string{"NEGATIVE", "NO_MATCH", "GET /b"})}) == nil {
 		t.Error("nothing was checked, but accepted")
+	}
+	// What the WAF really records must agree with that check.
+	for own, recorded := range map[int]bool{0: true, auditRequestRuleLimit - 1: true, auditRequestRuleLimit: false} {
+		waf, e := coraza.NewWAF(coraza.NewWAFConfig().WithDirectives(rules(own) + rule))
+		if e != nil {
+			t.Fatal(e)
+		}
+		r, signals := requestAttackSignals(httptest.NewRequest("GET", "http://localhost/a", nil))
+		txhttp.WrapHandler(observeCorazaWAF(waf, nil), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})).ServeHTTP(httptest.NewRecorder(), r)
+		got := signals.auditEvidence("")
+		found, silent := false, 0
+		for _, x := range got.Rules[:got.RuleCount] {
+			found = found || x.ID == platformRuleID(rule)
+			if x.ID < 200 {
+				silent++
+			}
+		}
+		if found != recorded || got.RuleCount != auditRequestRuleLimit || !got.RulesTruncated || silent != max(0, auditRequestRuleLimit-own-1) {
+			t.Errorf("%d other logged rules: recorded %v, %d rules, %d silent", own, found, got.RuleCount, silent)
+		}
 	}
 }
